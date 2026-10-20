@@ -1,0 +1,15 @@
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+.mimosa/
+data/
+tests/.data/
+tests/output/
+.venv/
+.zcode/
+.DS_Store
+Thumbs.db
+# Intermediate WOFF2 subset. res/noto-subset.b64.txt is what the renderer reads
+# and must be committed; rebuild both with tests/build_font.py.
+res/noto-subset.woff2
