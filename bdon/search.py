@@ -97,7 +97,11 @@ def _similarity(term: str, query: str) -> float:
     return difflib.SequenceMatcher(None, _strip_marks(term), _strip_marks(query)).ratio()
 
 
-def _term_score(term: str, query: str) -> int:
+def _term_score(
+    term: str,
+    query: str,
+    rivals: set[str] | frozenset[str] = frozenset(),
+) -> int:
     """How well one searchable word answers the query. 0 means no match."""
     if not term or not query:
         return 0
@@ -120,7 +124,7 @@ def _term_score(term: str, query: str) -> int:
     ratio = _similarity(term, query)
     if ratio < FUZZY_RATIO:
         return 0
-    if _has_rival(term, query, ratio):
+    if _has_rival(term, query, ratio, rivals):
         return 0
     return int(400 * ratio)
 
@@ -138,16 +142,22 @@ def _word_boundary(query: str, term: str) -> bool:
     return not term[index - 1].isalnum()
 
 
-def _score(item: Any, query: str, tokens: list[str]) -> int:
+def _score(
+    item: Any,
+    query: str,
+    tokens: list[str],
+    rivals: set[str] | frozenset[str] = frozenset(),
+) -> int:
     terms = _terms(item)
     # Multi-word queries ("Ave Mujica", "高松灯 生日") have to be scored per token:
     # comparing the whole phrase against one word never matches, because terms are
     # already split on whitespace. The full phrase still wins when some item does
     # carry it verbatim.
-    best = max((_term_score(term, query) for term in terms), default=0)
+    best = max((_term_score(term, query, rivals) for term in terms), default=0)
     if tokens and len(tokens) > 1:
         per_token = max(
-            (_term_score(term, token) for token in tokens for term in terms), default=0
+            (_term_score(term, token, rivals) for token in tokens for term in terms),
+            default=0,
         )
         best = max(best, per_token)
         haystack = normalise(getattr(item, "search_text", ""))
@@ -161,7 +171,12 @@ def _score(item: Any, query: str, tokens: list[str]) -> int:
     return best
 
 
-def _has_rival(term: str, query: str, ratio: float) -> bool:
+def _has_rival(
+    term: str,
+    query: str,
+    ratio: float,
+    rivals: set[str] | frozenset[str] = frozenset(),
+) -> bool:
     """True when another known word matches the query at least as closely.
 
     ``rivals`` is the vocabulary of the current query (every searchable word of
@@ -169,7 +184,6 @@ def _has_rival(term: str, query: str, ratio: float) -> bool:
     hit has to be judged in a vacuum, which is what lets one character's romaji
     name answer a query for another.
     """
-    rivals = _RIVAL_WORDS.get()
     if not rivals:
         return False
     for other in rivals:
@@ -178,22 +192,6 @@ def _has_rival(term: str, query: str, ratio: float) -> bool:
         if _similarity(other, query) - ratio > RIVAL_MARGIN:
             return True
     return False
-
-
-class _RivalWords:
-    """Per-query rival vocabulary, swapped in by ``resolve``."""
-
-    def __init__(self) -> None:
-        self.words: tuple[str, ...] = ()
-
-    def set(self, words: Iterable[str]) -> None:
-        self.words = tuple(words)
-
-    def get(self) -> tuple[str, ...]:
-        return self.words
-
-
-_RIVAL_WORDS = _RivalWords()
 
 
 def _rival_vocabulary(items: Sequence[Any]) -> set[str]:
@@ -264,12 +262,12 @@ def resolve(
             return Resolved(mode="detail", query=query, item=exact, total=1, exact=True)
 
     tokens = [token for token in normalise(query).split(" ") if token]
-    # Publish the candidate vocabulary before scoring so the fuzzy tier can tell
-    # a real near-miss from two unrelated words that happen to look alike.
-    _RIVAL_WORDS.set(_rival_vocabulary(items))
+    # Build the candidate vocabulary per resolve call so concurrent queries
+    # never share or race on rival terms.
+    rivals = _rival_vocabulary(items)
     scored = []
     for item in items:
-        value = _score(item, normalise(query), tokens)
+        value = _score(item, normalise(query), tokens, rivals)
         if value > 0:
             scored.append((value, item))
     scored.sort(key=lambda pair: (-pair[0], pair[1].id))

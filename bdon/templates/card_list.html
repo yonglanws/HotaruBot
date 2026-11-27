@@ -16,6 +16,7 @@
 {% if resolved.items %}
 <div class="list-grid" style="--card-w:250px;--card-width:calc({{ (100 / columns) | round(4) }}% - {{ (((columns - 1) * 14 / columns) | round(2)) + 0.1 }}px)">
   {% for card in resolved.items %}
+  {% set display_power = card.growth.total_power if card.growth else card.total_power %}
   <div class="item-card">
     <div class="item-cover square">
       <div class="corner-badge">{{ attr_chip(card.type_label, card.type_color, card.type_icon, false) }}</div>
@@ -28,7 +29,7 @@
       <div class="item-title">{{ card.title }}</div>
       <div class="item-sub">{{ card.character_name }}{% if card.band_name %} · {{ card.band_name }}{% endif %}</div>
       <div class="item-foot">
-        <span class="chip power-chip">综合 <b>{{ card.total_power | num }}</b></span>
+        <span class="chip power-chip">{% if card.growth %}满破{% else %}综合{% endif %} <b>{{ display_power | num }}</b></span>
       </div>
     </div>
   </div>

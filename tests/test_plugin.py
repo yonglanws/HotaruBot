@@ -114,6 +114,72 @@ def test_public_url_filter() -> None:
         assert not is_public_http_url(blocked), blocked
 
 
+def test_data_source_order() -> None:
+    import tempfile
+
+    from astrbot_plugin_bdon.bdon.constants import (
+        DEFAULT_DATA_SOURCES,
+        LEGACY_DATA_SOURCES,
+    )
+    from astrbot_plugin_bdon.bdon.masterdata import (
+        MasterDataError,
+        MasterDataManager,
+        source_request,
+    )
+
+    # GitHub API first, raw second, then the acceleration mirrors.
+    assert DEFAULT_DATA_SOURCES[0] == (
+        "https://api.github.com/repos/StarMoe-org/moenotes-masterdata"
+    )
+    assert DEFAULT_DATA_SOURCES[1].startswith("https://raw.githubusercontent.com/")
+    assert all("jsdelivr" in source for source in DEFAULT_DATA_SOURCES[2:])
+
+    api = DEFAULT_DATA_SOURCES[0]
+    url, headers = source_request(api, "hk-tw-mo/MasterText.json")
+    assert url == (
+        "https://api.github.com/repos/StarMoe-org/moenotes-masterdata"
+        "/contents/hk-tw-mo/MasterText.json?ref=main"
+    )
+    assert headers["Accept"] == "application/vnd.github.raw"
+
+    # A ref can be pinned in the source URL, and plain mirrors stay untouched.
+    url, _ = source_request(f"{api}?ref=dev", "current_version.json")
+    assert url.endswith("/contents/current_version.json?ref=dev")
+    raw, headers = source_request(DEFAULT_DATA_SOURCES[1], "jp/MasterLiveMusic.json")
+    assert raw.endswith("/main/jp/MasterLiveMusic.json") and headers == {}
+
+    with tempfile.TemporaryDirectory() as tmp:
+        # An untouched config written by an older release is upgraded in place,
+        # while a custom list keeps the administrator's order.
+        legacy = MasterDataManager(tmp, "https://assets.bdon.moe", LEGACY_DATA_SOURCES)
+        assert tuple(legacy.sources) == DEFAULT_DATA_SOURCES
+
+        custom = MasterDataManager(
+            tmp, "https://assets.bdon.moe", ["https://mirror.example.com/data/"]
+        )
+        assert custom.sources == ["https://mirror.example.com/data"]
+
+        class _Response:
+            headers = {
+                "x-ratelimit-remaining": "0",
+                "x-ratelimit-reset": "9999999999",
+            }
+
+        custom._note_github_quota(api, _Response())  # type: ignore[arg-type]
+        assert custom._api_blocked_until > 0
+        custom.sources = [api, DEFAULT_DATA_SOURCES[1]]
+
+        async def fetch_blocked() -> str:
+            try:
+                await custom._fetch_source(api, "hk-tw-mo/MasterText.json")
+            except MasterDataError as exc:
+                return str(exc)
+            return ""
+
+        # A spent quota skips the API without spending a request.
+        assert "配额" in asyncio.run(fetch_blocked())
+
+
 def test_patterns() -> None:
     cases = {
         "查歌": ("", "查歌", ""),
@@ -502,7 +568,7 @@ def test_plugin() -> None:
                     else 1080
                 )
                 assert widths[-1] == expected_width, (text, widths[-1])
-                if template.endswith("_list.html"):
+                if template.endswith("_list.html") and template != "event_list.html":
                     assert captured[-1][1]["columns"] >= 1
                 assert event.stopped
 
@@ -672,12 +738,12 @@ def test_plugin() -> None:
             results = [result async for result in plugin.on_bdon_message(event)]
             assert results[0][0] == "plain" and "没有找到" in results[0][1]
 
-            # Lists still fit in one image. Cards and songs only browse the
-            # newest 20 without a keyword; every other table stays complete.
+            # Lists still fit in one image. Songs, cards and supports only browse
+            # the newest 20 without a keyword; every other table stays complete.
             for text, shown, total in (
                 ("cn查歌", 20, 91),
                 ("cn查卡", 20, 71),
-                ("cn查支援卡", 74, 74),
+                ("cn查支援卡", 20, 74),
                 ("cn查贴纸", 84, 84),
                 ("cn查漫画", 25, 25),
             ):
@@ -722,10 +788,16 @@ def test_plugin() -> None:
 
             # Event data comes from MasterEvent plus its bonus/reward tables.
             assert len(dataset.events) == 3
-            current_events = [event for event in dataset.events if event.status == "ongoing"]
+            from datetime import datetime
+
+            fixed_now = datetime(2026, 10, 20, 12, 0)
+            current_events = [
+                event for event in dataset.events if event.status_at(fixed_now) == "ongoing"
+            ]
             assert len(current_events) == 1
             current_event = current_events[0]
             assert current_event.name == "Shake Your 魂, Baby!!"
+            assert current_event.days_label_at(fixed_now) == "剩余 7 天"
             assert current_event.song is not None
             assert current_event.member_bonuses and current_event.support_bonuses
             assert current_event.point_rewards and current_event.live_rewards
@@ -981,6 +1053,899 @@ def test_builtin_renderer() -> None:
     print("builtin renderer tests passed")
 
 
+def test_moenotes_data_alignment() -> None:
+    from datetime import datetime
+    import json
+
+    from astrbot_plugin_bdon.bdon.constants import (
+        ALL_TABLES,
+        COMMAND_ALIASES,
+        OPTIONAL_TABLES,
+        REGION_ALIASES,
+        REGIONS,
+        REQUIRED_TABLES,
+    )
+    from astrbot_plugin_bdon.bdon.gacha import (
+        DrawResult,
+        GachaResult,
+        GachaStats,
+        default_gacha,
+        perform_draw,
+    )
+    from astrbot_plugin_bdon.bdon.models import DatasetBuilder, catalog_stats
+
+    assert REGIONS["tw"].label == "繁中服"
+    assert REGION_ALIASES["繁中服"] == "tw"
+    assert REGION_ALIASES["港台服"] == "tw"
+    assert len(REQUIRED_TABLES) == 10
+    assert len(OPTIONAL_TABLES) == 59
+    assert len(ALL_TABLES) == 69
+    assert COMMAND_ALIASES["10连"] == "gacha_sim"
+    assert COMMAND_ALIASES["查四格漫画"] == "comic"
+    assert GachaResult is DrawResult
+
+    # Load the real sample fixture (missing the 17 new optional tables -> graceful fallback).
+    sample_dir = ROOT / "tests" / ".data" / "masterdata" / "hk-tw-mo"
+    sample_tables: dict[str, dict] = {}
+    for table_name in ALL_TABLES:
+        path = sample_dir / f"{table_name}.json"
+        if path.is_file():
+            sample_tables[table_name] = json.loads(path.read_text(encoding="utf-8"))
+        else:
+            sample_tables[table_name] = {"_allData": []}
+
+    builder = DatasetBuilder(REGIONS["tw"], "https://example.invalid", script="simplified")
+    dataset = builder.build(sample_tables)
+    stats_summary = catalog_stats(dataset)
+    assert stats_summary["events_count"] == len(dataset.events)
+    assert stats_summary["gachas_count"] == len(dataset.gachas)
+    assert len(stats_summary["latest_events"]) <= 6
+    assert len(stats_summary["latest_gachas"]) <= 6
+    assert "attribute_breakdown" in stats_summary and len(stats_summary["attribute_breakdown"]) == 5
+
+    # Comic names should not duplicate character names inside Comic.name.
+    for comic in dataset.comics:
+        assert comic.name.startswith("四格漫画 #")
+        assert comic.display_title == f"四格漫画 #{comic.id}"
+        if comic.characters:
+            assert comic.characters[0].name not in comic.name
+
+    # Song & Gacha real-fixture checks.
+    assert any(song.combo_tiers_by_diff for song in dataset.songs)
+    assert default_gacha(dataset.gachas, now=datetime(2026, 10, 20, 12, 0)) is not None
+
+    ssr_gachas = [g for g in dataset.gachas if any(p.pickup_count > 0 for p in g.pools)]
+    assert ssr_gachas
+    for pool in ssr_gachas[0].pools:
+        if pool.pickup_count > 0:
+            assert pool.pickup_share_pct is not None and pool.pickup_share_pct > 0
+            assert "Pick Up" in pool.pickup_share_label
+
+    if ssr_gachas[0].draws:
+        draw_results = perform_draw(ssr_gachas[0], 10)
+        assert len(draw_results) == 10
+        first_res = draw_results[0]
+        assert first_res.kind in {"member", "support", "item"}
+        assert first_res.rarity_mark
+        assert first_res.type_label
+        g_stats = GachaStats()
+        g_stats.record(draw_results)
+        assert g_stats.other_rate_label.endswith("%")
+
+    # Synthetic tables exercising every newly added optional table & scaling path.
+    def txt(tid: int, s: str) -> dict:
+        return {"_id": tid, "_simplifiedChinese": s, "_traditionalChinese": s}
+
+    synth_tables: dict[str, dict] = {name: {"_allData": []} for name in ALL_TABLES}
+    synth_tables["MasterText"] = {
+        "_allData": [
+            txt(1, "MyGO!!!!!"),
+            txt(2, "高松灯"),
+            txt(3, "灯"),
+            txt(4, "红赤星石"),
+            txt(5, "虹彩星石"),
+            txt(6, "组合星光"),
+            txt(7, "练习券"),
+            txt(8, "好想要的声音"),
+            txt(9, "抽卡台词测试"),
+            txt(10, "高松灯卡牌"),
+            txt(11, "激奏歌曲"),
+            txt(12, "激奏歌副标"),
+            txt(13, "特殊支援卡"),
+            txt(14, "特殊支援卡手帐"),
+            txt(15, "测试活动"),
+            txt(16, "活动故事"),
+            txt(17, "活动道具"),
+            txt(18, "前篇剧情"),
+            txt(19, "任务一描述"),
+            txt(20, "宝盒币"),
+            txt(21, "星钻"),
+            txt(22, "必得新卡！"),
+            txt(23, "双倍演出"),
+            txt(24, "测试卡池"),
+            txt(25, "卡池说明"),
+            txt(26, "必得SSR卡池"),
+            txt(27, "标签一"),
+            txt(28, "演出类别"),
+            txt(29, "挑战加成道具"),
+            txt(30, "免费"),
+        ]
+    }
+    synth_tables["MasterBand"] = {
+        "_allData": [
+            {
+                "_id": 1,
+                "_nameTextID": 1,
+                "_mainColorCode": "#3388BB",
+                "_rankUpItemIdForRaritySSR": 103,
+            }
+        ]
+    }
+    synth_tables["MasterCharacter"] = {
+        "_allData": [
+            {
+                "_id": 1,
+                "_bandID": 1,
+                "_nameTextID": 2,
+                "_shortNameTextID": 3,
+                "_mainColorCode": "#77BBDD",
+                "_subColorCode": "#99CCEE",
+            }
+        ]
+    }
+    synth_tables["MasterTag"] = {"_allData": [{"_id": 10, "_nameTextID": 27}]}
+    synth_tables["MasterItem"] = {
+        "_allData": [
+            {"_id": 101, "_nameTextId": 4, "_imagePath": "item_101", "_type": 1},
+            {"_id": 102, "_nameTextId": 5, "_imagePath": "item_102", "_type": 1},
+            {"_id": 103, "_nameTextId": 6, "_imagePath": "item_103", "_type": 1},
+            {"_id": 104, "_nameTextId": 7, "_imagePath": "item_104", "_type": 1},
+            {"_id": 201, "_nameTextId": 17, "_imagePath": "item_201", "_type": 1},
+            {"_id": 202, "_nameTextId": 20, "_imagePath": "item_202", "_type": 1},
+            {"_id": 1, "_nameTextId": 21, "_imagePath": "item_star", "_type": 2},
+        ]
+    }
+    synth_tables["MasterReward"] = {
+        "_allData": [
+            {"_id": 501, "_resourceType": 1, "_resourceId": 104, "_resourceCount": 3},
+            {"_id": 502, "_resourceType": 1, "_resourceId": 201, "_resourceCount": 50},
+        ]
+    }
+    synth_tables["MasterMemberCard"] = {
+        "_allData": [
+            {
+                "_id": 1001,
+                "_assetID": 1001,
+                "_nameTextID": 2,
+                "_subtitleTextID": 10,
+                "_gachaVoiceTextId": 9,
+                "_characterID": 1,
+                "_rarity": 4,
+                "_cardType": 1,
+                "_performancePowerMax": 1000,
+                "_technicPowerMax": 1200,
+                "_visualPowerMax": 1400,
+                "_bestMusicTagIDs": [10],
+                "_memberCardLevelGroup": 1,
+                "_memberCardAwakeGroup": 1,
+                "_memberCardAwakeResourceGroup": 1,
+                "_memberCardRankGroup": 1,
+                "_rankUpItemID": 102,
+                "_liveSkillLevelResourceGroup": 1,
+                "_gekisouSkillLevelResourceGroup": 1,
+                "_leaderSkillID": 1,
+                "_liveSkillID": 1,
+                "_gekisouSkillID": 1,
+                "_startAt": "2026/01/01 00:00:00",
+            }
+        ]
+    }
+    synth_tables["MasterMemberCardLevel"] = {
+        "_allData": [
+            {
+                "_group": 1,
+                "_level": 50,
+                "_performanceRate": 20000,
+                "_technicRate": 20000,
+                "_visualRate": 20000,
+            }
+        ]
+    }
+    synth_tables["MasterMemberCardLevelLimit"] = {
+        "_allData": [{"_rarity": 4, "_awakeCount": 1, "_limitLevel": 50}]
+    }
+    synth_tables["MasterMemberCardAwake"] = {
+        "_allData": [
+            {
+                "_group": 1,
+                "_awakeCount": 1,
+                "_performanceRate": 1000,
+                "_technicRate": 1000,
+                "_visualRate": 1000,
+            }
+        ]
+    }
+    synth_tables["MasterMemberCardAwakeResource"] = {
+        "_allData": [{"_group": 1, "_awakeCount": 1, "_itemId": 101, "_count": 5}]
+    }
+    synth_tables["MasterMemberCardRank"] = {
+        "_allData": [
+            {
+                "_group": 1,
+                "_rank": 1,
+                "_performanceRate": 500,
+                "_technicRate": 500,
+                "_visualRate": 500,
+                "_leaderSkillLevel": 2,
+                "_requiredRankUpItemCount": 2,
+            }
+        ]
+    }
+    synth_tables["MasterSkillLevelResource"] = {
+        "_allData": [{"_group": 1, "_level": 2, "_itemID": 104, "_count": 4}]
+    }
+    synth_tables["MasterSupportCard"] = {
+        "_allData": [
+            {
+                "_id": 2001,
+                "_assetID": 2001,
+                "_nameTextID": 13,
+                "_descriptionTextID": 13,
+                "_diaryTextID": 14,
+                "_characterIDs": [1],
+                "_rarity": 10,
+                "_cardType": 2,
+                "_performancePowerMax": 1000,
+                "_technicPowerMax": 2000,
+                "_visualPowerMax": 3000,
+                "_supportCardLevelGroup": 1,
+                "_supportCardRankGroup": 1,
+                "_startAt": "2026/01/01 00:00:00",
+            }
+        ]
+    }
+    synth_tables["MasterSupportCardLevel"] = {
+        "_allData": [
+            {
+                "_group": 1,
+                "_level": 30,
+                "_performanceRate": 5000,
+                "_technicRate": 5000,
+                "_visualRate": 5000,
+            },
+            {
+                "_group": 1,
+                "_level": 40,
+                "_performanceRate": 6000,
+                "_technicRate": 4000,
+                "_visualRate": 3334,
+            },
+        ]
+    }
+    synth_tables["MasterSupportCardRank"] = {
+        "_allData": [
+            {
+                "_group": 1,
+                "_rank": 0,
+                "_limitLevel": 30,
+                "_supportSkill01Level": 1,
+                "_gekisouSupportSkill01Level": 1,
+                "_supportSkill02Level": 1,
+                "_gekisouSupportSkill02Level": 1,
+                "_cardTypeLinkBonusRate": 1500,
+                "_requiredRankUpItemCount": 0,
+            },
+            {
+                "_group": 1,
+                "_rank": 4,
+                "_limitLevel": 40,
+                "_supportSkill01Level": 5,
+                "_gekisouSupportSkill01Level": 5,
+                "_supportSkill02Level": 3,
+                "_gekisouSupportSkill02Level": 4,
+                "_cardTypeLinkBonusRate": 5000,
+                "_requiredRankUpItemCount": 4,
+            },
+        ]
+    }
+    synth_tables["MasterLiveMusic"] = {
+        "_allData": [
+            {
+                "_id": 1,
+                "_titleTextID": 11,
+                "_rubyTitleTextID": 12,
+                "_bandIDs": [1],
+                "_musicType": 1,
+                "_easyID": 11,
+                "_normalID": 12,
+                "_hardID": 13,
+                "_expertID": 14,
+                "_musicVideoIDs": [100],
+                "_gekisouMission1": 1,
+                "_gekisouMission2": 2,
+                "_gekisouMission3": 3,
+                "_scoreRankRewardGroup": 1,
+                "_comboRewardGroup": 1,
+                "_startAt": "2026/01/01 00:00:00",
+            }
+        ]
+    }
+    synth_tables["MasterLiveMusicScore"] = {
+        "_allData": [
+            {"_id": 11, "_level": 10, "_fullComboCount": 100},
+            {"_id": 12, "_level": 15, "_fullComboCount": 200},
+            {"_id": 13, "_level": 20, "_fullComboCount": 300},
+            {"_id": 14, "_level": 26, "_fullComboCount": 400},
+        ]
+    }
+    synth_tables["MasterLiveMusicComboReward"] = {
+        "_allData": [
+            {"_group": 1, "_difficulty": 0, "_comboRateType": 0, "_resourceType": 1, "_resourceId": 104, "_resourceCount": 3},
+            {"_group": 1, "_difficulty": 1, "_comboRateType": 1, "_resourceType": 1, "_resourceId": 104, "_resourceCount": 3},
+            {"_group": 1, "_difficulty": 2, "_comboRateType": 2, "_resourceType": 1, "_resourceId": 104, "_resourceCount": 3},
+            {"_group": 1, "_difficulty": 3, "_comboRateType": 3, "_resourceType": 1, "_resourceId": 201, "_resourceCount": 50},
+        ]
+    }
+    synth_tables["MasterLiveJudgementTiming"] = {
+        "_allData": [
+            {
+                "_noteJudgementType": 1,
+                "_noteSimulateJudgement": 1,
+                "_assistLevel": 0,
+                "_beforeMs": 33.3,
+                "_afterMs": 33.3,
+            }
+        ]
+    }
+    synth_tables["MasterStoryChapter"] = {
+        "_allData": [{"_id": 1, "_nameTextId": 16, "_descriptionTextId": 16}]
+    }
+    synth_tables["MasterEvent"] = {
+        "_allData": [
+            {
+                "_id": 9,
+                "_nameTextId": 15,
+                "_storyChapterId": 1,
+                "_eventType": 1,
+                "_startAt": "2026/10/19 15:00:00",
+                "_endAt": "2026/10/21 15:00:00",
+                "_displayEndAt": "2026/10/25 14:59:59",
+                "_eventItemId": 201,
+                "_musicId": 1,
+                "_isRankingDisabled": 0,
+                "_isMusicRankingDisabled": 1,
+                "_isTotalMusicRankingDisabled": 0,
+            }
+        ]
+    }
+    synth_tables["MasterEventEffect"] = {
+        "_allData": [
+            {"_id": 1, "_eventId": 9, "_bandId": 1, "_eventBonusType": 0, "_rank1EffectValue": 2000},
+            {"_id": 2, "_eventId": 9, "_bandId": 1, "_eventBonusType": 2, "_rank1EffectValue": 1000},
+            {"_id": 3, "_eventId": 9, "_memberCardId": 1001, "_eventBonusType": 0, "_rank1EffectValue": 5000},
+            {"_id": 4, "_eventId": 9, "_supportCardId": 2001, "_eventBonusType": 2, "_rank1EffectValue": 2500},
+        ]
+    }
+    synth_tables["MasterEventPickUpCard"] = {
+        "_allData": [{"_eventId": 9, "_resourceType": 2, "_resourceId": 1001}]
+    }
+    synth_tables["MasterAdv"] = {
+        "_allData": [{"_id": 700, "_titleTextId": 18, "_bannerId": 700}]
+    }
+    synth_tables["MasterStoryEpisode"] = {
+        "_allData": [
+            {
+                "_id": 1,
+                "_chapterId": 1,
+                "_episodeNumber": 1,
+                "_advId": 700,
+                "_eventPoint": 500,
+            }
+        ]
+    }
+    synth_tables["MasterEventMission"] = {
+        "_allData": [
+            {
+                "_id": 1,
+                "_eventMissionGroupId": 9,
+                "_descriptionTextId": 19,
+                "_missionRewardIds": [501],
+            }
+        ]
+    }
+    synth_tables["MasterEventBoxGacha"] = {
+        "_allData": [{"_id": 1, "_eventId": 9, "_eventBoxGachaType": 1, "_eventItemCost": 10}]
+    }
+    synth_tables["MasterEventBoxGachaReward"] = {
+        "_allData": [
+            {
+                "_eventBoxGachaId": 1,
+                "_eventBoxGachaTier": 1,
+                "_eventBoxGachaRewardCount": 3,
+                "_eventBoxGachaRewardProbability": 10000,
+                "_rewardIds": [501],
+            }
+        ]
+    }
+    synth_tables["MasterEventRankingReward"] = {
+        "_allData": [{"_id": 1, "_eventId": 9, "_rankStart": 1, "_rankEnd": 100, "_rewardIds": [502]}]
+    }
+    synth_tables["MasterChallengeMusic"] = {
+        "_allData": [{"_id": 1, "_eventId": 9, "_liveMusicId": 1, "_musicType": 1}]
+    }
+    synth_tables["MasterChallengeMusicBoostBonus"] = {
+        "_allData": [
+            {
+                "_id": 1,
+                "_eventId": 9,
+                "_consumedChallengePointCount": 100,
+                "_eventPointRate": 120,
+                "_liveMusicRewardRate": 150,
+            }
+        ]
+    }
+    synth_tables["MasterGacha"] = {
+        "_allData": [
+            {
+                "_id": 50,
+                "_nameTextId": 24,
+                "_descriptionTextId": 25,
+                "_startAt": "2026/10/19 15:00:00",
+                "_endAt": "2026/10/28 14:59:59",
+                "_isLimited": 1,
+                "_lotGroupId": 1,
+                "_productId1": 1,
+                "_gachaBonusIds1": [1],
+                "_viewLabelId": 1,
+                "_stepUpId": 1,
+                "_gimmickGroupId": 1,
+            }
+        ]
+    }
+    synth_tables["MasterGachaViewLabel"] = {
+        "_allData": [{"_id": 1, "_labelTextId": 26}]
+    }
+    synth_tables["MasterGachaStepUp"] = {
+        "_allData": [
+            {
+                "_id": 1,
+                "_nameTextId": 26,
+                "_steps": [
+                    {
+                        "_step": 1,
+                        "_cost": 1500,
+                        "_drawCount": 10,
+                        "_ensuredCount": 1,
+                        "_ensuredRarity": 4,
+                    }
+                ],
+            }
+        ]
+    }
+    synth_tables["MasterGachaGimmick"] = {
+        "_allData": [
+            {
+                "_id": 1,
+                "_groupId": 1,
+                "_branchName": "双倍演出",
+                "_branchEntry": 1,
+                "_normalWeight": 970,
+                "_ssrWeight": 30,
+            }
+        ]
+    }
+    synth_tables["MasterGachaLot"] = {
+        "_allData": [
+            {
+                "_lotGroupId": 1,
+                "_prizeGroupId": 1,
+                "_rarityConstraint": 4,
+                "_resourceTypeConstraint": 2,
+                "_weight": 300,
+            }
+        ]
+    }
+    synth_tables["MasterGachaPrize"] = {
+        "_allData": [
+            {
+                "_groupId": 1,
+                "_resourceType": 2,
+                "_resourceId": 1001,
+                "_amount": 1,
+                "_pickUpType": 2,
+                "_pickUpFixedRate": 50,
+            },
+            {
+                "_groupId": 1,
+                "_resourceType": 2,
+                "_resourceId": 1001,
+                "_amount": 1,
+                "_pickUpType": 0,
+            },
+        ]
+    }
+    synth_tables["MasterGachaProduct"] = {
+        "_allData": [
+            {
+                "_id": 1,
+                "_drawCount": 10,
+                "_itemType": 12,
+                "_price": 2500,
+                "_isEnsuredNew": 1,
+                "_limitConsumeCount": 1,
+                "_resetType": 2,
+                "_monthlyPassIds": [1],
+            }
+        ]
+    }
+    synth_tables["MasterGachaBonus"] = {
+        "_allData": [{"_id": 1, "_requiredGachaDrawCount": 10}]
+    }
+    synth_tables["MasterGachaBonusLot"] = {
+        "_allData": [
+            {
+                "_gachaBonusId": 1,
+                "_bonusPrizeType": 1,
+                "_bonusPrizeId": 104,
+                "_bonusPrizeCount": 3,
+                "_weight": 100,
+            }
+        ]
+    }
+
+    synth = builder.build(synth_tables)
+    assert len(synth.cards) == 1
+    card = synth.cards[0]
+    assert card.gacha_voice == "抽卡台词测试"
+    assert card.best_music_tags == ["标签一"]
+    assert card.character_color == "#77BBDD"
+    assert card.character_sub_color == "#99CCEE"
+    assert any(g.kind == "training" for g in card.materials)
+    assert any(
+        g.kind == "awaken" and g.alternative and g.alternative.count == 2
+        for g in card.materials
+    )
+    assert any(g.kind == "live_skill" for g in card.materials)
+    assert any(g.kind == "gekisou_skill" and g.label == "激奏技能" for g in card.materials)
+
+    assert len(synth.supports) == 1
+    sup = synth.supports[0]
+    assert sup.is_special is True
+    assert sup.rarity_label == "特殊"
+    assert sup.performance == 600 and sup.technic == 800 and sup.visual == 1000
+    assert sup.growth is not None
+    assert sup.growth.link_bonus_rate == 50.0
+    assert sup.growth.link_bonus_label == "+15% → +50%"
+    assert sup.growth.duplicate_copies == 4
+    assert sup.growth.support_skill02_level == 3
+    assert sup.growth.gekisou_skill02_level == 4
+    assert sup.materials and sup.materials[0].kind == "limit_break" and sup.materials[0].label == "上限解锁"
+
+    song = synth.songs[0]
+    assert song.has_mv is True
+    assert song.ruby_title == "激奏歌副标"
+    assert set(song.combo_tiers_by_diff.keys()) == {"easy", "normal", "hard", "expert"}
+    assert len(song.gekisou_segments) == 3
+    assert [seg.mission_label for seg in song.gekisou_segments] == ["连击", "幸运", "Just 数"]
+
+    ev = synth.events[0]
+    assert ev.ranking_score is True
+    assert ev.ranking_music is False
+    assert ev.ranking_total_music is True
+    assert ev.ranking_labels == ["分数排名", "乐曲总排名"]
+    assert ev.display_end_label == "2026-10-25"
+    assert ev.member_bonuses[0].parameter_values[0] == 50.0
+    assert ev.support_bonuses[0].item_values[0] == 25.0
+    assert ev.characters and ev.characters[0].id == 1
+    assert ev.event_cards and ev.event_cards[0].id == 1001
+    assert ev.story_episodes and ev.story_episodes[0].title == "前篇剧情"
+    assert ev.missions and ev.missions[0].description == "任务一描述"
+    assert ev.box_gacha is not None and ev.box_gacha.cost == 10
+    assert ev.ranking_rewards and ev.ranking_rewards[0].rank_end == 100
+    assert ev.challenge_songs and ev.challenge_songs[0].song.id == 1
+    assert ev.challenge_boosts and ev.challenge_boosts[0].challenge_point == 100
+    assert ev.related_gachas and ev.related_gachas[0].id == 50
+    assert ev.status_at(datetime(2026, 10, 18, 0, 0)) == "upcoming"
+    assert ev.days_label_at(datetime(2026, 10, 20, 12, 0)) == "剩余 27 小时"
+
+    g = synth.gachas[0]
+    assert g.view_label == "必得SSR卡池"
+    assert g.step_up is not None and g.step_up.steps[0].guarantee_label == "保底 1 张 SSR 以上"
+    assert g.gimmicks and g.gimmicks[0].branch_name == "双倍演出"
+    assert g.bonuses and g.bonuses[0].item_name == "练习券"
+    assert g.options and g.options[0].is_new_guarantee is True
+    assert "每日" in g.options[0].limit_reset_label
+    assert "星钻" in g.gacha_types and "月卡" in g.gacha_types
+    assert g.status_at(datetime(2026, 10, 20, 12, 0)) == "ongoing"
+    assert g.pools[0].pickup_share_pct == 50.0
+    assert g.pools[0].pickup_share_label == "Pick Up 1 张，合计占该档 50%"
+
+
+def _minimal_table_payloads(event_name: str = "活动一") -> dict[str, dict]:
+    from astrbot_plugin_bdon.bdon.constants import ALL_TABLES
+
+    tables: dict[str, dict] = {table: {"_allData": []} for table in ALL_TABLES}
+    tables["MasterText"] = {
+        "_allData": [
+            {"_id": 1, "_simplifiedChinese": event_name, "_traditionalChinese": event_name},
+            {"_id": 2, "_simplifiedChinese": "测试曲", "_traditionalChinese": "测试曲"},
+            {"_id": 3, "_simplifiedChinese": "测试乐队", "_traditionalChinese": "测试乐队"},
+            {"_id": 4, "_simplifiedChinese": "测试角色", "_traditionalChinese": "测试角色"},
+        ]
+    }
+    tables["MasterBand"] = {"_allData": [{"_id": 1, "_nameTextId": 3, "_color": "#336699"}]}
+    tables["MasterCharacter"] = {"_allData": [{"_id": 1, "_bandId": 1, "_nameTextId": 4, "_color": "#336699"}]}
+    tables["MasterLiveMusic"] = {"_allData": [{"_id": 100001, "_titleTextID": 2, "_bandIDs": [1]}]}
+    tables["MasterLiveMusicScore"] = {"_allData": []}
+    tables["MasterEvent"] = {
+        "_allData": [
+            {
+                "_id": 1,
+                "_nameTextId": 1,
+                "_eventType": 1,
+                "_startAt": "2026/10/19 15:00:00",
+                "_endAt": "2026/10/25 15:00:00",
+            }
+        ]
+    }
+    return tables
+
+
+def test_masterdata_github_304_and_tree_diff() -> None:
+    import json
+    import tempfile
+
+    from astrbot_plugin_bdon.bdon.constants import ALL_TABLES
+    from astrbot_plugin_bdon.bdon.masterdata import MasterDataManager
+
+    with tempfile.TemporaryDirectory() as tmp:
+        manager = MasterDataManager(
+            Path(tmp),
+            "https://assets.bdon.moe",
+            [
+                "https://api.github.com/repos/StarMoe-org/moenotes-masterdata",
+                "https://raw.githubusercontent.com/StarMoe-org/moenotes-masterdata/main",
+            ],
+        )
+        tables = _minimal_table_payloads("初始活动")
+        state = {"commit": "sha-1", "etag": '"etag-1"', "event_sha": "ev-sha-1", "rv": "rv-1"}
+        calls: list[tuple[str, dict[str, str]]] = []
+
+        def tree_items() -> list[dict[str, str]]:
+            items = []
+            for t in ALL_TABLES:
+                sha = state["event_sha"] if t == "MasterEvent" else f"sha-{t}"
+                items.append({"path": f"hk-tw-mo/{t}.json", "type": "blob", "sha": sha})
+            return items
+
+        async def fake_request(url: str, extra_headers: dict[str, str] | None = None):
+            hdrs = dict(extra_headers or {})
+            calls.append((url, hdrs))
+            if url.endswith("/commits/main"):
+                if hdrs.get("If-None-Match") == state["etag"]:
+                    return 304, {"ETag": state["etag"]}, b""
+                return 200, {"ETag": state["etag"]}, json.dumps({"sha": state["commit"]}).encode()
+            if "/git/trees/" in url:
+                return 200, {}, json.dumps({"tree": tree_items()}).encode()
+            if "current_version.json" in url:
+                manifest = {
+                    "regions": {
+                        "hk-tw-mo": {
+                            "version": "1.0.0",
+                            "manifest_sha256": "m1",
+                            "client_version": "1.0",
+                            "resource_version": state["rv"],
+                        }
+                    }
+                }
+                return 200, {"ETag": '"ver-1"'}, json.dumps(manifest).encode()
+            for t in ALL_TABLES:
+                if f"/{t}.json" in url:
+                    return 200, {"ETag": f'"{t}"'}, json.dumps(tables[t]).encode()
+            raise AssertionError(f"unexpected URL: {url}")
+
+        manager._request_bytes = fake_request  # type: ignore[method-assign]
+
+        async def run() -> None:
+            # 1. Initial sync downloads all tables and writes _repo_meta.json + _meta.json.
+            res1 = await manager.check_and_sync_changes(["tw"])
+            assert res1["changed_regions"] == ["tw"]
+            assert len(res1["updated_tables"]["tw"]) == len(ALL_TABLES)
+            assert manager.local_repo_meta()["commit_sha"] == "sha-1"
+            assert manager.local_meta("tw")["commit_sha"] == "sha-1"
+
+            ds1 = await manager.get_dataset("tw", "simplified")
+            assert ds1.events[0].name == "初始活动"
+
+            # 2. Second check returns 304 Not Modified: 0 tree calls, 0 table downloads.
+            calls.clear()
+            res2 = await manager.check_and_sync_changes(["tw"])
+            assert res2["changed_regions"] == []
+            assert len(calls) == 1
+            assert calls[0][0].endswith("/commits/main")
+            assert calls[0][1].get("If-None-Match") == '"etag-1"'
+
+            # 3. New commit changing ONLY MasterEvent.json downloads ONLY that 1 table
+            # and automatically refreshes the warm ("tw", "simplified") dataset!
+            state.update({"commit": "sha-2", "etag": '"etag-2"', "event_sha": "ev-sha-2", "rv": "rv-2"})
+            tables["MasterText"]["_allData"][0]["_simplifiedChinese"] = "更新后活动"
+            tables["MasterEvent"]["_allData"][0]["_nameTextId"] = 1
+            # MasterText sha didn't change in tree, so update MasterEvent nameTextId or MasterText:
+            # verify MasterEvent-only table download by updating _id/_eventType on MasterEvent.
+            tables["MasterEvent"]["_allData"][0]["_id"] = 2
+            calls.clear()
+            res3 = await manager.check_and_sync_changes(["tw"])
+            assert res3["changed_regions"] == ["tw"]
+            assert res3["updated_tables"]["tw"] == ["MasterEvent"]
+            assert res3["resource_changed_regions"] == ["tw"]
+            table_fetches = [u for u, _ in calls if "/hk-tw-mo/" in u]
+            assert len(table_fetches) == 1 and "MasterEvent.json" in table_fetches[0]
+            ds2 = await manager.get_dataset("tw", "simplified")
+            assert ds2 is not ds1
+            assert ds2.events[0].id == 2
+
+        asyncio.run(run())
+
+
+def test_masterdata_tier2_manifest_cache_and_staging() -> None:
+    import json
+    import tempfile
+
+    from astrbot_plugin_bdon.bdon.constants import ALL_TABLES
+    from astrbot_plugin_bdon.bdon.masterdata import MasterDataError, MasterDataManager
+
+    with tempfile.TemporaryDirectory() as tmp:
+        manager = MasterDataManager(
+            Path(tmp),
+            "https://assets.bdon.moe",
+            ["https://mirror.example.com/data"],
+        )
+        tables = _minimal_table_payloads("镜像活动")
+        mode = {"fail_version": True, "fail_required": False, "version": "1.0", "rv": "r1"}
+
+        async def fake_request(url: str, extra_headers: dict[str, str] | None = None):
+            if url.endswith("/current_version.json"):
+                if mode["fail_version"]:
+                    raise MasterDataError("timeout")
+                manifest = {
+                    "regions": {
+                        "hk-tw-mo": {
+                            "version": mode["version"],
+                            "manifest_sha256": f"sha-{mode['version']}",
+                            "client_version": "1.0",
+                            "resource_version": mode["rv"],
+                        }
+                    }
+                }
+                return 200, {}, json.dumps(manifest).encode()
+            for t in ALL_TABLES:
+                if url.endswith(f"/hk-tw-mo/{t}.json"):
+                    if mode["fail_required"] and t == "MasterEvent":
+                        raise MasterDataError("HTTP 500")
+                    payload = tables[t]
+                    if t == "MasterText" and mode["version"] == "2.0":
+                        payload = json.loads(json.dumps(payload))
+                        payload["_allData"][0]["_simplifiedChinese"] = "撕裂测试"
+                    return 200, {}, json.dumps(payload).encode()
+            raise AssertionError(f"unexpected URL: {url}")
+
+        manager._request_bytes = fake_request  # type: ignore[method-assign]
+
+        async def run() -> None:
+            # 1. Failed current_version.json must NOT be cached as {}.
+            assert await manager._remote_version("hk-tw-mo") == {}
+            assert manager._version_cache is None
+
+            # Immediate recovery succeeds without waiting for TTL.
+            mode["fail_version"] = False
+            v1 = await manager._remote_version("hk-tw-mo")
+            assert v1["version"] == "1.0"
+
+            # 2. bypass_cache=True ignores the 20s cache.
+            mode["version"] = "1.1"
+            assert (await manager._remote_version("hk-tw-mo"))["version"] == "1.0"
+            assert (await manager._remote_version("hk-tw-mo", bypass_cache=True))["version"] == "1.1"
+
+            # 3. Initial sync succeeds, then a partial failure on MasterEvent in v2.0
+            # aborts before promote so live MasterText.json stays at v1.1 ("镜像活动").
+            mode["version"] = "1.1"
+            manager._version_cache = None
+            await manager.sync_region("tw")
+            assert manager.local_meta("tw")["version"] == "1.1"
+
+            mode["version"] = "2.0"
+            mode["fail_required"] = True
+            manager._version_cache = None
+            try:
+                await manager.sync_region("tw")
+                raise AssertionError("expected MasterDataError")
+            except MasterDataError:
+                pass
+            assert not (manager.region_dir("tw") / ".staging").exists()
+            assert manager.local_meta("tw")["version"] == "1.1"
+            live_text = json.loads(manager.table_path("tw", "MasterText").read_text(encoding="utf-8"))
+            assert live_text["_allData"][0]["_simplifiedChinese"] == "镜像活动"
+
+        asyncio.run(run())
+
+
+def test_models_timezone_and_fixes() -> None:
+    from datetime import datetime, timezone
+
+    from astrbot_plugin_bdon.bdon.constants import BROWSE_KINDS, REGIONS
+    from astrbot_plugin_bdon.bdon.gacha import GachaStats
+    from astrbot_plugin_bdon.bdon.models import (
+        DatasetBuilder,
+        Event,
+        EventBonus,
+        _SkillDefinition,
+        _SkillLibrary,
+    )
+    from astrbot_plugin_bdon.bdon.skills import SkillTextContext
+
+    assert "support" in BROWSE_KINDS
+    assert REGIONS["jp"].timezone == "Asia/Tokyo"
+    assert REGIONS["tw"].timezone == "Asia/Shanghai"
+
+    # EventBonus uniform range formats as "+20%", not "+20% → +20%".
+    bonus = EventBonus(kind="band", name="MyGO", sub="", values=[20.0, 20.0, 20.0, 20.0, 20.0])
+    assert bonus.rate_label == "+20%"
+
+    # Timezone-aware status: 15:00 JST is 06:00 UTC.
+    jp_event = Event(
+        id=1, name="JP", event_type=1, type_label="活动",
+        start_at="2026-10-19", end_at="2026-10-21", display_end_at="2026-10-25",
+        start_dt=datetime(2026, 10, 19, 15, 0), end_dt=datetime(2026, 10, 21, 15, 0),
+        display_end_dt=None, logo_url="", logo_fallback="", background_url="",
+        background_fallback="", banner_url="", banner_fallback="", item_name="",
+        item_icon="", song=None, story_name="", story_text="", member_bonuses=[],
+        support_bonuses=[], rule_bonuses=[], point_rewards=[], loop_label="",
+        live_rewards=[], challenge_rewards=[], timezone="Asia/Tokyo",
+    )
+    assert jp_event.status_at(datetime(2026, 10, 19, 5, 59, tzinfo=timezone.utc)) == "upcoming"
+    assert jp_event.status_at(datetime(2026, 10, 19, 6, 1, tzinfo=timezone.utc)) == "ongoing"
+
+    # Empty formatted skill levels fall back to fallback_description.
+    lib = _SkillLibrary(
+        definitions={
+            "live": {
+                1: _SkillDefinition(
+                    id=1,
+                    name="测试技能",
+                    template="{effects[0].unknownField}",
+                    fallback_description="保底描述",
+                )
+            }
+        },
+        effects={"live": {1: [{"_level": 1}]}},
+        context=SkillTextContext(
+            condition_sets={},
+            conditions={},
+            cumulative={},
+            targets={},
+            band_names={},
+            character_names={},
+        ),
+    )
+    skill = lib.build("Live 技能", "live", 1)
+    assert skill is not None
+    assert skill.levels == []
+    assert skill.description == "保底描述"
+
+    # GachaStats.rarity_rows() includes unexpected extra rarity keys.
+    stats = GachaStats(pulls=3, counts={"member:4": 1, "member:99": 2})
+    rows = stats.rarity_rows()
+    assert [row["label"] for row in rows] == ["SSR", "R99"]
+    assert rows[1]["count"] == 2
+
+    # DatasetBuilder sets region timezone on built models.
+    ds = DatasetBuilder(REGIONS["jp"], "https://assets.bdon.moe", "simplified").build(
+        _minimal_table_payloads("JP")
+    )
+    assert ds.events[0].timezone == "Asia/Tokyo"
+    assert ds.songs[0].timezone == "Asia/Tokyo"
+
+
 if __name__ == "__main__":
     test_patterns()
     test_builtin_renderer()
@@ -988,3 +1953,4 @@ if __name__ == "__main__":
     test_layout()
     test_gacha_engine()
     test_plugin()
+    test_moenotes_data_alignment()

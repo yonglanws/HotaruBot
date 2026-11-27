@@ -27,7 +27,7 @@ LIST_JPEG_QUALITY = 90
 # newest entries instead of a page several screens tall. Searching still covers
 # the whole table.
 BROWSE_LIMIT = 20
-BROWSE_KINDS = {"song", "card"}
+BROWSE_KINDS = {"song", "card", "support"}
 # A gacha search draws only the matches, but a generic keyword ("招募") can hit
 # every pool; cap the grid so the image stays bounded as the pool table grows.
 GACHA_SEARCH_LIMIT = 12
@@ -88,16 +88,18 @@ class RegionProfile:
     label: str
     asset_prefix: str
     asset_language: str
+    timezone: str = "UTC"
 
 
 REGIONS: dict[str, RegionProfile] = {
     "tw": RegionProfile(
         key="tw",
         data_region="hk-tw-mo",
-        prefixes=("cn", "tw", "hk", "港台", "繁中", "台服", "港服", "港澳台"),
-        label="港台服",
+        prefixes=("cn", "tw", "hk", "港台", "繁中", "繁中服", "港台服", "台服", "港服", "港澳台"),
+        label="繁中服",
         asset_prefix="",
         asset_language="zh-Hant",
+        timezone="Asia/Shanghai",
     ),
     "jp": RegionProfile(
         key="jp",
@@ -106,6 +108,7 @@ REGIONS: dict[str, RegionProfile] = {
         label="日服",
         asset_prefix="jp",
         asset_language="ja",
+        timezone="Asia/Tokyo",
     ),
     "kr": RegionProfile(
         key="kr",
@@ -114,6 +117,7 @@ REGIONS: dict[str, RegionProfile] = {
         label="韩服",
         asset_prefix="kr",
         asset_language="ko",
+        timezone="Asia/Seoul",
     ),
     "en": RegionProfile(
         key="en",
@@ -122,6 +126,7 @@ REGIONS: dict[str, RegionProfile] = {
         label="国际服",
         asset_prefix="en",
         asset_language="en",
+        timezone="UTC",
     ),
 }
 
@@ -139,7 +144,7 @@ PREFIX_SCRIPTS: dict[str, str] = {
 def resolve_region(prefix: str | None) -> tuple[str, str]:
     """Maps a command prefix to ``(server key, script)``.
 
-    An empty or unknown prefix falls back to cn, i.e. the 港台服 tables rendered
+    An empty or unknown prefix falls back to cn, i.e. the 繁中服 tables rendered
     in Simplified Chinese.
     """
     key = (prefix or DEFAULT_PREFIX).strip().lower()
@@ -251,36 +256,53 @@ OPTIONAL_TABLES: tuple[str, ...] = (
     "MasterSkillCumulativeCondition",
     "MasterSkillTarget",
     # Card growth: level caps, training (awake) and awakening (rank) rates,
-    # plus support-card limit-break steps and their skill levels.
+    # plus support-card limit-break steps and their skill levels, and upgrade materials.
     "MasterMemberCardLevel",
     "MasterMemberCardLevelLimit",
     "MasterMemberCardAwake",
+    "MasterMemberCardAwakeResource",
     "MasterMemberCardRank",
+    "MasterSkillLevelResource",
     "MasterSupportCardLevel",
     "MasterSupportCardRank",
     "MasterEventEffect",
+    "MasterEventPickUpCard",
     "MasterEventAchievementReward",
     "MasterEventAchievementLoopReward",
+    "MasterEventMission",
+    "MasterEventBoxGacha",
+    "MasterEventBoxGachaReward",
+    "MasterEventRankingReward",
+    "MasterChallengeMusic",
+    "MasterChallengeMusicBoostBonus",
+    "MasterChallengeMusicRankingReward",
     "MasterReward",
     "MasterItem",
+    "MasterExchange",
     "MasterStoryChapter",
+    "MasterStoryEpisode",
+    "MasterAdv",
     "MasterLiveEventPoint",
     "MasterLiveEventReward",
     "MasterChallengeLiveEventPoint",
     "MasterChallengeLiveEventReward",
     # Song live rules: the per-song score-rank thresholds plus the shared
-    # score / combo reward ladders the song row points at.
+    # score / combo reward ladders and judgement timings the song row points at.
     "MasterLiveScoreRank",
     "MasterLiveMusicScoreReward",
     "MasterLiveMusicComboReward",
+    "MasterLiveJudgementTiming",
     # 卡池: the pool row, its prize pool, the weighted rarity buckets, the
-    # purchase options and the per-draw bonus items.
+    # purchase options, per-draw bonus items, step-ups, gimmicks and view labels.
     "MasterGacha",
     "MasterGachaPrize",
     "MasterGachaLot",
     "MasterGachaProduct",
     "MasterGachaBonus",
     "MasterGachaBonusLot",
+    "MasterGachaViewLabel",
+    "MasterGachaStepUp",
+    "MasterGachaGimmick",
 )
 
 ALL_TABLES: tuple[str, ...] = REQUIRED_TABLES + OPTIONAL_TABLES
@@ -322,6 +344,8 @@ COMMAND_ALIASES: dict[str, str] = {
     "查漫画": "comic",
     "查漫畫": "comic",
     "查四格": "comic",
+    "查四格漫画": "comic",
+    "查四格漫畫": "comic",
     "查曲绘": "jacket",
     "查曲繪": "jacket",
     "曲绘": "jacket",
@@ -374,6 +398,8 @@ COMMAND_ALIASES: dict[str, str] = {
     "單抽": "gacha_sim",
     "十连": "gacha_sim",
     "十連": "gacha_sim",
+    "10连": "gacha_sim",
+    "10連": "gacha_sim",
     "抽卡": "gacha_sim",
     "抽一次": "gacha_sim",
     "重置抽卡": "gacha_reset",
@@ -428,7 +454,25 @@ KIND_COMMANDS: dict[str, str] = {
 
 SYNC_COMMANDS: tuple[str, ...] = ("同步数据", "同步masterdata")
 
+MASTERDATA_REPO = "StarMoe-org/moenotes-masterdata"
+MASTERDATA_REF = "main"
+
+# GitHub is read through three transports, tried in this order: the contents API
+# always serves the newest commit, raw.githubusercontent is the direct fallback
+# (and the one without a small hourly quota), and the jsDelivr mirrors absorb
+# blocked or rate-limited networks.
 DEFAULT_DATA_SOURCES: tuple[str, ...] = (
+    f"https://api.github.com/repos/{MASTERDATA_REPO}",
+    f"https://raw.githubusercontent.com/{MASTERDATA_REPO}/{MASTERDATA_REF}",
+    f"https://cdn.jsdelivr.net/gh/{MASTERDATA_REPO}@{MASTERDATA_REF}",
+    f"https://gcore.jsdelivr.net/gh/{MASTERDATA_REPO}@{MASTERDATA_REF}",
+    f"https://fastly.jsdelivr.net/gh/{MASTERDATA_REPO}@{MASTERDATA_REF}",
+)
+
+# Earlier releases shipped this list as the config default. AstrBot persists
+# defaults into the user's config, so an upgraded install would keep the old
+# order forever unless an untouched list is recognised and replaced.
+LEGACY_DATA_SOURCES: tuple[str, ...] = (
     "https://cdn.jsdelivr.net/gh/StarMoe-org/moenotes-masterdata@main",
     "https://gcore.jsdelivr.net/gh/StarMoe-org/moenotes-masterdata@main",
     "https://fastly.jsdelivr.net/gh/StarMoe-org/moenotes-masterdata@main",

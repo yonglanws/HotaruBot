@@ -1,58 +1,87 @@
 {% extends "base.html" %}
-{% from "_macros.html" import section_title %}
+{% from "_macros.html" import img, section_title %}
+{% block styles %}
+  .attr-dist-grid{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:10px}
+  .attr-dist-card{background:var(--surface);border:1px solid var(--outline);border-radius:var(--radius-md);padding:11px 13px;box-shadow:var(--shadow-soft);min-width:0}
+  .attr-dist-head{display:flex;align-items:center;gap:6px;font-size:15px;font-weight:600;color:var(--text)}
+  .attr-dist-head img{width:19px;height:19px;object-fit:contain;flex:0 0 19px}
+  .attr-dist-nums{margin-top:6px;font-size:13.5px;color:var(--muted);line-height:1.55;font-variant-numeric:tabular-nums}
+  .attr-dist-nums b{color:var(--text);font-weight:600}
+{% endblock %}
 {% block content %}
+{% set total_items = stats.counts.songs + stats.counts.cards + stats.counts.supports + stats.counts.stamps + stats.counts.comics + (stats.counts.events or 0) + (stats.counts.gachas or 0) %}
 <div class="catalog-hero">
-  <div class="catalog-kicker">OUR NOTES · 资料图鉴</div>
-  <div class="catalog-title">{{ region.label }} 资料图鉴</div>
-  <div class="catalog-desc">收录歌曲、卡牌、支援卡、贴纸与四格漫画的完整索引。发送 <b>查歌</b>、<b>查卡</b> 等指令即可搜索；<b>card #ID</b>、<b>scard #ID</b> 可直接查看卡面原图。</div>
-  <div class="catalog-meta">
-    <span>角色 <b>{{ stats.counts.characters }}</b></span>
-    <span>乐队 <b>{{ stats.counts.bands }}</b></span>
-    <span>收录内容 <b>{{ stats.counts.songs + stats.counts.cards + stats.counts.supports + stats.counts.stamps + stats.counts.comics }}</b> 项</span>
+  <div class="catalog-hero-bar">
+    <div class="catalog-kicker">OUR NOTES · 资料图鉴</div>
+    <div class="catalog-title">{{ region.label }} 资料图鉴</div>
+    <div class="catalog-desc">收录歌曲、卡牌、支援卡、贴纸、四格漫画、活动与卡池的完整索引。发送 <b>查歌</b>、<b>查卡</b>、<b>查活动</b>、<b>查卡池</b> 等指令即可搜索；<b>card #ID</b>、<b>scard #ID</b> 可直接查看卡面原图。</div>
+    <div class="catalog-meta">
+      <span>角色 <b>{{ stats.counts.characters }}</b></span>
+      <span>乐队 <b>{{ stats.counts.bands }}</b></span>
+      <span>收录内容 <b>{{ total_items | num }}</b> 项</span>
+    </div>
   </div>
 </div>
 
 <div class="catalog-grid">
   <div class="catalog-tile">
-    <div class="icon" style="color:#4C9DF0">♪</div>
+    <div class="icon" style="color:#0072C2">♪</div>
     <div class="count">{{ stats.counts.songs }}</div>
     <div class="label">歌曲</div>
     <div class="cmd">{{ region_prefix }}查歌</div>
   </div>
   <div class="catalog-tile">
-    <div class="icon" style="color:#B86BD8">▣</div>
+    <div class="icon" style="color:#8F57B6">▣</div>
     <div class="count">{{ stats.counts.cards }}</div>
     <div class="label">卡牌</div>
     <div class="cmd">{{ region_prefix }}查卡</div>
   </div>
   <div class="catalog-tile">
-    <div class="icon" style="color:#3DBFA0">◈</div>
+    <div class="icon" style="color:#006D38">◈</div>
     <div class="count">{{ stats.counts.supports }}</div>
     <div class="label">支援卡</div>
     <div class="cmd">{{ region_prefix }}查支援卡</div>
   </div>
   <div class="catalog-tile">
-    <div class="icon" style="color:#D9A441">✧</div>
+    <div class="icon" style="color:#D9A21B">✧</div>
     <div class="count">{{ stats.counts.stamps }}</div>
     <div class="label">贴纸</div>
     <div class="cmd">{{ region_prefix }}查贴纸</div>
   </div>
   <div class="catalog-tile">
-    <div class="icon" style="color:#FF8899">▤</div>
+    <div class="icon" style="color:#D3487A">▤</div>
     <div class="count">{{ stats.counts.comics }}</div>
     <div class="label">四格漫画</div>
     <div class="cmd">{{ region_prefix }}查漫画</div>
   </div>
+  {% if stats.counts.events is defined %}
+  <div class="catalog-tile">
+    <div class="icon" style="color:#E05A7A">✦</div>
+    <div class="count">{{ stats.counts.events }}</div>
+    <div class="label">活动</div>
+    <div class="cmd">{{ region_prefix }}活动一览</div>
+  </div>
+  {% endif %}
+  {% if stats.counts.gachas is defined %}
+  <div class="catalog-tile">
+    <div class="icon" style="color:#7A5AC8">✶</div>
+    <div class="count">{{ stats.counts.gachas }}</div>
+    <div class="label">招募卡池</div>
+    <div class="cmd">{{ region_prefix }}查卡池</div>
+  </div>
+  {% endif %}
 </div>
 
 {{ section_title('乐队收录', '按乐队') }}
 <div class="band-table">
   <div class="band-row band-head">
     <div>乐队</div>
-    <div>收录占比</div>
+    <div>歌曲占比</div>
     <div>歌曲</div>
     <div>卡牌</div>
     <div>支援卡</div>
+    <div>贴纸</div>
+    <div>漫画</div>
   </div>
   {% for band in stats.bands %}
   <div class="band-row">
@@ -61,9 +90,29 @@
     <div class="band-num"><b>{{ band.songs }}</b> 曲</div>
     <div class="band-num"><b>{{ band.cards }}</b> 张</div>
     <div class="band-num"><b>{{ band.supports }}</b> 张</div>
+    <div class="band-num"><b>{{ band.stamps | default(0) }}</b> 张</div>
+    <div class="band-num"><b>{{ band.comics | default(0) }}</b> 篇</div>
   </div>
   {% endfor %}
 </div>
+
+{% if stats.attribute_breakdown %}
+{{ section_title('属性分布', '歌曲 · 成员 · 支援') }}
+<div class="attr-dist-grid">
+  {% for attr in stats.attribute_breakdown %}
+  <div class="attr-dist-card" style="border-top:3px solid {{ attr.color }}">
+    <div class="attr-dist-head">
+      {% if attr.icon %}{{ img(attr.icon, '', attr.label, '') }}{% endif %}
+      <span>{{ attr.label }}</span>
+    </div>
+    <div class="attr-dist-nums">
+      歌曲 <b>{{ attr.songs }}</b><br>
+      成员 <b>{{ attr.cards }}</b> · 支援 <b>{{ attr.supports }}</b>
+    </div>
+  </div>
+  {% endfor %}
+</div>
+{% endif %}
 
 {{ section_title('稀有度分布', '成员 · 支援') }}
 <div class="rarity-row">
@@ -92,7 +141,7 @@
     </div>
     {% for song in stats.latest_songs %}
     <div class="latest-row">
-      <div class="latest-thumb"><img src="{{ song.jacket_url }}" alt="" loading="eager" onerror="this.style.display='none'"></div>
+      <div class="latest-thumb">{{ img(song.jacket_url, song.jacket_fallback, song.title, '') }}</div>
       <div class="latest-main">
         <div class="latest-title">{{ song.title }}</div>
         <div class="latest-sub">{{ song.band_name or '—' }}</div>
@@ -109,7 +158,7 @@
     </div>
     {% for card in stats.latest_cards %}
     <div class="latest-row">
-      <div class="latest-thumb"><img src="{{ card.thumb_url }}" alt="" loading="eager" onerror="this.style.display='none'"></div>
+      <div class="latest-thumb">{{ img(card.thumb_url, card.thumb_fallback, card.title, '') }}</div>
       <div class="latest-main">
         <div class="latest-title">{{ card.title }}</div>
         <div class="latest-sub">{{ card.character_name }} · {{ card.rarity_label }}</div>
@@ -129,7 +178,7 @@
     </div>
     {% for stamp in stats.latest_stamps %}
     <div class="latest-row">
-      <div class="latest-thumb"><img src="{{ stamp.image_url }}" alt="" loading="eager" onerror="this.style.display='none'"></div>
+      <div class="latest-thumb">{{ img(stamp.image_url, stamp.image_fallback, stamp.name, '') }}</div>
       <div class="latest-main">
         <div class="latest-title">{{ stamp.name }}</div>
         <div class="latest-sub">{{ stamp.characters | map(attribute='name') | join('、') or stamp.band_name or '—' }}</div>
@@ -146,9 +195,9 @@
     </div>
     {% for comic in stats.latest_comics %}
     <div class="latest-row">
-      <div class="latest-thumb tall"><img src="{{ comic.image_url }}" alt="" loading="eager" onerror="this.style.display='none'"></div>
+      <div class="latest-thumb tall">{{ img(comic.image_url, comic.image_fallback, comic.display_title or comic.name, '') }}</div>
       <div class="latest-main">
-        <div class="latest-title">{{ comic.name }}</div>
+        <div class="latest-title">{{ comic.display_title or comic.name }}</div>
         <div class="latest-sub">{{ comic.characters | map(attribute='name') | join('、') or comic.band_name or '—' }}</div>
       </div>
       <div class="latest-date">{{ comic.start_at }}</div>
@@ -156,4 +205,47 @@
     {% endfor %}
   </div>
 </div>
+
+{% if stats.latest_events or stats.latest_gachas %}
+{{ section_title('近期活动与招募', '活动 · 卡池') }}
+<div class="latest-grid">
+  {% if stats.latest_events %}
+  <div class="latest-card">
+    <div class="latest-row latest-head">
+      <div class="latest-main">最新活动</div>
+      <div class="latest-date">{{ region_prefix }}活动一览</div>
+    </div>
+    {% for event in stats.latest_events %}
+    <div class="latest-row">
+      <div class="latest-thumb banner">{{ img(event.banner_url, event.banner_fallback, event.name, '') }}</div>
+      <div class="latest-main">
+        <div class="latest-title">{{ event.name }}</div>
+        <div class="latest-sub">{{ event.status_label }} · #{{ event.id }}</div>
+      </div>
+      <div class="latest-date">{{ event.start_at[:10] if event.start_at else '—' }}</div>
+    </div>
+    {% endfor %}
+  </div>
+  {% endif %}
+
+  {% if stats.latest_gachas %}
+  <div class="latest-card">
+    <div class="latest-row latest-head">
+      <div class="latest-main">最新招募</div>
+      <div class="latest-date">{{ region_prefix }}查卡池</div>
+    </div>
+    {% for gacha in stats.latest_gachas %}
+    <div class="latest-row">
+      <div class="latest-thumb banner">{{ img(gacha.banner_url, gacha.banner_fallback, gacha.name, '') }}</div>
+      <div class="latest-main">
+        <div class="latest-title">{{ gacha.name }}</div>
+        <div class="latest-sub">{{ gacha.status_label }}{% if gacha.is_limited %} · 限定{% endif %} · #{{ gacha.id }}</div>
+      </div>
+      <div class="latest-date">{{ gacha.start_at[:10] if gacha.start_at else '常驻' }}</div>
+    </div>
+    {% endfor %}
+  </div>
+  {% endif %}
+</div>
+{% endif %}
 {% endblock %}

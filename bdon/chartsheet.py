@@ -15,6 +15,7 @@ eighth, ``/16`` = sixteenth, ...).
 
 from __future__ import annotations
 
+import html
 import itertools
 import math
 from collections.abc import Sequence
@@ -107,7 +108,7 @@ BODY_SCALE = {"trace": 0.72, "connection": 0.53}
 TICK_X = 5.0
 BAR_X = 38.0
 TICK_LINE_LENGTH = 24.0
-MIN_TICK_GAP = 10.0
+MIN_TICK_GAP = 12.0
 
 # Playable onsets: tap/flick and slide endpoints (trace slides included).
 # Guides, hidden slides and connections are auxiliary, not rhythm events.
@@ -413,7 +414,7 @@ def _text_units(text: str) -> float:
 
 
 def _fit_label_size(text: str, width: float = RIGHT_GUTTER - 8.0,
-                    preferred: float = 11.5, minimum: float = 8.0) -> float:
+                    preferred: float = 12.5, minimum: float = 8.5) -> float:
     return max(minimum, min(preferred, width / _text_units(text)))
 
 
@@ -594,7 +595,7 @@ class SheetSvg:
                 f'x2="{_f(x - 2)}" y2="{_f(y)}" class="tick-line"/>')
             self.parts.append(
                 f'<text x="{_f(x - TICK_X)}" y="{_f(y - 2)}" '
-                f'text-anchor="end" class="tick-num">{label}</text>')
+                f'text-anchor="end" class="tick-num" font-size="13" fill="#505C6A">{label}</text>')
 
     def _ribbon(self, column: Column, members: list[Note], guide: bool) -> None:
         layout = self.layout
@@ -753,11 +754,11 @@ class SheetSvg:
             size = _fit_label_size(annotation.label)
             self.parts.append(
                 f'<text x="{_f(label_x)}" y="{_f(y)}" class="anno" fill="{color}" '
-                f'font-size="{_f(size)}">{annotation.label}</text>')
+                f'font-size="{_f(size)}">{html.escape(annotation.label)}</text>')
         if dropped:
             self.parts.append(
                 f'<text x="{_f(event_x + 4)}" y="{_f(bottom + 31)}" class="anno-note" '
-                f'fill="{GRID["muted"]}">↳ NOTES</text>')
+                f'font-size="12" fill="{GRID["muted"]}">↳ NOTES</text>')
 
     def _captions(self, column: Column) -> None:
         layout = self.layout
@@ -770,11 +771,12 @@ class SheetSvg:
             f'<text x="{_f(x)}" y="{_f(top - 34)}" class="col-label">'
             f'{column.first_bar:03d}—{column.last_bar:03d}</text>')
         self.parts.append(
-            f'<text x="{_f(x)}" y="{_f(bottom + 20)}" class="time-label">'
+            f'<text x="{_f(x)}" y="{_f(bottom + 20)}" class="time-label" '
+            f'font-size="13.5" fill="#5C6673">'
             f'{_fmt_time(start_time)} ↑</text>')
         self.parts.append(
             f'<text x="{_f(x + layout.track_width)}" y="{_f(bottom + 20)}" '
-            f'text-anchor="end" class="time-label">→ {_fmt_time(end_time)}</text>')
+            f'text-anchor="end" class="time-label" font-size="13.5" fill="#5C6673">→ {_fmt_time(end_time)}</text>')
 
 
 def build_sheet(score: Score, options: SheetOptions | None = None) -> dict:
@@ -790,6 +792,8 @@ def build_sheet(score: Score, options: SheetOptions | None = None) -> dict:
     low, high = score.bpm_range()
     bpm_label = (f"{low:.0f}" if abs(high - low) < 0.01 else f"{low:.0f}–{high:.0f}") + " BPM"
     last_time = score.position(score.max_tick())[2] / 1000
+    breakdown = score.note_breakdown()
+    coverage = score.skill_coverage()
     return {
         "svg": svg,
         "svg_width": round(sheet.width, 1),
@@ -800,11 +804,73 @@ def build_sheet(score: Score, options: SheetOptions | None = None) -> dict:
         "bars_count": len(bars) - 1,
         "duration_label": _fmt_time(last_time),
         "note_count": len(score.visible_notes()),
+        "note_breakdown": breakdown,
+        "skill_count": len(score.skill),
+        "skill_coverage": coverage,
+        "skill_coverage_label": f"{coverage * 100:.1f}%" if coverage is not None else "—",
         "fever_count": len(score.fever),
         "columns": len(layout.columns),
         "lane_px": round(layout.lane_px, 1),
         "ppb": round(layout.ppb, 1),
         "legend": legend_samples(),
+    }
+
+
+def song_chart_metrics(
+    song: object,
+    difficulty: object,
+    score: Score,
+    perfect_timings: dict[int, tuple[float, float]] | None = None,
+    just_types: set[int] | None = None,
+) -> dict[str, object]:
+    """Computes chart metrics + gekisou segment timing for one difficulty."""
+    bpm_min, bpm_max = score.bpm_range()
+    duration_ms = score.position(score.max_tick())[2]
+    seconds = max(0.0, duration_ms / 1000.0)
+    bars = score.position(score.max_tick())[0] + 1
+    notes = getattr(difficulty, "notes", 0) or len(score.visible_notes())
+    nps = notes / seconds if seconds > 0 else None
+    coverage = score.skill_coverage()
+    breakdown = score.note_breakdown()
+    raw_segments = score.gekiso_timing(perfect_timings=perfect_timings, just_types=just_types)
+    mission_codes = getattr(song, "gekisou_mission_codes", []) or []
+    mission_names = {1: "连击", 2: "幸运", 3: "Just 数"}
+    gekisou_segments = []
+    for idx, seg in enumerate(raw_segments):
+        mission = mission_codes[idx] if idx < len(mission_codes) else 0
+        gekisou_segments.append(
+            {
+                "index": idx + 1,
+                "mission": mission,
+                "mission_label": mission_names.get(mission, ""),
+                "notes": seg["notes"],
+                "max_just": seg["max_just"],
+                "opening": seg["opening"] if mission == 1 else None,
+                "ending": seg["ending"] if mission == 1 else None,
+            }
+        )
+
+    def _fmt_num(val: float) -> str:
+        rounded = round(float(val), 2)
+        return str(int(rounded)) if rounded.is_integer() else f"{rounded:g}"
+
+    return {
+        "difficulty_key": getattr(difficulty, "key", ""),
+        "difficulty_label": getattr(difficulty, "label", ""),
+        "display_level": getattr(difficulty, "display_level", ""),
+        "notes": notes,
+        "bpm_label": (
+            _fmt_num(bpm_min)
+            if bpm_min == bpm_max
+            else f"{_fmt_num(bpm_min)}–{_fmt_num(bpm_max)}"
+        ),
+        "duration_label": _fmt_time(seconds),
+        "bars": bars,
+        "nps": f"{nps:.2f}" if nps is not None else None,
+        "skill_coverage": coverage,
+        "skill_coverage_label": f"{coverage * 100:.1f}%" if coverage is not None else "—",
+        "note_breakdown": breakdown,
+        "gekisou_segments": gekisou_segments,
     }
 
 

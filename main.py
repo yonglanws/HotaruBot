@@ -1,9 +1,11 @@
-"""AstrBot plugin: BanG Dream! Our Notes song / card / support / stamp / comic / event queries."""
+"""AstrBot plugin: BanG Dream! Our Notes song / chart / card / support / stamp / comic / event / gacha queries."""
 
 from __future__ import annotations
 
 import asyncio
 import hashlib
+import os
+import random
 import re
 import time
 import unicodedata
@@ -25,7 +27,7 @@ from astrbot.api.star import Context, Star
 
 from .bdon.assets import AssetBuilder, is_public_http_url
 from .bdon.chart import ChartError, Score, load_score
-from .bdon.chartsheet import build_sheet
+from .bdon.chartsheet import build_sheet, song_chart_metrics
 from .bdon.constants import (
     ART_COMMANDS,
     BROWSE_KINDS,
@@ -83,17 +85,46 @@ CATALOG_SUBKINDS = {
     "歌": "song",
     "曲": "song",
     "歌曲": "song",
+    "曲目": "song",
+    "song": "song",
+    "music": "song",
     "卡": "card",
     "卡牌": "card",
+    "卡面": "card",
+    "成员": "card",
+    "成員": "card",
+    "成员卡": "card",
+    "成員卡": "card",
+    "card": "card",
     "支援": "support",
     "支援卡": "support",
+    "支援卡面": "support",
+    "snap": "support",
+    "scard": "support",
     "贴纸": "stamp",
     "貼紙": "stamp",
+    "贴图": "stamp",
+    "貼圖": "stamp",
     "表情": "stamp",
+    "表情包": "stamp",
     "漫画": "comic",
     "漫畫": "comic",
+    "四格": "comic",
+    "四格漫画": "comic",
+    "四格漫畫": "comic",
     "活动": "event",
     "活動": "event",
+    "活动一览": "event",
+    "活動一覽": "event",
+    "活动列表": "event",
+    "活動列表": "event",
+    "event": "event",
+    "卡池": "gacha",
+    "招募": "gacha",
+    "转蛋": "gacha",
+    "轉蛋": "gacha",
+    "扭蛋": "gacha",
+    "gacha": "gacha",
 }
 
 
@@ -104,7 +135,13 @@ def _build_command_pattern() -> re.Pattern[str]:
         reverse=True,
     )
     regions = sorted(REGION_ALIASES, key=len, reverse=True)
-    command_words = "|".join(re.escape(word) for word in commands)
+    command_parts = [
+        rf"{re.escape(word)}(?![A-Za-z0-9_])"
+        if word[-1].isascii() and word[-1].isalnum()
+        else re.escape(word)
+        for word in commands
+    ]
+    command_words = "|".join(command_parts)
     region_words = "|".join(re.escape(word) for word in regions)
     return re.compile(
         rf"(?i)^[/／!！]?\s*(?:(?P<region>{region_words})\s*)?"
@@ -150,17 +187,39 @@ def _discard(path: Path) -> None:
         pass
 
 
+def _is_nonempty_file(path: Path) -> bool:
+    try:
+        return path.is_file() and path.stat().st_size > 0
+    except OSError:
+        return False
+
+
+def _read_nonempty_bytes(path: Path) -> bytes | None:
+    try:
+        if path.is_file() and path.stat().st_size > 0:
+            return path.read_bytes()
+    except OSError:
+        return None
+    return None
+
+
+def _write_bytes_atomic(path: Path, data: bytes) -> bool:
+    temporary = path.with_suffix(path.suffix + ".part")
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        temporary.write_bytes(data)
+        os.replace(temporary, path)
+        return True
+    except OSError:
+        _discard(temporary)
+        return False
+
+
 def _as_int(value: Any, default: int) -> int:
     try:
         return int(value)
     except (TypeError, ValueError):
         return default
-
-
-def _format_number(value: float) -> str:
-    """``190.0`` -> ``190``; keeps a genuine fraction."""
-    rounded = round(float(value), 2)
-    return str(int(rounded)) if rounded.is_integer() else f"{rounded:g}"
 
 
 class BdonPlugin(Star):
@@ -209,12 +268,46 @@ class BdonPlugin(Star):
             ),
         )
         self._startup_task: asyncio.Task[Any] | None = None
+        self._poll_task: asyncio.Task[Any] | None = None
         self._daily_task: asyncio.Task[Any] | None = None
+        self._download_locks: dict[str, asyncio.Lock] = {}
+
+    def _download_lock(self, key: str) -> asyncio.Lock:
+        lock = self._download_locks.get(key)
+        if lock is None:
+            lock = self._download_locks[key] = asyncio.Lock()
+        return lock
+
+    def _clear_chart_cache_sync(self) -> int:
+        removed = 0
+        try:
+            for path in self.chart_dir.glob("*.json"):
+                try:
+                    path.unlink()
+                    removed += 1
+                except OSError:
+                    continue
+        except OSError:
+            return 0
+        return removed
+
+    async def _clear_chart_cache(self) -> int:
+        return await asyncio.to_thread(self._clear_chart_cache_sync)
 
     # -- lifecycle -------------------------------------------------------------
     async def initialize(self) -> None:
-        self._startup_task = asyncio.create_task(self._startup_sync())
-        if bool(self.config.get("auto_sync", True)):
+        auto_sync = bool(self.config.get("auto_sync", True))
+        sync_on_startup = bool(self.config.get("sync_on_startup", True))
+        if auto_sync and sync_on_startup:
+            self._startup_task = asyncio.create_task(self._startup_sync())
+        interval_minutes = max(
+            0, _as_int(self.config.get("sync_check_interval_minutes"), 30)
+        )
+        if auto_sync and interval_minutes > 0:
+            self._poll_task = asyncio.create_task(
+                self._change_poll_loop(interval_minutes)
+            )
+        if auto_sync:
             self._daily_task = asyncio.create_task(
                 self.manager.daily_loop(
                     lambda: list(REGIONS),
@@ -227,7 +320,7 @@ class BdonPlugin(Star):
     async def terminate(self) -> None:
         tasks = [
             task
-            for task in (self._startup_task, self._daily_task)
+            for task in (self._startup_task, self._poll_task, self._daily_task)
             if task and not task.done()
         ]
         for task in tasks:
@@ -235,21 +328,59 @@ class BdonPlugin(Star):
         if tasks:
             await asyncio.gather(*tasks, return_exceptions=True)
         self._startup_task = None
+        self._poll_task = None
         self._daily_task = None
+
+    async def _run_change_check(self) -> dict[str, Any]:
+        summary = await self.manager.check_and_sync_changes(
+            list(REGIONS), force=False, parallel=True
+        )
+        if summary.get("resource_changed_regions"):
+            removed = await self._clear_chart_cache()
+            if removed:
+                logger.info(
+                    "[bdon] cleared %d cached chart file(s) after resource_version change (%s)",
+                    removed,
+                    ",".join(summary["resource_changed_regions"]),
+                )
+        return summary
 
     async def _startup_sync(self) -> None:
         await asyncio.sleep(3)
-        # Always check every server: the manifest read is cheap and a version
-        # match skips the download, so this keeps jp/kr/en current even when the
-        # admin only ever queries the default server. The first install pulls
-        # all four in parallel (about two seconds in practice).
+        # Always check every server: the manifest/commit probe is cheap and an
+        # unchanged tree skips the download, so this keeps jp/kr/en current even
+        # when the admin only ever queries the default server.
         fresh = not any(self.manager.has_required_data(key) for key in REGIONS)
         if fresh:
             logger.info("[bdon] first run: syncing all servers")
         try:
-            await self.manager.sync_all(list(REGIONS), force=False, parallel=True)
+            await self._run_change_check()
+        except asyncio.CancelledError:
+            raise
         except Exception:  # noqa: BLE001 - startup must not crash the bot
             logger.exception("[bdon] startup sync failed")
+
+    async def _change_poll_loop(
+        self,
+        interval_minutes: int,
+        sleep: Any = asyncio.sleep,
+    ) -> None:
+        base_seconds = max(60.0, float(interval_minutes) * 60.0)
+        while True:
+            jitter = random.uniform(-15.0, 15.0)
+            await sleep(max(30.0, base_seconds + jitter))
+            try:
+                summary = await self._run_change_check()
+                changed = summary.get("changed_regions") or []
+                if changed:
+                    logger.info(
+                        "[bdon] periodic sync updated regions: %s",
+                        ",".join(changed),
+                    )
+            except asyncio.CancelledError:
+                raise
+            except Exception:  # noqa: BLE001 - the polling loop must survive
+                logger.exception("[bdon] periodic change check failed")
 
     # -- command entry ---------------------------------------------------------
     @filter.regex(COMMAND_RE.pattern)
@@ -363,11 +494,32 @@ class BdonPlugin(Star):
                     region, script, region_prefix, dataset
                 )
             elif kind == "catalog":
-                subkind = CATALOG_SUBKINDS.get(args)
+                subkind_key = unicodedata.normalize("NFKC", args or "").strip().lower()
+                subkind = CATALOG_SUBKINDS.get(subkind_key)
                 if subkind == "event":
                     path = await self._render_event_list(
                         region, script, region_prefix, dataset, "图鉴"
                     )
+                elif subkind == "gacha":
+                    try:
+                        async for result in self._handle_gacha(
+                            event,
+                            region,
+                            script,
+                            region_prefix,
+                            dataset,
+                            "gacha_list",
+                            raw_command,
+                            args,
+                        ):
+                            yield result
+                    except RenderError as exc:
+                        logger.warning("[bdon] gacha catalog render failed: %s", exc)
+                        yield event.plain_result(f"图片渲染失败：{exc}")
+                    except Exception as exc:  # noqa: BLE001
+                        logger.exception("[bdon] gacha catalog failed")
+                        yield event.plain_result(f"卡池图鉴查询失败：{exc}")
+                    return
                 elif subkind:
                     path = await self._render_query(
                         region, script, region_prefix, dataset, subkind, ""
@@ -402,7 +554,12 @@ class BdonPlugin(Star):
             f"开始同步 {len(regions)} 个区服的数据："
             + "、".join(REGIONS[key].label for key in regions)
         )
-        results = await self.manager.sync_all(regions, force=True, parallel=True)
+        summary = await self.manager.check_and_sync_changes(
+            regions, force=True, parallel=True
+        )
+        results = summary.get("results", {})
+        if any(ok for ok, _ in results.values()):
+            await self._clear_chart_cache()
         lines = []
         for key, (ok, message) in results.items():
             lines.append(f"{'✓' if ok else '✗'} {REGIONS[key].label}：{message}")
@@ -414,8 +571,10 @@ class BdonPlugin(Star):
         """Splits ``[歌曲名/ID] [难度]`` into ``(query, difficulty)``.
 
         Difficulty words are EZ/NM/HD/EX (and Chinese equivalents); bare digits
-        name the song, so ``查谱面 3`` is song #3. A second digit after the song
-        ID reads as the difficulty number (``查谱面 1 4`` = song 1, expert).
+        name the song, so ``查谱面 3`` is song #3. Explicit ``#ID`` always names
+        the song even when paired with a difficulty digit (``查谱面 #15 4``), and
+        a second bare digit after the song ID reads as the difficulty number
+        (``查谱面 1 4`` = song 1, expert).
         """
         tokens = [
             token
@@ -424,18 +583,29 @@ class BdonPlugin(Star):
         ]
         difficulty: str | None = None
         names: list[str] = []
+        explicit_ids: list[str] = []
+        bare_digits: list[str] = []
         for token in tokens:
+            stripped = token.lstrip("#＃")
+            if stripped != token and stripped.isdigit():
+                explicit_ids.append(stripped)
+                continue
             if token.isdigit():
+                bare_digits.append(token)
                 continue
             key = CHART_DIFFICULTY_WORDS.get(token.lower())
             if key:
                 difficulty = key
-            else:
-                names.append(token.lstrip("#＃"))
-        digits = [token.lstrip("#＃") for token in tokens if token.isdigit()]
-        if difficulty is None and len(digits) >= 2:
-            difficulty = CHART_DIFFICULTY_WORDS.get(digits[1])
-        query_parts = names + digits[:1]
+            elif stripped:
+                names.append(stripped)
+        if explicit_ids:
+            if difficulty is None and bare_digits:
+                difficulty = CHART_DIFFICULTY_WORDS.get(bare_digits[0])
+            query_parts = names + explicit_ids[:1]
+        else:
+            if difficulty is None and len(bare_digits) >= 2:
+                difficulty = CHART_DIFFICULTY_WORDS.get(bare_digits[1])
+            query_parts = names + bare_digits[:1]
         return " ".join(query_parts), difficulty
 
     async def _handle_chart(
@@ -452,8 +622,8 @@ class BdonPlugin(Star):
         query, difficulty_key = self._parse_chart_args(args)
         if not query:
             yield event.plain_result(
-                f"用法：{prefix}查谱面 歌曲名/ID [EZ|NM|HD|EX]（默认 EX，"
-                f"例如 {prefix}查谱面 迷星叫 ex）。"
+                f"用法：{prefix}查谱面 歌曲名/ID [EZ|NM|HD|EX 或 1-4]（默认 EX，"
+                f"例如 {prefix}查谱面 迷星叫 ex 或 {prefix}查谱面 1 hd）。"
             )
             return
 
@@ -471,12 +641,15 @@ class BdonPlugin(Star):
                 more = f"……共 {resolved.total} 首" if resolved.total > len(shown) else ""
                 yield event.plain_result(
                     f"匹配到 {resolved.total} 首歌：{listing}{more}\n"
-                    f"请用更准确的名字或 ID，例如 {prefix}查谱面 {shown[0].display_id} ex。"
+                    f"请用更准确的名字或 ID，例如 {prefix}查谱面 {shown[0].display_id} ex；"
+                    f"也可发送「{prefix}查歌 {query}」查看列表。"
                 )
                 return
             song = resolved.items[0]
         if song is None:
-            yield event.plain_result(f"没有找到匹配「{query}」的歌曲。")
+            yield event.plain_result(
+                f"没有找到匹配「{query}」的歌曲，可尝试歌曲 ID、别名或发送「{prefix}查歌」浏览曲库。"
+            )
             return
 
         difficulties = {d.key: d for d in song.difficulties if d.chart_key}
@@ -518,24 +691,24 @@ class BdonPlugin(Star):
             credits.append(f"编曲 {song.arranger}")
         # The sheet's width follows its column count (fixed height, wide image);
         # the header stays on its usual 1080 px block at the top-left.
-        sheet = build_sheet(score)
-        context = self._base_context(
-            region,
-            script,
-            region_prefix,
-            KIND_COMMANDS["chart"],
-            difficulty.color,
-            page_width=sheet["page_width"],
-        )
-        context.update(
-            song=song,
-            difficulty=difficulty,
-            difficulty_name=DIFFICULTY_NAMES.get(difficulty.key, difficulty.label),
-            sheet=sheet,
-            prefix=prefix,
-            credit_line=" · ".join(credits),
-        )
         try:
+            sheet = build_sheet(score)
+            context = self._base_context(
+                region,
+                script,
+                region_prefix,
+                KIND_COMMANDS["chart"],
+                difficulty.color,
+                page_width=sheet["page_width"],
+            )
+            context.update(
+                song=song,
+                difficulty=difficulty,
+                difficulty_name=DIFFICULTY_NAMES.get(difficulty.key, difficulty.label),
+                sheet=sheet,
+                prefix=prefix,
+                credit_line=" · ".join(credits),
+            )
             path = await self.renderer.render(
                 "chart_preview.html",
                 context,
@@ -544,9 +717,17 @@ class BdonPlugin(Star):
                 quality=LIST_JPEG_QUALITY,
                 scale=LIST_SCALE,
             )
+        except ChartError as exc:
+            logger.warning("[bdon] chart sheet build failed for %s: %s", difficulty.chart_key, exc)
+            yield event.plain_result(f"谱面排版失败：{exc}")
+            return
         except RenderError as exc:
             logger.warning("[bdon] chart render failed: %s", exc)
             yield event.plain_result(f"图片渲染失败：{exc}")
+            return
+        except Exception as exc:  # noqa: BLE001
+            logger.exception("[bdon] chart render failed")
+            yield event.plain_result(f"谱面渲染失败：{exc}")
             return
         yield event.image_result(str(path))
 
@@ -579,26 +760,20 @@ class BdonPlugin(Star):
             return None
         digest = hashlib.sha256(url.encode("utf-8")).hexdigest()[:20]
         cached = self.chart_dir / f"{digest}.json"
-        if cached.is_file() and cached.stat().st_size > 0:
-            try:
-                return cached.read_bytes()
-            except OSError:
-                pass
-        data = await self._download_image(url, timeout=timeout)
-        if not data:
-            return None
-        try:
-            temporary = cached.with_suffix(".json.part")
-            temporary.write_bytes(data)
-            temporary.replace(cached)
-        except OSError:
-            pass
-        return data
+        async with self._download_lock(f"chart:{digest}"):
+            existing = await asyncio.to_thread(_read_nonempty_bytes, cached)
+            if existing is not None:
+                return existing
+            data = await self._download_image(url, timeout=timeout)
+            if not data:
+                return None
+            await asyncio.to_thread(_write_bytes_atomic, cached, data)
+            return data
 
     async def _song_metrics(
-        self, song: Any, region: str, script: str
+        self, song: Any, region: str, script: str, dataset: Any = None
     ) -> dict[str, Any] | None:
-        """BPM / duration / density from the hardest chart, when it is reachable."""
+        """BPM / duration / density / skill coverage / gekisou timing from the hardest chart."""
         difficulty = next(
             (entry for entry in reversed(song.difficulties) if entry.chart_key), None
         )
@@ -613,22 +788,13 @@ class BdonPlugin(Star):
         except Exception as exc:  # noqa: BLE001 - optional data
             logger.info("[bdon] chart metrics unavailable for %s: %s", song.id, exc)
             return None
-        bpm_min, bpm_max = score.bpm_range()
-        duration_ms = score.position(score.max_tick())[2]
-        seconds = max(0.0, duration_ms / 1000.0)
-        bars = score.position(score.max_tick())[0] + 1
-        nps = difficulty.notes / seconds if seconds > 0 else None
-        return {
-            "difficulty_label": difficulty.label,
-            "bpm_label": (
-                _format_number(bpm_min)
-                if bpm_min == bpm_max
-                else f"{_format_number(bpm_min)}–{_format_number(bpm_max)}"
-            ),
-            "duration_label": f"{int(seconds) // 60}:{int(seconds) % 60:02d}",
-            "bars": bars,
-            "nps": f"{nps:.2f}" if nps is not None else None,
-        }
+        return song_chart_metrics(
+            song,
+            difficulty,
+            score,
+            perfect_timings=getattr(dataset, "perfect_timings", None),
+            just_types=getattr(dataset, "just_types", None),
+        )
 
     # -- jacket art ------------------------------------------------------------
     async def _handle_jacket(
@@ -647,7 +813,7 @@ class BdonPlugin(Star):
             sample = dataset.songs[0].display_id if dataset.songs else 1
             yield event.plain_result(
                 f"用法：{prefix}查曲绘 歌曲名/ID（例如 {prefix}查曲绘 {sample}）。"
-                "多个结果时返回歌曲列表。"
+                "匹配唯一结果时直接发送曲绘原图，多个结果时返回歌曲列表。"
             )
             return
 
@@ -661,7 +827,9 @@ class BdonPlugin(Star):
                 None,
             )
             if song is None:
-                yield event.plain_result(f"没有找到 ID 为 {query} 的歌曲。")
+                yield event.plain_result(
+                    f"没有找到 ID 为 {query} 的歌曲，可发送「{prefix}查歌」确认编号。"
+                )
                 return
         else:
             resolved = resolve(
@@ -672,13 +840,24 @@ class BdonPlugin(Star):
             elif resolved.items:
                 # Several songs share the keyword and the song list already
                 # shows every jacket, so let the user pick from it.
-                path = await self._render_query(
-                    region, script, region_prefix, dataset, "song", args
-                )
+                try:
+                    path = await self._render_query(
+                        region, script, region_prefix, dataset, "song", args
+                    )
+                except RenderError as exc:
+                    logger.warning("[bdon] jacket list render failed: %s", exc)
+                    yield event.plain_result(f"图片渲染失败：{exc}")
+                    return
+                except Exception as exc:  # noqa: BLE001
+                    logger.exception("[bdon] jacket list render failed")
+                    yield event.plain_result(f"曲绘列表渲染失败：{exc}")
+                    return
                 yield event.image_result(str(path))
                 return
             else:
-                yield event.plain_result(f"没有找到匹配「{query}」的歌曲。")
+                yield event.plain_result(
+                    f"没有找到匹配「{query}」的歌曲，可尝试歌曲 ID、别名或发送「{prefix}查歌」浏览。"
+                )
                 return
 
         path = await self._fetch_image(song.jacket_url)
@@ -722,7 +901,7 @@ class BdonPlugin(Star):
         lines = [
             (
                 f"匹配到多个卡池（共 {resolved.total} 个），"
-                "请用更准确的名字或 ID："
+                "请用更准确的名字、Pick Up 角色名或卡池 ID："
             )
         ]
         for gacha in shown:
@@ -737,7 +916,13 @@ class BdonPlugin(Star):
         return "\n".join(lines)
 
     @staticmethod
-    def _gacha_by_query(gachas: list[Any], query: str) -> tuple[Any | None, str]:
+    def _gacha_by_query(
+        gachas: list[Any],
+        query: str,
+        command: str = "模拟抽卡",
+        example_suffix: str = " 10",
+        prefix: str = "",
+    ) -> tuple[Any | None, str]:
         """One pool for a simulation/reset, or a message when ambiguous."""
         if not query:
             gacha = default_gacha(gachas)
@@ -747,9 +932,12 @@ class BdonPlugin(Star):
             return resolved.item, ""
         if resolved.items:
             return None, BdonPlugin._gacha_candidates_text(
-                resolved, "模拟抽卡", " 10"
+                resolved, f"{prefix}{command}", example_suffix
             )
-        return None, f"没有找到匹配「{query}」的卡池。"
+        return (
+            None,
+            f"没有找到匹配「{query}」的卡池，可发送「{prefix}查卡池 招募」查看卡池列表。",
+        )
 
     async def _handle_gacha(
         self,
@@ -763,6 +951,7 @@ class BdonPlugin(Star):
         args: str,
     ):
         """``查卡池`` / ``模拟抽卡`` / ``重置抽卡``."""
+        prefix = _display_prefix(region_prefix)
         gachas = list(getattr(dataset, "gachas", []) or [])
         gacha_tables = (
             "MasterGacha",
@@ -777,7 +966,6 @@ class BdonPlugin(Star):
             # feature keeps the required tables and get_dataset never re-syncs.
             # A partial download is treated the same way.
             try:
-                await self.manager.sync_region(region)
                 dataset = await self.manager.get_dataset(
                     region, script, force_sync=True
                 )
@@ -786,12 +974,51 @@ class BdonPlugin(Star):
                 logger.warning("[bdon] gacha table sync failed: %s", exc)
         if not gachas:
             yield event.plain_result(
-                "卡池数据暂不可用，请让管理员发送「同步数据」后重试。"
+                "招募卡池数据暂不可用，请让管理员发送「同步数据」后重试。"
             )
             return
 
+        if kind == "gacha_list":
+            order = {"ongoing": 0, "upcoming": 1, "permanent": 2, "ended": 3}
+            ordered = sorted(
+                gachas,
+                key=lambda gacha: (
+                    order.get(gacha.status, 4),
+                    -getattr(gacha, "priority", 0),
+                    -gacha.id,
+                ),
+            )
+            items = ordered[:GACHA_SEARCH_LIMIT]
+            context = self._base_context(
+                region,
+                script,
+                region_prefix,
+                "图鉴 · 招募",
+                KIND_ACCENTS["gacha"],
+                page_width=LIST_WIDTH,
+            )
+            context["resolved"] = Resolved(
+                mode="list",
+                query="",
+                items=items,
+                total=len(gachas),
+            )
+            context["search_capped"] = len(gachas) > len(items)
+            path = await self.renderer.render(
+                "gacha_search.html",
+                context,
+                width=LIST_WIDTH,
+                image_type="jpeg",
+                quality=LIST_JPEG_QUALITY,
+                scale=LIST_SCALE,
+            )
+            yield event.image_result(str(path))
+            return
+
         if kind == "gacha_reset":
-            gacha, message = self._gacha_by_query(gachas, args.strip())
+            gacha, message = self._gacha_by_query(
+                gachas, args.strip(), command="重置抽卡", example_suffix="", prefix=prefix
+            )
             if gacha is None:
                 yield event.plain_result(message)
                 return
@@ -813,12 +1040,14 @@ class BdonPlugin(Star):
                 10
                 if any(
                     word in raw_command
-                    for word in ("十连", "十連", "十抽", "十次")
+                    for word in ("十连", "十連", "十抽", "十次", "10连", "10連")
                 )
                 else 1
             )
             query, count = parse_sim_args(args, default_count=default_count)
-            gacha, message = self._gacha_by_query(gachas, query)
+            gacha, message = self._gacha_by_query(
+                gachas, query, command="模拟抽卡", example_suffix=" 10", prefix=prefix
+            )
             if gacha is None:
                 yield event.plain_result(message)
                 return
@@ -950,8 +1179,8 @@ class BdonPlugin(Star):
         if not query:
             sample = items[0].display_id if items else 1
             yield event.plain_result(
-                f"用法：{prefix}{command} {label}ID（例如 {prefix}{command} {sample}）。"
-                f"也可以直接发送 {prefix}{command} {label}名。"
+                f"用法：{prefix}{command} {label}ID（例如 {prefix}{command} {sample}），"
+                f"直接发送原图；也可发送 {prefix}{command} 名称关键词。"
             )
             return
 
@@ -966,7 +1195,9 @@ class BdonPlugin(Star):
                 None,
             )
             if item is None:
-                yield event.plain_result(f"没有找到 ID 为 {query} 的{label}。")
+                yield event.plain_result(
+                    f"没有找到 ID 为 {query} 的{label}，可发送「{prefix}{KIND_COMMANDS[kind]}」查看列表。"
+                )
                 return
         else:
             resolved = resolve(items, query, page_size=1, kind=kind)
@@ -977,10 +1208,13 @@ class BdonPlugin(Star):
                 if resolved.total > 1:
                     yield event.plain_result(
                         f"匹配到 {resolved.total} 个{label}，先返回最接近的"
-                        f"「{item.title_for_search}」#{item.display_id}。"
+                        f"「{item.title_for_search}」#{item.display_id}"
+                        f"（查看全部可发送「{prefix}{KIND_COMMANDS[kind]} {query}」）。"
                     )
             else:
-                yield event.plain_result(f"没有找到匹配「{query}」的{label}。")
+                yield event.plain_result(
+                    f"没有找到匹配「{query}」的{label}，可尝试角色名、别名或发送「{prefix}{KIND_COMMANDS[kind]}」搜索。"
+                )
                 return
 
         primary = getattr(item, "art_url", "")
@@ -1008,26 +1242,23 @@ class BdonPlugin(Star):
             suffix = ".png"
         digest = hashlib.sha1(url.encode("utf-8")).hexdigest()[:20]
         cached = self.image_dir / f"{digest}{suffix}"
-        # webp originals are converted to png and the webp is removed, so the
-        # converted file is what a warm cache looks like.
-        if suffix != ".png":
-            converted = cached.with_suffix(".png")
-            if converted.is_file() and converted.stat().st_size > 0:
-                return converted
-        if cached.is_file() and cached.stat().st_size > 0:
-            return await self._prefer_png(cached)
+        async with self._download_lock(f"image:{digest}"):
+            # webp originals are converted to png and the webp is removed, so the
+            # converted file is what a warm cache looks like.
+            if suffix != ".png":
+                converted = cached.with_suffix(".png")
+                if await asyncio.to_thread(_is_nonempty_file, converted):
+                    return converted
+            if await asyncio.to_thread(_is_nonempty_file, cached):
+                return await self._prefer_png(cached)
 
-        data = await self._download_image(url)
-        if not data:
-            return None
-        try:
-            temporary = cached.with_suffix(cached.suffix + ".part")
-            temporary.write_bytes(data)
-            temporary.replace(cached)
-        except OSError:
-            return None
-        self._cleanup_images()
-        return await self._prefer_png(cached)
+            data = await self._download_image(url)
+            if not data:
+                return None
+            if not await asyncio.to_thread(_write_bytes_atomic, cached, data):
+                return None
+            await asyncio.to_thread(self._cleanup_images)
+            return await self._prefer_png(cached)
 
     async def _download_image(
         self, url: str, timeout: int | None = None
@@ -1070,8 +1301,8 @@ class BdonPlugin(Star):
         if path.suffix.lower() != ".webp":
             return path
         png = path.with_suffix(".png")
-        if png.is_file() and png.stat().st_size > 0:
-            _discard(path)
+        if await asyncio.to_thread(_is_nonempty_file, png):
+            await asyncio.to_thread(_discard, path)
             return png
         try:
             from PIL import Image
@@ -1079,33 +1310,43 @@ class BdonPlugin(Star):
             return path
 
         def convert() -> None:
-            with Image.open(path) as image:
-                image.convert("RGBA").save(png, "PNG", optimize=True)
+            png_part = png.with_suffix(".png.part")
+            try:
+                with Image.open(path) as image:
+                    image.convert("RGBA").save(png_part, "PNG", optimize=True)
+                os.replace(png_part, png)
+            except Exception:
+                _discard(png_part)
+                raise
+            _discard(path)
 
         try:
             await asyncio.to_thread(convert)
         except Exception:  # noqa: BLE001 - send the original webp
             # Another request may have finished the conversion and removed the
             # webp while this one was reading it.
-            if png.is_file() and png.stat().st_size > 0:
+            if await asyncio.to_thread(_is_nonempty_file, png):
                 return png
             return path
-        _discard(path)
         return png
 
     def _cleanup_images(self) -> None:
+        entries: list[tuple[float, Path]] = []
         try:
-            files = sorted(
-                self.image_dir.glob("*"),
-                key=lambda item: item.stat().st_mtime,
-                reverse=True,
-            )
+            for item in self.image_dir.iterdir():
+                if not item.is_file() or item.name.endswith(".part"):
+                    continue
+                try:
+                    entries.append((item.stat().st_mtime, item))
+                except OSError:
+                    continue
         except OSError:
             return
+        entries.sort(key=lambda pair: pair[0], reverse=True)
         cutoff = time.time() - 7 * 24 * 3600
-        for index, path in enumerate(files):
+        for index, (mtime, path) in enumerate(entries):
             try:
-                if index >= 300 or path.stat().st_mtime < cutoff:
+                if index >= 300 or mtime < cutoff:
                     path.unlink()
             except OSError:
                 continue
@@ -1210,7 +1451,6 @@ class BdonPlugin(Star):
         )
         context["resolved"] = resolved
         context["kind"] = "event"
-        context["columns"] = list_columns("event", len(resolved.items))
         return await self.renderer.render(
             "event_list.html",
             context,
@@ -1275,7 +1515,11 @@ class BdonPlugin(Star):
                 ordered = sorted(
                     items,
                     key=lambda item: (
-                        getattr(item, "start_dt", None) or datetime.min,
+                        (
+                            item.start_dt.replace(tzinfo=None)
+                            if getattr(item, "start_dt", None) is not None and item.start_dt.tzinfo
+                            else (getattr(item, "start_dt", None) or datetime.min)
+                        ),
                         item.id,
                     ),
                     reverse=True,
@@ -1295,12 +1539,12 @@ class BdonPlugin(Star):
             if kind in {"stamp", "comic"}:
                 label = KIND_LABELS[kind]
                 path = await self._fetch_image(item.image_url)
-                if path is None:
+                if path is None and item.image_fallback:
                     path = await self._fetch_image(item.image_fallback)
                 if path is not None:
                     return path
-                if item.image_url:
-                    return item.image_url
+                if item.image_url or item.image_fallback:
+                    return item.image_url or item.image_fallback
                 raise RenderError(f"「{item.name}」暂无{label}图片")
             accent = getattr(item, "band_color", "") or KIND_ACCENTS[kind]
             detail_width = EVENT_WIDTH if kind == "event" else DETAIL_WIDTH
@@ -1315,7 +1559,9 @@ class BdonPlugin(Star):
             context["item"] = item
             context[kind] = item
             if kind == "song":
-                context["metrics"] = await self._song_metrics(item, region, script)
+                context["metrics"] = await self._song_metrics(
+                    item, region, script, dataset
+                )
             return await self.renderer.render(
                 f"{kind}_detail.html",
                 context,

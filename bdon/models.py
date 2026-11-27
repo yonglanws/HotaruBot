@@ -9,6 +9,7 @@ from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import Any
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from .aliases import character_aliases
 from .assets import AssetBuilder
@@ -31,6 +32,19 @@ from .skills import (
     format_description,
     group_effects_by_level,
 )
+
+# MasterItem._type -> Gacha category / draw option classification.
+_ITEM_TYPE_TICKET = 2
+_ITEM_TYPE_STAR = 12
+_ITEM_TYPE_PAID_STAR = 13
+_ITEM_TYPE_AD = 15
+_ITEM_TYPE_PASS = 23
+_ITEM_TYPE_BONUS = 24
+_LIMIT_RESETS: dict[int, tuple[str, str]] = {
+    2: ("daily", "每日"),
+    3: ("weekly", "每周"),
+    4: ("monthly", "每月"),
+}
 
 CJK_RE = re.compile(r"[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af]")
 TAG_RE = re.compile(
@@ -81,6 +95,56 @@ def parse_date(value: str) -> datetime | None:
     return None
 
 
+def _region_tz(timezone: str | None) -> ZoneInfo:
+    try:
+        return ZoneInfo(timezone or "UTC")
+    except ZoneInfoNotFoundError:
+        return ZoneInfo("UTC")
+
+
+def _now_in_tz(timezone: str | None) -> datetime:
+    return datetime.now(_region_tz(timezone))
+
+
+def _normalize_dt(dt: datetime | None, timezone: str | None) -> datetime | None:
+    if dt is None:
+        return None
+    tz = _region_tz(timezone)
+    if dt.tzinfo is None:
+        return dt.replace(tzinfo=tz)
+    return dt.astimezone(tz)
+
+
+def _countdown_label(
+    state: str,
+    start_dt: datetime | None,
+    end_dt: datetime | None,
+    current: datetime,
+    timezone: str | None,
+) -> str:
+    if state == "permanent":
+        return "常驻开放"
+    if state == "ongoing" and end_dt:
+        norm_end = _normalize_dt(end_dt, timezone)
+        assert norm_end is not None
+        seconds = max(0.0, (norm_end - current).total_seconds())
+        hours = math.ceil(seconds / 3600)
+        if hours <= 48:
+            return "即将结束" if hours <= 0 else f"剩余 {hours} 小时"
+        days = max(1, math.ceil(seconds / 86400))
+        return f"剩余 {days} 天"
+    if state == "upcoming" and start_dt:
+        norm_start = _normalize_dt(start_dt, timezone)
+        assert norm_start is not None
+        seconds = max(0.0, (norm_start - current).total_seconds())
+        hours = math.ceil(seconds / 3600)
+        if hours <= 48:
+            return f"{max(1, hours)} 小时后开始"
+        days = max(1, math.ceil(seconds / 86400))
+        return f"{days} 天后开始"
+    return "已结束"
+
+
 def format_date(value: str) -> str:
     parsed = parse_date(value)
     return parsed.strftime("%Y-%m-%d") if parsed else (value or "")
@@ -106,6 +170,7 @@ class Band:
     name: str
     color: str
     search_names: str = ""
+    rank_up_items: dict[int, int] = field(default_factory=dict)
 
 
 def _short_id(value: int) -> int:
@@ -131,6 +196,7 @@ class Character:
     face_url: str
     face_fallback: str
     search_names: str = ""
+    sub_color: str = "#FFFFFF"
 
 
 @dataclass
@@ -159,11 +225,53 @@ class ScoreRank:
 
 @dataclass
 class ComboTier:
-    """One combo-share row of the song's combo ladder on its hardest chart."""
+    """One combo-share row of the song's combo ladder."""
 
     label: str
     combo: int
     reward: str = ""
+    difficulty: str = ""
+    difficulty_label: str = ""
+
+
+@dataclass
+class GekisouSegment:
+    """One of the three Gekisou mission ranges on a song."""
+
+    index: int
+    mission: int
+    mission_label: str
+
+
+@dataclass
+class MaterialCost:
+    """One item or card copy required for an upgrade step or summary."""
+
+    item_id: int
+    name: str
+    icon_url: str = ""
+    icon_fallback: str = ""
+    count: int = 0
+
+
+@dataclass
+class MaterialStep:
+    """One upgrade step (from_step -> to_step) and its material costs."""
+
+    from_step: int
+    to_step: int
+    costs: list[MaterialCost] = field(default_factory=list)
+
+
+@dataclass
+class MaterialGroup:
+    """Grouped upgrade costs (training, awaken, skills, or limit break)."""
+
+    kind: str
+    label: str
+    steps: list[MaterialStep] = field(default_factory=list)
+    totals: list[MaterialCost] = field(default_factory=list)
+    alternative: MaterialCost | None = None
 
 
 @dataclass
@@ -203,6 +311,16 @@ class SupportGrowth:
     max_rank: int
     support_skill_level: int
     gekisou_skill_level: int
+    support_skill02_level: int = 1
+    gekisou_skill02_level: int = 1
+    link_bonus_rate: float = 0.0
+    link_bonus_values: list[float] = field(default_factory=list)
+    link_bonus_label: str = ""
+    duplicate_copies: int = 0
+    performance: int = 0
+    technic: int = 0
+    visual: int = 0
+    total_power: int = 0
 
 
 @dataclass
@@ -227,13 +345,33 @@ class Song:
     arranger: str
     start_at: str
     start_dt: datetime | None
-    is_new: bool
     sort_order: int
     search_text: str = ""
+    timezone: str = "UTC"
     type_icon: str = ""
+    type_id: int = 0
+    ruby_title: str = ""
+    has_mv: bool = False
     gekisou_missions: list[str] = field(default_factory=list)
+    gekisou_mission_codes: list[int] = field(default_factory=list)
+    gekisou_segments: list[GekisouSegment] = field(default_factory=list)
     score_ranks: list[ScoreRank] = field(default_factory=list)
     combo_tiers: list[ComboTier] = field(default_factory=list)
+    combo_tiers_by_diff: dict[str, list[ComboTier]] = field(default_factory=dict)
+    character_color: str = ""
+    character_sub_color: str = ""
+
+    def is_new_at(self, now: datetime | None = None) -> bool:
+        if not self.start_dt:
+            return False
+        current = _normalize_dt(now, self.timezone) if now is not None else _now_in_tz(self.timezone)
+        start = _normalize_dt(self.start_dt, self.timezone)
+        assert current is not None and start is not None
+        return current - timedelta(days=30) <= start <= current + timedelta(days=30)
+
+    @property
+    def is_new(self) -> bool:
+        return self.is_new_at()
 
     @property
     def title_for_search(self) -> str:
@@ -273,11 +411,29 @@ class Card:
     skills: list[Skill]
     start_at: str
     start_dt: datetime | None
-    is_new: bool
     search_text: str = ""
+    timezone: str = "UTC"
     rarity_icon: str = ""
     type_icon: str = ""
+    type_id: int = 0
     growth: CardGrowth | None = None
+    gacha_voice: str = ""
+    best_music_tags: list[str] = field(default_factory=list)
+    materials: list[MaterialGroup] = field(default_factory=list)
+    character_color: str = ""
+    character_sub_color: str = ""
+
+    def is_new_at(self, now: datetime | None = None) -> bool:
+        if not self.start_dt:
+            return False
+        current = _normalize_dt(now, self.timezone) if now is not None else _now_in_tz(self.timezone)
+        start = _normalize_dt(self.start_dt, self.timezone)
+        assert current is not None and start is not None
+        return current - timedelta(days=30) <= start <= current + timedelta(days=30)
+
+    @property
+    def is_new(self) -> bool:
+        return self.is_new_at()
 
     @property
     def title_for_search(self) -> str:
@@ -315,12 +471,29 @@ class SupportCard:
     skills: list[Skill]
     start_at: str
     start_dt: datetime | None
-    is_new: bool
     search_text: str = ""
+    timezone: str = "UTC"
     rarity_icon: str = ""
     type_icon: str = ""
+    type_id: int = 0
     growth: SupportGrowth | None = None
     diary: str = ""
+    is_special: bool = False
+    materials: list[MaterialGroup] = field(default_factory=list)
+    character_color: str = ""
+    character_sub_color: str = ""
+
+    def is_new_at(self, now: datetime | None = None) -> bool:
+        if not self.start_dt:
+            return False
+        current = _normalize_dt(now, self.timezone) if now is not None else _now_in_tz(self.timezone)
+        start = _normalize_dt(self.start_dt, self.timezone)
+        assert current is not None and start is not None
+        return current - timedelta(days=30) <= start <= current + timedelta(days=30)
+
+    @property
+    def is_new(self) -> bool:
+        return self.is_new_at()
 
     @property
     def title_for_search(self) -> str:
@@ -377,6 +550,10 @@ class Comic:
         return self.name
 
     @property
+    def display_title(self) -> str:
+        return f"四格漫画 #{self.id}"
+
+    @property
     def display_id(self) -> int:
         """Short in-game number shown in the UI."""
         return _short_id(self.id)
@@ -384,9 +561,9 @@ class Comic:
 
 @dataclass
 class EventBonus:
-    """One row of the event bonus table: a card, band or attribute."""
+    """One row of the event bonus table: a card, band, attribute, character or tag."""
 
-    kind: str  # "member" | "support" | "band" | "attribute"
+    kind: str  # "member" | "support" | "band" | "attribute" | "character" | "tag"
     name: str
     sub: str
     values: list[float]
@@ -395,13 +572,28 @@ class EventBonus:
     image_url: str = ""
     image_fallback: str = ""
     detail_id: int = 0
+    parameter_values: list[float] = field(default_factory=list)
+    item_values: list[float] = field(default_factory=list)
+
+    @staticmethod
+    def _range_label(values: list[float]) -> str:
+        if not values:
+            return ""
+        lo, hi = _percent(values[0]), _percent(values[-1])
+        return f"+{lo}%" if lo == hi else f"+{lo}% → +{hi}%"
 
     @property
     def rate_label(self) -> str:
-        """Rank 1 and max-awakening rates, e.g. ``+30% → +50%``."""
-        if not self.values:
-            return ""
-        return f"+{_percent(self.values[0])}% → +{_percent(self.values[-1])}%"
+        """Rank 1 and max-awakening rates, e.g. ``+30% → +50%`` or ``+20%``."""
+        return self._range_label(self.values)
+
+    @property
+    def parameter_label(self) -> str:
+        return self._range_label(self.parameter_values)
+
+    @property
+    def item_label(self) -> str:
+        return self._range_label(self.item_values)
 
 
 @dataclass
@@ -425,6 +617,124 @@ class EventGradeReward:
     points: int
     item_name: str
     item_count: int
+
+
+@dataclass
+class EventStoryEpisode:
+    """One episode of an event's story chapter."""
+
+    episode_number: int
+    title: str
+    event_point: int = 0
+    kind: str = "main"
+    banner_url: str = ""
+    banner_fallback: str = ""
+
+
+@dataclass
+class EventMission:
+    """One event mission row."""
+
+    id: int
+    description: str
+    rewards: list[str] = field(default_factory=list)
+    reward_icons: list[str] = field(default_factory=list)
+
+
+@dataclass
+class EventBoxItem:
+    """One item inside an event BOX gacha tier."""
+
+    name: str
+    icon: str
+    count: int
+    probability: float
+
+    @property
+    def rate_label(self) -> str:
+        return f"{_percent(self.probability)}%"
+
+
+@dataclass
+class EventBoxTier:
+    """One box (or loop box) in an event's BOX gacha."""
+
+    tier: int
+    cost: int
+    items: list[EventBoxItem] = field(default_factory=list)
+
+
+@dataclass
+class EventBoxGacha:
+    """An event's BOX gacha section."""
+
+    item_name: str
+    item_icon: str
+    cost: int
+    boxes: list[EventBoxTier] = field(default_factory=list)
+    loop_box: EventBoxTier | None = None
+
+
+@dataclass
+class EventRankingTier:
+    """One ranking reward tier."""
+
+    rank_start: int
+    rank_end: int
+    rewards: list[str] = field(default_factory=list)
+    reward_icons: list[str] = field(default_factory=list)
+
+    @property
+    def rank_label(self) -> str:
+        if self.rank_start == self.rank_end:
+            return f"第 {self.rank_start:,} 名"
+        return f"第 {self.rank_start:,}–{self.rank_end:,} 名"
+
+
+@dataclass
+class EventChallengeBoost:
+    """Challenge point spend multiplier."""
+
+    challenge_point: int
+    event_point_rate: int
+    reward_rate: int
+
+
+@dataclass
+class EventChallengeSong:
+    """One Challenge Live song with its gekisou missions and ranking rewards."""
+
+    id: int
+    song: Song | None
+    music_type: int = 0
+    type_label: str = ""
+    type_icon: str = ""
+    missions: list[str] = field(default_factory=list)
+    ranking_rewards: list[EventRankingTier] = field(default_factory=list)
+
+
+@dataclass
+class EventRelatedGacha:
+    """A gacha featuring the event's cards."""
+
+    id: int
+    name: str
+    banner_url: str = ""
+    banner_fallback: str = ""
+    start_at: str = ""
+    end_at: str = ""
+    status: str = "unknown"
+    status_label: str = ""
+
+    @property
+    def period_label(self) -> str:
+        if self.start_at and self.end_at:
+            return f"{self.start_at} – {self.end_at}"
+        if self.end_at:
+            return f"至 {self.end_at}"
+        if self.start_at:
+            return f"{self.start_at} 起"
+        return "常驻开放"
 
 
 @dataclass
@@ -458,6 +768,22 @@ class Event:
     live_rewards: list[EventGradeReward]
     challenge_rewards: list[EventGradeReward]
     search_text: str = ""
+    ranking_score: bool = True
+    ranking_music: bool = True
+    ranking_total_music: bool = True
+    ranking_flags: list[dict[str, Any]] = field(default_factory=list)
+    ranking_labels: list[str] = field(default_factory=list)
+    characters: list[Character] = field(default_factory=list)
+    event_cards: list[Card] = field(default_factory=list)
+    event_supports: list[SupportCard] = field(default_factory=list)
+    story_episodes: list[EventStoryEpisode] = field(default_factory=list)
+    missions: list[EventMission] = field(default_factory=list)
+    box_gacha: EventBoxGacha | None = None
+    ranking_rewards: list[EventRankingTier] = field(default_factory=list)
+    challenge_songs: list[EventChallengeSong] = field(default_factory=list)
+    challenge_boosts: list[EventChallengeBoost] = field(default_factory=list)
+    related_gachas: list[EventRelatedGacha] = field(default_factory=list)
+    timezone: str = "UTC"
 
     @property
     def title_for_search(self) -> str:
@@ -474,21 +800,35 @@ class Event:
         return self.start_at or self.end_at or "—"
 
     @property
-    def status(self) -> str:
-        now = datetime.now()
-        if self.start_dt and now < self.start_dt:
+    def display_end_label(self) -> str:
+        return self.display_end_at or "—"
+
+    def status_at(self, now: datetime | None = None) -> str:
+        current = (
+            _normalize_dt(now, self.timezone)
+            if now is not None
+            else _now_in_tz(self.timezone)
+        )
+        start = _normalize_dt(self.start_dt, self.timezone)
+        end = _normalize_dt(self.end_dt, self.timezone)
+        assert current is not None
+        if start and current < start:
             return "upcoming"
-        if self.end_dt and now > self.end_dt:
+        if end and current > end:
             return "ended"
-        if self.start_dt and self.end_dt:
+        if start and end:
             return "ongoing"
         return "unknown"
+
+    @property
+    def status(self) -> str:
+        return self.status_at()
 
     @property
     def status_label(self) -> str:
         return {
             "ongoing": "进行中",
-            "upcoming": "即将开始",
+            "upcoming": "未开始",
             "ended": "已结束",
         }.get(self.status, "活动")
 
@@ -500,16 +840,19 @@ class Event:
             "ended": "event-over",
         }.get(self.status, "event-over")
 
+    def days_label_at(self, now: datetime | None = None) -> str:
+        current = (
+            _normalize_dt(now, self.timezone)
+            if now is not None
+            else _now_in_tz(self.timezone)
+        )
+        assert current is not None
+        state = self.status_at(current)
+        return _countdown_label(state, self.start_dt, self.end_dt, current, self.timezone)
+
     @property
     def days_label(self) -> str:
-        now = datetime.now()
-        if self.status == "ongoing" and self.end_dt:
-            days = max(0, math.ceil((self.end_dt - now).total_seconds() / 86400))
-            return "最后一天" if days == 0 else f"剩余 {days} 天"
-        if self.status == "upcoming" and self.start_dt:
-            days = max(1, math.ceil((self.start_dt - now).total_seconds() / 86400))
-            return f"{days} 天后开始"
-        return "活动已结束"
+        return self.days_label_at()
 
 
 # -- 卡池 ---------------------------------------------------------------------
@@ -552,6 +895,7 @@ class GachaPool:
     rate: float
     count: int
     pickup_count: int = 0
+    pickup_share_pct: float = 0.0
 
     @property
     def kind_label(self) -> str:
@@ -576,6 +920,14 @@ class GachaPool:
     @property
     def pickup_label(self) -> str:
         return f"含 Pick Up {self.pickup_count}" if self.pickup_count else ""
+
+    @property
+    def pickup_share_label(self) -> str:
+        if self.pickup_count <= 0:
+            return ""
+        if self.pickup_share_pct > 0:
+            return f"Pick Up {self.pickup_count} 张，合计占该档 {_percent(self.pickup_share_pct)}%"
+        return self.pickup_label
 
 
 @dataclass
@@ -677,6 +1029,18 @@ class GachaOption:
     limit_label: str
     point: int
     guarantee_rarity: int = 0
+    item_type: int = 0
+    currency_icon: str = ""
+    currency_icon_fallback: str = ""
+    is_new_guarantee: bool = False
+    limit_count: int = 0
+    limit_reset: str = ""
+    limit_reset_label: str = ""
+    is_free: bool = False
+    is_ad: bool = False
+    is_pass: bool = False
+    is_bonus: bool = False
+    monthly_pass_ids: list[int] = field(default_factory=list)
 
     @property
     def price_label(self) -> str:
@@ -684,21 +1048,70 @@ class GachaOption:
 
     @property
     def first_time_label(self) -> str:
-        return "首次免费" if self.first_time_price == 0 else ""
+        if self.first_time_price == 0:
+            return "首次免费"
+        if self.first_time_price is not None:
+            return f"首次 {self.first_time_price:,}"
+        return ""
 
 
 @dataclass
 class GachaBonus:
-    """A bonus item granted alongside a purchase."""
+    """A bonus prize granted alongside a purchase."""
 
     label: str
     item_name: str
     item_icon: str
     count: int
+    kind: str = "item"
+    item_icon_fallback: str = ""
+    rate: float = 0.0
 
     @property
     def count_label(self) -> str:
         return f"×{self.count:,}"
+
+    @property
+    def rate_label(self) -> str:
+        return f"{self.rate:.1f}%" if self.rate > 0 else ""
+
+
+@dataclass
+class GachaStepUpStep:
+    """One step in a step-up gacha chain."""
+
+    step: int
+    cost: int
+    draw_count: int
+    ensured_count: int = 0
+    ensured_rarity: int = 0
+    guarantee_label: str = ""
+
+    @property
+    def cost_label(self) -> str:
+        return "免费" if self.cost <= 0 else f"{self.cost:,} 星钻"
+
+
+@dataclass
+class GachaStepUp:
+    """Step-up chain metadata."""
+
+    id: int
+    name: str = ""
+    steps: list[GachaStepUpStep] = field(default_factory=list)
+
+
+@dataclass
+class GachaGimmick:
+    """Draw presentation weather rates."""
+
+    id: int
+    branch_name: str
+    branch_entry: int
+    normal_weight: int
+    ssr_weight: int
+    normal_rate_label: str = ""
+    ssr_rate_label: str = ""
 
 
 @dataclass
@@ -727,6 +1140,12 @@ class Gacha:
     bonuses: list[GachaBonus]
     currency_label: str = ""
     search_text: str = ""
+    gacha_types: list[str] = field(default_factory=list)
+    gacha_type_label: str = ""
+    view_label: str = ""
+    step_up: GachaStepUp | None = None
+    gimmicks: list[GachaGimmick] = field(default_factory=list)
+    timezone: str = "UTC"
 
     @property
     def title_for_search(self) -> str:
@@ -746,25 +1165,35 @@ class Gacha:
             return f"{self.start_at} 起"
         return "常驻开放"
 
-    @property
-    def status(self) -> str:
-        now = datetime.now()
-        if self.start_dt and now < self.start_dt:
+    def status_at(self, now: datetime | None = None) -> str:
+        current = (
+            _normalize_dt(now, self.timezone)
+            if now is not None
+            else _now_in_tz(self.timezone)
+        )
+        start = _normalize_dt(self.start_dt, self.timezone)
+        end = _normalize_dt(self.end_dt, self.timezone)
+        assert current is not None
+        if start and current < start:
             return "upcoming"
-        if self.end_dt and now > self.end_dt:
+        if end and current > end:
             return "ended"
-        if not self.start_dt and not self.end_dt:
+        if not start and not end:
             return "permanent"
         return "ongoing"
+
+    @property
+    def status(self) -> str:
+        return self.status_at()
 
     @property
     def status_label(self) -> str:
         return {
             "ongoing": "进行中",
-            "upcoming": "即将开始",
+            "upcoming": "未开始",
             "ended": "已结束",
-            "permanent": "常驻开放",
-        }.get(self.status, "卡池")
+            "permanent": "常驻",
+        }.get(self.status, "招募")
 
     @property
     def status_class(self) -> str:
@@ -774,6 +1203,20 @@ class Gacha:
             "upcoming": "event-soon",
             "ended": "event-over",
         }.get(self.status, "event-over")
+
+    def days_label_at(self, now: datetime | None = None) -> str:
+        current = (
+            _normalize_dt(now, self.timezone)
+            if now is not None
+            else _now_in_tz(self.timezone)
+        )
+        assert current is not None
+        state = self.status_at(current)
+        return _countdown_label(state, self.start_dt, self.end_dt, current, self.timezone)
+
+    @property
+    def days_label(self) -> str:
+        return self.days_label_at()
 
     @property
     def max_pool_rate(self) -> float:
@@ -841,6 +1284,8 @@ class Dataset:
     characters: dict[int, Character]
     script: str = "simplified"
     gachas: list[Gacha] = field(default_factory=list)
+    perfect_timings: dict[int, tuple[float, float]] = field(default_factory=dict)
+    just_types: set[int] = field(default_factory=set)
 
     def items_for(self, kind: str) -> list[Any]:
         return {
@@ -883,22 +1328,17 @@ class _SkillLibrary:
         if definition is None:
             return None
         rows = self.effects.get(kind, {}).get(numeric, [])
-        levels = (
-            [
-                SkillLevel(
-                    level,
-                    compact_description(
-                        format_description(definition.template, level_rows, self.context)
-                    ),
+        levels: list[SkillLevel] = []
+        if rows:
+            for level, level_rows in group_effects_by_level(rows):
+                desc = compact_description(
+                    format_description(definition.template, level_rows, self.context)
                 )
-                for level, level_rows in group_effects_by_level(rows)
-            ]
-            if rows
-            else []
-        )
+                if desc:
+                    levels.append(SkillLevel(level, desc))
         # The max level is what players compare; keep it as the summary. Without
-        # effect tables (older/partial region data) fall back to the cleaned
-        # template instead of showing one level with missing numbers.
+        # effect tables (older/partial region data) or when formatting yields
+        # empty lines, fall back to the cleaned template instead of showing "—".
         description = (
             levels[-1].description if levels else definition.fallback_description
         )
@@ -1018,13 +1458,16 @@ class DatasetBuilder:
             "levels": rows(tables.get("MasterMemberCardLevel")),
             "level_limits": rows(tables.get("MasterMemberCardLevelLimit")),
             "awakes": rows(tables.get("MasterMemberCardAwake")),
+            "awake_resources": rows(tables.get("MasterMemberCardAwakeResource")),
             "ranks": rows(tables.get("MasterMemberCardRank")),
+            "skill_resources": rows(tables.get("MasterSkillLevelResource")),
             "support_levels": rows(tables.get("MasterSupportCardLevel")),
             "support_ranks": rows(tables.get("MasterSupportCardRank")),
+            "items": rows(tables.get("MasterItem")),
         }
 
         cards = self._build_cards(
-            rows(tables.get("MasterMemberCard")), skills, growth_tables
+            rows(tables.get("MasterMemberCard")), skills, growth_tables, tags
         )
         supports = self._build_supports(
             rows(tables.get("MasterSupportCard")), skills, growth_tables
@@ -1046,6 +1489,21 @@ class DatasetBuilder:
             rows(tables.get("MasterLiveMusicComboReward")),
         )
         comics = self._build_comics(rows(tables.get("MasterLoadingComics")))
+        gachas = self._build_gachas(
+            rows(tables.get("MasterGacha")),
+            rows(tables.get("MasterGachaPrize")),
+            rows(tables.get("MasterGachaLot")),
+            rows(tables.get("MasterGachaProduct")),
+            rows(tables.get("MasterGachaBonus")),
+            rows(tables.get("MasterGachaBonusLot")),
+            rows(tables.get("MasterItem")),
+            cards,
+            supports,
+            resolve_reward,
+            rows(tables.get("MasterGachaViewLabel")),
+            rows(tables.get("MasterGachaStepUp")),
+            rows(tables.get("MasterGachaGimmick")),
+        )
         events = self._build_events(
             rows(tables.get("MasterEvent")),
             rows(tables.get("MasterEventEffect")),
@@ -1062,17 +1520,25 @@ class DatasetBuilder:
             songs,
             cards,
             supports,
+            tags=tags,
+            pickup_cards=rows(tables.get("MasterEventPickUpCard")),
+            episodes=rows(tables.get("MasterStoryEpisode")),
+            advs=rows(tables.get("MasterAdv")),
+            event_missions=rows(tables.get("MasterEventMission")),
+            exchanges=rows(tables.get("MasterExchange")),
+            box_gachas=rows(tables.get("MasterEventBoxGacha")),
+            box_gacha_rewards=rows(tables.get("MasterEventBoxGachaReward")),
+            ranking_rewards=rows(tables.get("MasterEventRankingReward")),
+            challenge_music=rows(tables.get("MasterChallengeMusic")),
+            challenge_boosts=rows(tables.get("MasterChallengeMusicBoostBonus")),
+            challenge_ranking_rewards=rows(tables.get("MasterChallengeMusicRankingReward")),
+            gachas=gachas,
+            raw_gachas=rows(tables.get("MasterGacha")),
+            gacha_lots=rows(tables.get("MasterGachaLot")),
+            gacha_prizes=rows(tables.get("MasterGachaPrize")),
         )
-        gachas = self._build_gachas(
-            rows(tables.get("MasterGacha")),
-            rows(tables.get("MasterGachaPrize")),
-            rows(tables.get("MasterGachaLot")),
-            rows(tables.get("MasterGachaProduct")),
-            rows(tables.get("MasterGachaBonus")),
-            rows(tables.get("MasterGachaBonusLot")),
-            rows(tables.get("MasterItem")),
-            cards,
-            supports,
+        perfect_timings, just_types = self._build_judgement_timings(
+            rows(tables.get("MasterLiveJudgementTiming"))
         )
 
         return Dataset(
@@ -1087,6 +1553,8 @@ class DatasetBuilder:
             characters=self.characters,
             script=self.script,
             gachas=gachas,
+            perfect_timings=perfect_timings,
+            just_types=just_types,
         )
 
     # -- text ------------------------------------------------------------------
@@ -1101,6 +1569,13 @@ class DatasetBuilder:
             if value and value != text_id:
                 return clean_text(value)
         return text_id
+
+    def opt_text(self, text_id: str) -> str:
+        """Like ``text()``, but returns ``""`` when the key is missing from MasterText."""
+        if not text_id or text_id not in self.texts:
+            return ""
+        resolved = self.text(text_id)
+        return "" if resolved == text_id else resolved
 
     def raw_text(self, text_id: str, field_name: str) -> str:
         row = self.texts.get(text_id) or {}
@@ -1134,17 +1609,47 @@ class DatasetBuilder:
         return " ".join(values)
 
     # -- lookups ---------------------------------------------------------------
+    @staticmethod
+    def _build_judgement_timings(
+        data: Iterable[dict[str, Any]],
+    ) -> tuple[dict[int, tuple[float, float]], set[int]]:
+        perfect_timings: dict[int, tuple[float, float]] = {}
+        just_types: set[int] = set()
+        for row in data:
+            jtype = int(row.get("_noteJudgementType") or 0)
+            sim = int(row.get("_noteSimulateJudgement") or 0)
+            assist = int(row.get("_assistLevel") or 0)
+            if assist == 0 and sim == 5:
+                perfect_timings[jtype] = (
+                    float(row.get("_beforeMs") or 0.0),
+                    float(row.get("_afterMs") or 0.0),
+                )
+            if sim == 6:
+                just_types.add(jtype)
+        return perfect_timings, just_types
+
     def _build_bands(self, data: Iterable[dict[str, Any]]) -> dict[int, Band]:
         result: dict[int, Band] = {}
         for row in data:
             band_id = int(row.get("_id") or 0)
             if not band_id:
                 continue
+            rank_up_items = {
+                rarity: int(row.get(field_name) or 0)
+                for rarity, field_name in (
+                    (2, "_rankUpItemIdForRarityR"),
+                    (3, "_rankUpItemIdForRaritySR"),
+                    (4, "_rankUpItemIdForRaritySSR"),
+                    (20, "_rankUpItemIdForRarityBD"),
+                )
+                if int(row.get(field_name) or 0) > 0
+            }
             result[band_id] = Band(
                 id=band_id,
                 name=self.text(str(row.get("_nameTextID") or "")),
                 color=(row.get("_mainColorCode") or "#0072C2").strip(),
                 search_names=self.all_text(str(row.get("_nameTextID") or "")),
+                rank_up_items=rank_up_items,
             )
         return result
 
@@ -1168,6 +1673,7 @@ class DatasetBuilder:
                 band_id=band_id,
                 band_name=band.name if band else "",
                 color=(row.get("_mainColorCode") or "#0072C2").strip(),
+                sub_color=(row.get("_subColorCode") or "#FFFFFF").strip(),
                 face_url=face,
                 face_fallback=face_fb,
                 search_names=(
@@ -1295,7 +1801,6 @@ class DatasetBuilder:
             key: index for index, (key, _label, _field, _color) in enumerate(DIFFICULTIES)
         }
         result: list[Song] = []
-        now = datetime.now()
         for row in data:
             song_id = int(row.get("_id") or 0)
             if not song_id:
@@ -1357,21 +1862,29 @@ class DatasetBuilder:
             phonetic = self.text(str(row.get("_phoneticTextID") or ""))
             start_at = str(row.get("_startAt") or "")
             start_dt = parse_date(start_at)
-            is_new = bool(
-                start_dt and now - timedelta(days=30) <= start_dt <= now + timedelta(days=30)
-            )
             composer = self.text(str(row.get("_composerTextID") or ""))
             lyricist = self.text(str(row.get("_lyricistTextID") or ""))
             arranger = self.text(str(row.get("_arrangerTextID") or ""))
+            gekisou_mission_codes = [
+                int(row.get(f"_gekisouMission{index}") or 0)
+                for index in (1, 2, 3)
+                if int(row.get(f"_gekisouMission{index}") or 0) in GEKISOU_MISSION_LABELS
+            ]
             mission_counts: dict[int, int] = {}
-            for index in (1, 2, 3):
-                mission = int(row.get(f"_gekisouMission{index}") or 0)
-                if mission in GEKISOU_MISSION_LABELS:
-                    mission_counts[mission] = mission_counts.get(mission, 0) + 1
+            for mission in gekisou_mission_codes:
+                mission_counts[mission] = mission_counts.get(mission, 0) + 1
             gekisou_missions = [
                 GEKISOU_MISSION_LABELS[mission]
                 + (f" ×{count}" if count > 1 else "")
                 for mission, count in mission_counts.items()
+            ]
+            gekisou_segments = [
+                GekisouSegment(
+                    index=idx + 1,
+                    mission=mission,
+                    mission_label=GEKISOU_MISSION_LABELS[mission],
+                )
+                for idx, mission in enumerate(gekisou_mission_codes)
             ]
             score_ranks: list[ScoreRank] = []
             rewards = score_rewards_by_group.get(
@@ -1394,14 +1907,15 @@ class DatasetBuilder:
                         reward="、".join(rewards.get(rank_id) or []),
                     )
                 )
-            combo_tiers: list[ComboTier] = []
-            if difficulties:
-                hardest = difficulties[-1]
-                hardest_tiers = combos_by_group.get(
-                    int(row.get("_comboRewardGroup") or 0), {}
-                ).get(difficulty_index.get(hardest.key, -1), {})
+            combo_tiers_by_diff: dict[str, list[ComboTier]] = {}
+            combo_group = combos_by_group.get(
+                int(row.get("_comboRewardGroup") or 0), {}
+            )
+            for diff in difficulties:
+                diff_tiers = combo_group.get(difficulty_index.get(diff.key, -1), {})
+                tier_list: list[ComboTier] = []
                 for tier_code, percent in COMBO_TIERS:
-                    entries = hardest_tiers.get(tier_code) or []
+                    entries = diff_tiers.get(tier_code) or []
                     if not entries:
                         continue
                     labels = []
@@ -1410,16 +1924,32 @@ class DatasetBuilder:
                         labels.append(
                             f"{name} ×{count}" if name and count > 1 else name
                         )
-                    combo_tiers.append(
+                    tier_list.append(
                         ComboTier(
                             label="全连" if percent >= 100 else f"{percent}%",
-                            combo=math.ceil(hardest.notes * percent / 100),
+                            combo=math.ceil(diff.notes * percent / 100),
                             reward="、".join(labels),
+                            difficulty=diff.key,
+                            difficulty_label=diff.label,
                         )
                     )
+                if tier_list:
+                    combo_tiers_by_diff[diff.key] = tier_list
+            combo_tiers: list[ComboTier] = (
+                combo_tiers_by_diff.get(difficulties[-1].key, [])
+                if difficulties
+                else []
+            )
+            ruby_title = self.opt_text(str(row.get("_rubyTitleTextID") or ""))
+            if ruby_title == title:
+                ruby_title = ""
+            has_mv = bool(row.get("_musicVideoIDs"))
+            char_color = vocalists[0].color if vocalists else (band.color if band else "#0072C2")
+            char_sub_color = vocalists[0].sub_color if vocalists else "#FFFFFF"
             search_parts = [
                 title,
                 title_ja,
+                ruby_title,
                 phonetic,
                 self.all_text(str(row.get("_titleTextID") or "")),
                 band_name,
@@ -1450,6 +1980,9 @@ class DatasetBuilder:
                     type_label=type_label,
                     type_color=type_color,
                     type_icon=type_icon,
+                    type_id=music_type,
+                    ruby_title=ruby_title,
+                    has_mv=has_mv,
                     categories=[value for value in category_labels if value],
                     tags=[value for value in tag_labels if value],
                     difficulties=difficulties,
@@ -1460,12 +1993,17 @@ class DatasetBuilder:
                     arranger=arranger,
                     start_at=format_date(start_at),
                     start_dt=start_dt,
-                    is_new=is_new,
                     sort_order=int(row.get("_sortOrder") or song_id),
                     search_text=" ".join(search_parts).lower(),
+                    timezone=self.region.timezone,
                     gekisou_missions=gekisou_missions,
+                    gekisou_mission_codes=gekisou_mission_codes,
+                    gekisou_segments=gekisou_segments,
                     score_ranks=score_ranks,
                     combo_tiers=combo_tiers,
+                    combo_tiers_by_diff=combo_tiers_by_diff,
+                    character_color=char_color,
+                    character_sub_color=char_sub_color,
                 )
             )
         result.sort(key=lambda song: (song.sort_order, song.id))
@@ -1477,9 +2015,15 @@ class DatasetBuilder:
         data: Iterable[dict[str, Any]],
         skills: _SkillLibrary,
         growth_tables: Mapping[str, list[dict[str, Any]]],
+        tags: Mapping[int, tuple[str, str]] | None = None,
     ) -> list[Card]:
+        item_by_id = {
+            int(entry.get("_id") or 0): entry
+            for entry in growth_tables.get("items", [])
+            if entry.get("_id") is not None
+        }
+        tags = tags or {}
         result: list[Card] = []
-        now = datetime.now()
         for row in data:
             card_id = int(row.get("_id") or 0)
             if not card_id:
@@ -1500,6 +2044,17 @@ class DatasetBuilder:
             character_name = self.text(str(row.get("_nameTextID") or "")) or (
                 character.name if character else ""
             )
+            gacha_voice = self.opt_text(str(row.get("_gachaVoiceTextId") or ""))
+            best_music_tags = [
+                tags[int(tag_id)][0]
+                for tag_id in row.get("_bestMusicTagIDs") or []
+                if int(tag_id) in tags and tags[int(tag_id)][0]
+            ]
+            tag_search = [
+                tags[int(tag_id)][1]
+                for tag_id in row.get("_bestMusicTagIDs") or []
+                if int(tag_id) in tags and tags[int(tag_id)][1]
+            ]
             asset_id = int(row.get("_assetID") or card_id)
             art, art_fb = self.assets.card_full(asset_id)
             thumb, thumb_fb = self.assets.card_thumb(asset_id)
@@ -1519,11 +2074,13 @@ class DatasetBuilder:
             growth = self._build_card_growth(
                 row, performance, technic, visual, growth_tables
             )
+            materials = self._build_card_materials(
+                row, band, rarity, growth_tables, item_by_id
+            )
             start_at = str(row.get("_startAt") or "")
             start_dt = parse_date(start_at)
-            is_new = bool(
-                start_dt and now - timedelta(days=30) <= start_dt <= now + timedelta(days=30)
-            )
+            char_color = character.color if character else (band.color if band else "#0072C2")
+            char_sub_color = character.sub_color if character else "#FFFFFF"
             search_parts = [
                 title,
                 self.all_text(str(row.get("_subtitleTextID") or "")),
@@ -1536,6 +2093,8 @@ class DatasetBuilder:
                 band.search_names if band else "",
                 rarity_label,
                 type_label,
+                *best_music_tags,
+                *tag_search,
                 str(card_id),
             ]
             result.append(
@@ -1555,6 +2114,7 @@ class DatasetBuilder:
                     type_label=type_label,
                     type_color=type_color,
                     type_icon=type_icon,
+                    type_id=card_type,
                     performance=performance,
                     technic=technic,
                     visual=visual,
@@ -1568,9 +2128,14 @@ class DatasetBuilder:
                     skills=card_skills,
                     start_at=format_date(start_at),
                     start_dt=start_dt,
-                    is_new=is_new,
                     search_text=" ".join(search_parts).lower(),
+                    timezone=self.region.timezone,
                     growth=growth,
+                    gacha_voice=gacha_voice,
+                    best_music_tags=best_music_tags,
+                    materials=materials,
+                    character_color=char_color,
+                    character_sub_color=char_sub_color,
                 )
             )
         # Release order, newest first: the list is a release timeline, not a
@@ -1588,7 +2153,6 @@ class DatasetBuilder:
         growth_tables: Mapping[str, list[dict[str, Any]]],
     ) -> list[SupportCard]:
         result: list[SupportCard] = []
-        now = datetime.now()
         for row in data:
             support_id = int(row.get("_id") or 0)
             if not support_id:
@@ -1615,30 +2179,46 @@ class DatasetBuilder:
             support_card_skills = [
                 skill
                 for skill in (
-                    skills.build("支援技能 1", "support", row.get("_supportSkillId01")),
-                    skills.build("支援技能 2", "support", row.get("_supportSkillId02")),
+                    skills.build("Live 支援技能 1", "support", row.get("_supportSkillId01")),
+                    skills.build("Live 支援技能 2", "support", row.get("_supportSkillId02")),
                     skills.build(
-                        "激奏支援 1",
+                        "激奏支援技能 1",
                         "gekisou_support",
                         row.get("_gekisouSupportSkillId01"),
                     ),
                     skills.build(
-                        "激奏支援 2",
+                        "激奏支援技能 2",
                         "gekisou_support",
                         row.get("_gekisouSupportSkillId02"),
                     ),
                 )
                 if skill is not None
             ]
-            performance = int(row.get("_performancePowerMax") or 0)
-            technic = int(row.get("_technicPowerMax") or 0)
-            visual = int(row.get("_visualPowerMax") or 0)
-            growth = self._build_support_growth(row, growth_tables)
+            raw_perf = int(row.get("_performancePowerMax") or 0)
+            raw_tech = int(row.get("_technicPowerMax") or 0)
+            raw_vis = int(row.get("_visualPowerMax") or 0)
+            growth = self._build_support_growth(
+                row, raw_perf, raw_tech, raw_vis, growth_tables
+            )
+            performance = growth.performance if growth and growth.total_power > 0 else raw_perf
+            technic = growth.technic if growth and growth.total_power > 0 else raw_tech
+            visual = growth.visual if growth and growth.total_power > 0 else raw_vis
+            materials = self._build_support_materials(
+                row,
+                support_id,
+                f"{name} · {title}" if name and title else (title or name),
+                thumb,
+                thumb_fb,
+                growth_tables,
+            )
             start_at = str(row.get("_startAt") or "")
             start_dt = parse_date(start_at)
-            is_new = bool(
-                start_dt and now - timedelta(days=30) <= start_dt <= now + timedelta(days=30)
+            char_color = (
+                characters[0].color
+                if characters
+                else (band.color if band else "#0072C2")
             )
+            char_sub_color = characters[0].sub_color if characters else "#FFFFFF"
             search_parts = [
                 title,
                 self.all_text(str(row.get("_descriptionTextID") or "")),
@@ -1670,6 +2250,7 @@ class DatasetBuilder:
                     type_label=type_label,
                     type_color=type_color,
                     type_icon=type_icon,
+                    type_id=card_type,
                     performance=performance,
                     technic=technic,
                     visual=visual,
@@ -1681,10 +2262,14 @@ class DatasetBuilder:
                     skills=support_card_skills,
                     start_at=format_date(start_at),
                     start_dt=start_dt,
-                    is_new=is_new,
                     search_text=" ".join(search_parts).lower(),
+                    timezone=self.region.timezone,
                     growth=growth,
                     diary=diary,
+                    is_special=(rarity == 10),
+                    materials=materials,
+                    character_color=char_color,
+                    character_sub_color=char_sub_color,
                 )
             )
         # Release order, newest first: the list is a release timeline, not a
@@ -1745,10 +2330,7 @@ class DatasetBuilder:
             characters = self._characters(row.get("_characterIds") or [])
             band = self._band(characters[0].band_id) if characters else None
             image, image_fb = self.assets.comic(str(row.get("_imageAsset") or ""))
-            names = "、".join(character.name for character in characters[:3])
             name = f"四格漫画 #{comic_id}"
-            if names:
-                name = f"{name} · {names}"
             start_at = str(row.get("_startAt") or "")
             search_parts = [
                 name,
@@ -1860,7 +2442,25 @@ class DatasetBuilder:
         songs: list[Song],
         cards: list[Card],
         supports: list[SupportCard],
+        *,
+        tags: Mapping[int, tuple[str, str]] | None = None,
+        pickup_cards: Iterable[dict[str, Any]] = (),
+        episodes: Iterable[dict[str, Any]] = (),
+        advs: Iterable[dict[str, Any]] = (),
+        event_missions: Iterable[dict[str, Any]] = (),
+        exchanges: Iterable[dict[str, Any]] = (),
+        box_gachas: Iterable[dict[str, Any]] = (),
+        box_gacha_rewards: Iterable[dict[str, Any]] = (),
+        ranking_rewards: Iterable[dict[str, Any]] = (),
+        challenge_music: Iterable[dict[str, Any]] = (),
+        challenge_boosts: Iterable[dict[str, Any]] = (),
+        challenge_ranking_rewards: Iterable[dict[str, Any]] = (),
+        gachas: list[Gacha] = (),  # type: ignore[assignment]
+        raw_gachas: Iterable[dict[str, Any]] = (),
+        gacha_lots: Iterable[dict[str, Any]] = (),
+        gacha_prizes: Iterable[dict[str, Any]] = (),
     ) -> list[Event]:
+        tags = tags or {}
         item_by_id = {
             int(row.get("_id") or 0): row
             for row in item_rows
@@ -1879,20 +2479,191 @@ class DatasetBuilder:
         song_by_id = {song.id: song for song in songs}
         card_by_id = {card.id: card for card in cards}
         support_by_id = {card.id: card for card in supports}
+        adv_by_id = {
+            int(row.get("_id") or 0): row
+            for row in advs
+            if row.get("_id") is not None
+        }
+        exchange_by_id = {
+            int(row.get("_id") or 0): row
+            for row in exchanges
+            if row.get("_id") is not None
+        }
+        episode_by_id = {
+            int(row.get("_id") or 0): row
+            for row in episodes
+            if row.get("_id") is not None
+        }
 
         effects_by_event: dict[int, list[dict[str, Any]]] = {}
         for row in effects:
             effects_by_event.setdefault(int(row.get("_eventId") or 0), []).append(row)
+        pickups_by_event: dict[int, list[dict[str, Any]]] = {}
+        for row in pickup_cards:
+            pickups_by_event.setdefault(int(row.get("_eventId") or 0), []).append(row)
         achievements_by_event: dict[int, list[dict[str, Any]]] = {}
         for row in achievements:
             achievements_by_event.setdefault(int(row.get("_eventId") or 0), []).append(row)
         loops_by_event: dict[int, list[dict[str, Any]]] = {}
         for row in loop_rewards:
             loops_by_event.setdefault(int(row.get("_eventId") or 0), []).append(row)
+        episodes_by_chapter: dict[int, list[dict[str, Any]]] = {}
+        for row in episodes:
+            episodes_by_chapter.setdefault(int(row.get("_chapterId") or 0), []).append(row)
+        missions_by_event: dict[int, list[dict[str, Any]]] = {}
+        for row in event_missions:
+            missions_by_event.setdefault(
+                int(row.get("_eventMissionGroupId") or 0), []
+            ).append(row)
+        box_gachas_by_event: dict[int, list[dict[str, Any]]] = {}
+        for row in box_gachas:
+            box_gachas_by_event.setdefault(int(row.get("_eventId") or 0), []).append(row)
+        box_rewards_by_gacha: dict[int, list[dict[str, Any]]] = {}
+        for row in box_gacha_rewards:
+            box_rewards_by_gacha.setdefault(
+                int(row.get("_eventBoxGachaId") or 0), []
+            ).append(row)
+        ranking_by_event: dict[int, list[dict[str, Any]]] = {}
+        for row in ranking_rewards:
+            ranking_by_event.setdefault(int(row.get("_eventId") or 0), []).append(row)
+        challenge_by_event: dict[int, list[dict[str, Any]]] = {}
+        for row in challenge_music:
+            challenge_by_event.setdefault(int(row.get("_eventId") or 0), []).append(row)
+        challenge_ranking_by_group: dict[int, list[dict[str, Any]]] = {}
+        for row in challenge_ranking_rewards:
+            challenge_ranking_by_group.setdefault(
+                int(row.get("_group") or 0), []
+            ).append(row)
+
+        boost_list = [
+            EventChallengeBoost(
+                challenge_point=int(row.get("_consumedChallengePointCount") or 0),
+                event_point_rate=int(row.get("_eventPointRate") or 0),
+                reward_rate=int(row.get("_liveMusicRewardRate") or 0),
+            )
+            for row in sorted(
+                challenge_boosts,
+                key=lambda entry: (
+                    int(entry.get("_consumedChallengePointCount") or 0),
+                    int(entry.get("_id") or 0),
+                ),
+            )
+            if int(row.get("_consumedChallengePointCount") or 0) > 0
+        ]
+
+        # Build gacha -> pickup card key index for related_gachas cross-referencing.
+        gacha_by_id = {gacha.id: gacha for gacha in gachas}
+        lot_to_prize_groups: dict[int, list[int]] = {}
+        for lot in gacha_lots:
+            lot_to_prize_groups.setdefault(
+                int(lot.get("_lotGroupId") or 0), []
+            ).append(int(lot.get("_prizeGroupId") or 0))
+        pickup_keys_by_prize_group: dict[int, set[tuple[int, int]]] = {}
+        for prize in gacha_prizes:
+            if int(prize.get("_pickUpType") or 0) == 2:
+                pickup_keys_by_prize_group.setdefault(
+                    int(prize.get("_groupId") or 0), set()
+                ).add((int(prize.get("_resourceType") or 0), int(prize.get("_resourceId") or 0)))
+        gacha_pickup_keys: list[tuple[Gacha, set[tuple[int, int]]]] = []
+        for raw_gacha in raw_gachas:
+            gid = int(raw_gacha.get("_id") or 0)
+            gacha_obj = gacha_by_id.get(gid)
+            if gacha_obj is None:
+                continue
+            keys: set[tuple[int, int]] = set()
+            for pgroup in lot_to_prize_groups.get(int(raw_gacha.get("_lotGroupId") or 0), []):
+                keys |= pickup_keys_by_prize_group.get(pgroup, set())
+            if not keys:
+                for pcard in gacha_obj.pickup_cards:
+                    rtype = 2 if isinstance(pcard, Card) else 3
+                    keys.add((rtype, pcard.id))
+            if keys:
+                gacha_pickup_keys.append((gacha_obj, keys))
 
         def reward_text(reward: dict[str, Any]) -> str:
             name, _, count = resolve_reward(reward)
             return f"{name} ×{count}" if count > 1 else name
+
+        def resolve_reward_ids(ids: Iterable[Any]) -> tuple[list[str], list[str]]:
+            labels: list[str] = []
+            icons: list[str] = []
+            for rid in ids or []:
+                reward = reward_by_id.get(int(rid))
+                if not reward:
+                    continue
+                rname, ricon, rcount = resolve_reward(reward)
+                labels.append(f"{rname} ×{rcount}" if rcount > 1 else rname)
+                if ricon:
+                    icons.append(ricon)
+            return labels, icons
+
+        def build_ranking_tiers(rows_in: Iterable[dict[str, Any]]) -> list[EventRankingTier]:
+            ordered = sorted(
+                rows_in,
+                key=lambda r: (
+                    int(r.get("_rankStart") or 0),
+                    int(r.get("_rankEnd") or 0),
+                    int(r.get("_id") or 0),
+                ),
+            )
+            tiers: list[EventRankingTier] = []
+            for row_item in ordered:
+                labels, icons = resolve_reward_ids(row_item.get("_rewardIds") or [])
+                if not labels:
+                    continue
+                tiers.append(
+                    EventRankingTier(
+                        rank_start=int(row_item.get("_rankStart") or 0),
+                        rank_end=int(row_item.get("_rankEnd") or 0),
+                        rewards=labels,
+                        reward_icons=icons,
+                    )
+                )
+            return tiers
+
+        def describe_mission(mission: Mapping[str, Any]) -> str:
+            tmpl = self.text(str(mission.get("_descriptionTextId") or ""))
+            if not tmpl:
+                return ""
+            ep_id = int(mission.get("_episodeId") or 0)
+            ep_row = episode_by_id.get(ep_id) or {}
+            adv_row = adv_by_id.get(int(ep_row.get("_advId") or 0)) or {}
+            ex_row = exchange_by_id.get(int(mission.get("_exchangeId") or 0)) or {}
+            ch_row = story_by_id.get(int(mission.get("_storyChapterId") or 0)) or {}
+            band_obj = self.bands.get(int(mission.get("_bandId") or 0))
+            char_obj = self.characters.get(int(mission.get("_characterId") or 0))
+            song_obj = song_by_id.get(int(mission.get("_musicId") or 0))
+            diff_val = int(mission.get("_musicDifficulty") or 0)
+            diff_label = (
+                DIFFICULTIES[diff_val - 1][1]
+                if 1 <= diff_val <= len(DIFFICULTIES)
+                else ""
+            )
+            attr_id = int(mission.get("_cardType") or 0)
+            values_map = {
+                "AchievementCount": f"{int(mission.get('_achievementCount') or 0):,}",
+                "Value": str(int(mission.get("_value") or 0)),
+                "ExchangeId": self.opt_text(str(ex_row.get("_nameTextId") or "")),
+                "StoryChapterId": self.opt_text(str(ch_row.get("_nameTextId") or "")),
+                "EpisodeId": self.opt_text(str(adv_row.get("_titleTextId") or "")),
+                "EpisodeId.Value": (
+                    str(int(ep_row.get("_episodeNumber") or 0)) if ep_row else ""
+                ),
+                "BandId": band_obj.name if band_obj else "",
+                "CharacterId": char_obj.name if char_obj else "",
+                "MusicId": song_obj.title if song_obj else "",
+                "MusicDifficulty": diff_label,
+                "ScoreRank": SCORE_GRADES.get(int(mission.get("_scoreRank") or 0), ""),
+                "CardType": ATTRIBUTES.get(attr_id, ("",))[0],
+            }
+            # Restore original template without clean_text stripping `{...}` if possible:
+            raw_tmpl = self.template_text(str(mission.get("_descriptionTextId") or "")) or tmpl
+            filled = re.sub(
+                r"\{([^}]+)\}",
+                lambda m: values_map.get(m.group(1), ""),
+                raw_tmpl,
+            )
+            return re.sub(r"[ \t]{2,}", " ", clean_text(filled)).strip()
 
         def grade_rows(
             point_rows: Iterable[dict[str, Any]],
@@ -1956,7 +2727,8 @@ class DatasetBuilder:
 
             song = song_by_id.get(int(row.get("_musicId") or 0))
 
-            story = story_by_id.get(int(row.get("_storyChapterId") or 0)) or {}
+            chapter_id = int(row.get("_storyChapterId") or 0)
+            story = story_by_id.get(chapter_id) or {}
             story_name_id = str(story.get("_nameTextId") or "")
             story_name = self.text(story_name_id)
             story_text = self.text(str(story.get("_descriptionTextId") or ""))
@@ -1964,34 +2736,93 @@ class DatasetBuilder:
             if story_name and story_text.startswith(story_name):
                 story_text = story_text[len(story_name) :].lstrip(" \n")
 
-            member_bonuses: list[EventBonus] = []
-            support_bonuses: list[EventBonus] = []
-            rule_bonuses: list[EventBonus] = []
-            seen_member: set[int] = set()
-            seen_support: set[int] = set()
-            seen_rules: set[tuple[str, int]] = set()
-            for effect in effects_by_event.get(event_id, []):
+            story_episodes: list[EventStoryEpisode] = []
+            for ep in sorted(
+                episodes_by_chapter.get(chapter_id, []),
+                key=lambda entry: (
+                    int(entry.get("_episodeNumber") or 0),
+                    int(entry.get("_id") or 0),
+                ),
+            ):
+                adv = adv_by_id.get(int(ep.get("_advId") or 0)) or {}
+                ep_title = self.opt_text(str(adv.get("_titleTextId") or "")) or f"第 {int(ep.get('_episodeNumber') or 0)} 话"
+                ep_banner = str(ep.get("_banner") or "")
+                ep_banner_url, ep_banner_fb = (
+                    self.assets.pair(f"Story/Banner/Episode/{ep_banner}.png")
+                    if ep_banner
+                    else ("", "")
+                )
+                ep_kind = (
+                    "another"
+                    if ep.get("_isAnotherEpisode")
+                    else ("extra" if ep.get("_isExtraEpisode") else "main")
+                )
+                story_episodes.append(
+                    EventStoryEpisode(
+                        episode_number=int(ep.get("_episodeNumber") or 0),
+                        title=ep_title,
+                        event_point=int(ep.get("_eventPoint") or 0),
+                        kind=ep_kind,
+                        banner_url=ep_banner_url,
+                        banner_fallback=ep_banner_fb,
+                    )
+                )
+
+            # Event's own cards (MasterEventPickUpCard).
+            event_cards: list[Card] = []
+            event_supports: list[SupportCard] = []
+            target_card_keys: set[tuple[int, int]] = set()
+            for p_row in pickups_by_event.get(event_id, []):
+                rtype = int(p_row.get("_resourceType") or 0)
+                rid = int(p_row.get("_resourceId") or 0)
+                if rtype == 2 and rid in card_by_id:
+                    event_cards.append(card_by_id[rid])
+                    target_card_keys.add((2, rid))
+                elif rtype == 3 and rid in support_by_id:
+                    event_supports.append(support_by_id[rid])
+                    target_card_keys.add((3, rid))
+
+            # Group bonuses by target so 能力值 and 活动道具 rates sit side by side.
+            member_bonus_map: dict[int, EventBonus] = {}
+            support_bonus_map: dict[int, EventBonus] = {}
+            rule_bonus_map: dict[tuple[str, int], EventBonus] = {}
+            for effect in sorted(
+                effects_by_event.get(event_id, []),
+                key=lambda entry: int(entry.get("_id") or 0),
+            ):
                 values = [
                     round(int(effect.get(f"_rank{rank}EffectValue") or 0) / 100, 1)
                     for rank in range(1, 6)
                 ]
                 if not any(values):
                     continue
+                is_item_bonus = int(effect.get("_eventBonusType") or 0) == 2
                 member_id = int(effect.get("_memberCardId") or 0)
                 support_id = int(effect.get("_supportCardId") or 0)
+                character_id = int(effect.get("_characterId") or 0)
                 band_id = int(effect.get("_bandId") or 0)
                 card_type = int(effect.get("_cardType") or 0)
-                if member_id and member_id not in seen_member:
-                    seen_member.add(member_id)
-                    card = card_by_id.get(member_id)
-                    if card:
-                        sub = " · ".join(
-                            part
-                            for part in (card.character_name, card.band_name)
-                            if part
-                        )
-                        member_bonuses.append(
-                            EventBonus(
+                tag_id = int(effect.get("_tagId") or 0)
+
+                def _apply_bonus(bonus_obj: EventBonus) -> None:
+                    if is_item_bonus:
+                        bonus_obj.item_values = values
+                    else:
+                        bonus_obj.parameter_values = values
+                    bonus_obj.values = bonus_obj.parameter_values or bonus_obj.item_values
+
+                if member_id:
+                    target_card_keys.add((2, member_id))
+                    existing = member_bonus_map.get(member_id)
+                    if existing is None:
+                        card = card_by_id.get(member_id)
+                        if card:
+                            sub = " · ".join(
+                                part
+                                for part in (card.character_name, card.band_name)
+                                if part
+                            )
+                            existing = EventBonus(
                                 kind="member",
                                 name=card.title,
                                 sub=sub,
@@ -2002,28 +2833,29 @@ class DatasetBuilder:
                                 image_fallback=card.thumb_fallback,
                                 detail_id=card.id,
                             )
-                        )
-                    else:
-                        member_bonuses.append(
-                            EventBonus(
+                        else:
+                            existing = EventBonus(
                                 kind="member",
                                 name=f"成员卡 #{member_id}",
                                 sub="成员",
                                 values=values,
+                                detail_id=member_id,
                             )
-                        )
-                elif support_id and support_id not in seen_support:
-                    seen_support.add(support_id)
-                    card = support_by_id.get(support_id)
-                    if card:
-                        people = "、".join(
-                            character.name for character in card.characters[:2]
-                        )
-                        sub = " · ".join(
-                            part for part in (people, card.band_name) if part
-                        )
-                        support_bonuses.append(
-                            EventBonus(
+                        member_bonus_map[member_id] = existing
+                    _apply_bonus(existing)
+                elif support_id:
+                    target_card_keys.add((3, support_id))
+                    existing = support_bonus_map.get(support_id)
+                    if existing is None:
+                        card = support_by_id.get(support_id)
+                        if card:
+                            people = "、".join(
+                                character.name for character in card.characters[:2]
+                            )
+                            sub = " · ".join(
+                                part for part in (people, card.band_name) if part
+                            )
+                            existing = EventBonus(
                                 kind="support",
                                 name=card.title,
                                 sub=sub,
@@ -2034,59 +2866,116 @@ class DatasetBuilder:
                                 image_fallback=card.thumb_fallback,
                                 detail_id=card.id,
                             )
-                        )
-                    else:
-                        support_bonuses.append(
-                            EventBonus(
+                        else:
+                            existing = EventBonus(
                                 kind="support",
                                 name=f"支援卡 #{support_id}",
                                 sub="支援",
                                 values=values,
+                                detail_id=support_id,
                             )
+                        support_bonus_map[support_id] = existing
+                    _apply_bonus(existing)
+                elif character_id:
+                    key = ("character", character_id)
+                    existing = rule_bonus_map.get(key)
+                    if existing is None:
+                        char_obj = self.characters.get(character_id)
+                        existing = EventBonus(
+                            kind="character",
+                            name=char_obj.name if char_obj else f"角色 #{character_id}",
+                            sub="角色加成",
+                            values=values,
+                            color=char_obj.color if char_obj else "#0072C2",
+                            image_url=char_obj.face_url if char_obj else "",
+                            image_fallback=char_obj.face_fallback if char_obj else "",
+                            detail_id=character_id,
                         )
-                elif band_id and ("band", band_id) not in seen_rules:
-                    seen_rules.add(("band", band_id))
-                    band = self.bands.get(band_id)
-                    rule_bonuses.append(
-                        EventBonus(
+                        rule_bonus_map[key] = existing
+                    _apply_bonus(existing)
+                elif band_id:
+                    key = ("band", band_id)
+                    existing = rule_bonus_map.get(key)
+                    if existing is None:
+                        band = self.bands.get(band_id)
+                        existing = EventBonus(
                             kind="band",
                             name=band.name if band else f"乐队 #{band_id}",
                             sub="乐队加成",
                             values=values,
                             color=band.color if band else "#0072C2",
+                            detail_id=band_id,
                         )
-                    )
-                elif card_type and ("attribute", card_type) not in seen_rules:
-                    seen_rules.add(("attribute", card_type))
-                    attribute = ATTRIBUTES.get(card_type)
-                    rule_bonuses.append(
-                        EventBonus(
+                        rule_bonus_map[key] = existing
+                    _apply_bonus(existing)
+                elif card_type:
+                    key = ("attribute", card_type)
+                    existing = rule_bonus_map.get(key)
+                    if existing is None:
+                        attribute = ATTRIBUTES.get(card_type)
+                        existing = EventBonus(
                             kind="attribute",
                             name=attribute[0] if attribute else f"属性 {card_type}",
                             sub="属性加成",
                             values=values,
                             color=attribute[2] if attribute else "#0072C2",
                             icon=attribute_icon(card_type),
+                            detail_id=card_type,
                         )
-                    )
+                        rule_bonus_map[key] = existing
+                    _apply_bonus(existing)
+                elif tag_id:
+                    key = ("tag", tag_id)
+                    existing = rule_bonus_map.get(key)
+                    if existing is None:
+                        tag_name = tags.get(tag_id, ("", ""))[0] or f"标签 #{tag_id}"
+                        existing = EventBonus(
+                            kind="tag",
+                            name=tag_name,
+                            sub="标签加成",
+                            values=values,
+                            detail_id=tag_id,
+                        )
+                        rule_bonus_map[key] = existing
+                    _apply_bonus(existing)
+
+            member_bonuses = list(member_bonus_map.values())
+            support_bonuses = list(support_bonus_map.values())
+            rule_bonuses = list(rule_bonus_map.values())
+
+            # Collect bonus / event characters for avatar stacks on event_list.
+            event_characters: list[Character] = []
+            seen_chars: set[int] = set()
+
+            def _add_char(cid: int) -> None:
+                if cid and cid not in seen_chars and cid in self.characters:
+                    seen_chars.add(cid)
+                    event_characters.append(self.characters[cid])
+
+            for bonus in rule_bonuses:
+                if bonus.kind == "character":
+                    _add_char(bonus.detail_id)
+            for card in event_cards:
+                _add_char(card.character_id)
+            for bonus in member_bonuses:
+                c = card_by_id.get(bonus.detail_id)
+                if c:
+                    _add_char(c.character_id)
+            for sc in event_supports:
+                for ch in sc.characters:
+                    _add_char(ch.id)
+            for bonus in support_bonuses:
+                sc = support_by_id.get(bonus.detail_id)
+                if sc:
+                    for ch in sc.characters:
+                        _add_char(ch.id)
 
             point_rewards: list[EventReward] = []
             for achievement in sorted(
                 achievements_by_event.get(event_id, []),
                 key=lambda entry: int(entry.get("_eventPoint") or 0),
             ):
-                labels: list[str] = []
-                icons: list[str] = []
-                for reward_id in achievement.get("_rewardIds") or []:
-                    reward = reward_by_id.get(int(reward_id))
-                    if not reward:
-                        continue
-                    name_text, icon, count = resolve_reward(reward)
-                    labels.append(
-                        f"{name_text} ×{count}" if count > 1 else name_text
-                    )
-                    if icon:
-                        icons.append(icon)
+                labels, icons = resolve_reward_ids(achievement.get("_rewardIds") or [])
                 if labels:
                     point_rewards.append(
                         EventReward(
@@ -2109,6 +2998,165 @@ class DatasetBuilder:
                 step = int(loop.get("_loopEventPoint") or 0)
                 loop_label = f"{start:,} pt 后每 {step:,} pt：{'、'.join(parts)}"
                 break
+
+            # Missions (MasterEventMission).
+            missions_list: list[EventMission] = []
+            for m_row in sorted(
+                missions_by_event.get(event_id, []),
+                key=lambda entry: (
+                    int(entry.get("_priority") or 0),
+                    int(entry.get("_id") or 0),
+                ),
+            ):
+                desc = describe_mission(m_row)
+                if not desc:
+                    continue
+                m_labels, m_icons = resolve_reward_ids(
+                    m_row.get("_missionRewardIds") or []
+                )
+                missions_list.append(
+                    EventMission(
+                        id=int(m_row.get("_id") or 0),
+                        description=desc,
+                        rewards=m_labels,
+                        reward_icons=m_icons,
+                    )
+                )
+
+            # BOX Gacha (MasterEventBoxGacha*).
+            box_gacha_obj: EventBoxGacha | None = None
+            raw_boxes = sorted(
+                box_gachas_by_event.get(event_id, []),
+                key=lambda entry: (
+                    int(entry.get("_eventBoxGachaType") or 0),
+                    int(entry.get("_id") or 0),
+                ),
+            )
+            if raw_boxes:
+                boxes: list[EventBoxTier] = []
+                loop_box: EventBoxTier | None = None
+                box_cost = 0
+                for b_row in raw_boxes:
+                    b_id = int(b_row.get("_id") or 0)
+                    b_cost = int(b_row.get("_eventItemCost") or 0)
+                    if not box_cost and b_cost:
+                        box_cost = b_cost
+                    b_items: list[EventBoxItem] = []
+                    for br in sorted(
+                        box_rewards_by_gacha.get(b_id, []),
+                        key=lambda entry: int(entry.get("_eventBoxGachaTier") or 0),
+                    ):
+                        cnt = int(br.get("_eventBoxGachaRewardCount") or 0)
+                        prob = float(br.get("_eventBoxGachaRewardProbability") or 0) / 100.0
+                        if cnt <= 0 or prob <= 0:
+                            continue
+                        for rid in br.get("_rewardIds") or []:
+                            reward = reward_by_id.get(int(rid))
+                            if not reward:
+                                continue
+                            rname, ricon, _ = resolve_reward(reward)
+                            b_items.append(
+                                EventBoxItem(
+                                    name=rname,
+                                    icon=ricon,
+                                    count=cnt,
+                                    probability=prob,
+                                )
+                            )
+                    if not b_items:
+                        continue
+                    if int(b_row.get("_eventBoxGachaType") or 0) == 1:
+                        if loop_box is None:
+                            loop_box = EventBoxTier(
+                                tier=len(boxes) + 1, cost=b_cost, items=[]
+                            )
+                        loop_box.items.extend(b_items)
+                    else:
+                        boxes.append(
+                            EventBoxTier(
+                                tier=len(boxes) + 1, cost=b_cost, items=b_items
+                            )
+                        )
+                if boxes or loop_box is not None:
+                    box_gacha_obj = EventBoxGacha(
+                        item_name=item_name,
+                        item_icon=item_icon,
+                        cost=box_cost,
+                        boxes=boxes,
+                        loop_box=loop_box,
+                    )
+
+            # Ranking rewards (MasterEventRankingReward).
+            ranking_rewards_list = build_ranking_tiers(
+                ranking_by_event.get(event_id, [])
+            )
+
+            # Challenge Live songs & boosts.
+            challenge_songs_list: list[EventChallengeSong] = []
+            for cm_row in sorted(
+                challenge_by_event.get(event_id, []),
+                key=lambda entry: int(entry.get("_id") or 0),
+            ):
+                cm_song = song_by_id.get(int(cm_row.get("_liveMusicId") or 0))
+                cm_type = int(cm_row.get("_musicType") or 0)
+                cm_attr = ATTRIBUTES.get(cm_type)
+                cm_missions = [
+                    GEKISOU_MISSION_LABELS[int(cm_row.get(f"_gekisouMission{i}") or 0)]
+                    for i in (1, 2, 3)
+                    if int(cm_row.get(f"_gekisouMission{i}") or 0) in GEKISOU_MISSION_LABELS
+                ]
+                cm_ranking = build_ranking_tiers(
+                    challenge_ranking_by_group.get(
+                        int(cm_row.get("_rankingRewardGroup") or 0), []
+                    )
+                )
+                challenge_songs_list.append(
+                    EventChallengeSong(
+                        id=int(cm_row.get("_id") or 0),
+                        song=cm_song,
+                        music_type=cm_type,
+                        type_label=cm_attr[0] if cm_attr else "",
+                        type_icon=attribute_icon(cm_type),
+                        missions=cm_missions,
+                        ranking_rewards=cm_ranking,
+                    )
+                )
+            event_boosts = boost_list if challenge_songs_list else []
+
+            # Related gachas featuring event's pickup/bonus cards.
+            related_gachas_list: list[EventRelatedGacha] = []
+            if target_card_keys:
+                matched_gachas = [
+                    g_obj
+                    for g_obj, g_keys in gacha_pickup_keys
+                    if target_card_keys & g_keys
+                ]
+                matched_gachas.sort(key=lambda g: g.id, reverse=True)
+                for g_obj in matched_gachas:
+                    related_gachas_list.append(
+                        EventRelatedGacha(
+                            id=g_obj.id,
+                            name=g_obj.name,
+                            banner_url=g_obj.banner_url,
+                            banner_fallback=g_obj.banner_fallback,
+                            start_at=g_obj.start_at,
+                            end_at=g_obj.end_at,
+                            status=g_obj.status,
+                            status_label=g_obj.status_label,
+                        )
+                    )
+
+            ranking_score = not bool(row.get("_isRankingDisabled"))
+            ranking_music = not bool(row.get("_isMusicRankingDisabled"))
+            ranking_total_music = not bool(row.get("_isTotalMusicRankingDisabled"))
+            ranking_flags = [
+                {"key": "score", "label": "分数排名", "enabled": ranking_score},
+                {"key": "music", "label": "乐曲排名", "enabled": ranking_music},
+                {"key": "total_music", "label": "乐曲总排名", "enabled": ranking_total_music},
+            ]
+            ranking_labels = [
+                flag["label"] for flag in ranking_flags if flag["enabled"]
+            ]
 
             search_parts = [
                 name,
@@ -2172,6 +3220,22 @@ class DatasetBuilder:
                         int(row.get("_challengeLiveEventRewardGroup") or 0),
                     ),
                     search_text=" ".join(search_parts).lower(),
+                    ranking_score=ranking_score,
+                    ranking_music=ranking_music,
+                    ranking_total_music=ranking_total_music,
+                    ranking_flags=ranking_flags,
+                    ranking_labels=ranking_labels,
+                    characters=event_characters,
+                    event_cards=event_cards,
+                    event_supports=event_supports,
+                    story_episodes=story_episodes,
+                    missions=missions_list,
+                    box_gacha=box_gacha_obj,
+                    ranking_rewards=ranking_rewards_list,
+                    challenge_songs=challenge_songs_list,
+                    challenge_boosts=event_boosts,
+                    related_gachas=related_gachas_list,
+                    timezone=self.region.timezone,
                 )
             )
 
@@ -2278,20 +3342,233 @@ class DatasetBuilder:
             total_power=sum(final),
         )
 
+    def _item_cost(
+        self,
+        item_by_id: Mapping[int, Mapping[str, Any]],
+        item_id: int,
+        count: int,
+    ) -> MaterialCost:
+        item = item_by_id.get(item_id) or {}
+        name = self.opt_text(str(item.get("_nameTextId") or "")) or f"道具 #{item_id}"
+        icon_url, icon_fb = self.assets.item(str(item.get("_imagePath") or ""))
+        return MaterialCost(
+            item_id=item_id,
+            name=name,
+            icon_url=icon_url,
+            icon_fallback=icon_fb,
+            count=count,
+        )
+
+    @staticmethod
+    def _aggregate_material_totals(steps: list[MaterialStep]) -> list[MaterialCost]:
+        totals: dict[int, MaterialCost] = {}
+        for step in steps:
+            for cost in step.costs:
+                existing = totals.get(cost.item_id)
+                if existing is None:
+                    totals[cost.item_id] = MaterialCost(
+                        item_id=cost.item_id,
+                        name=cost.name,
+                        icon_url=cost.icon_url,
+                        icon_fallback=cost.icon_fallback,
+                        count=cost.count,
+                    )
+                else:
+                    existing.count += cost.count
+        return list(totals.values())
+
+    def _build_card_materials(
+        self,
+        row: Mapping[str, Any],
+        band: Band | None,
+        rarity: int,
+        tables: Mapping[str, list[dict[str, Any]]],
+        item_by_id: Mapping[int, Mapping[str, Any]],
+    ) -> list[MaterialGroup]:
+        def build_steps(
+            rows_in: Iterable[Mapping[str, Any]],
+            step_key: str,
+            item_getter: Callable[[Mapping[str, Any]], int],
+            count_key: str,
+        ) -> list[MaterialStep]:
+            by_step: dict[int, list[MaterialCost]] = {}
+            for entry in rows_in:
+                step_val = int(entry.get(step_key) or 0)
+                item_id = item_getter(entry)
+                count = int(entry.get(count_key) or 0)
+                if step_val <= 0 or item_id <= 0 or count <= 0:
+                    continue
+                by_step.setdefault(step_val, []).append(
+                    self._item_cost(item_by_id, item_id, count)
+                )
+            return [
+                MaterialStep(from_step=to_step - 1, to_step=to_step, costs=costs)
+                for to_step, costs in sorted(by_step.items())
+            ]
+
+        groups: list[MaterialGroup] = []
+        awake_res_group = int(row.get("_memberCardAwakeResourceGroup") or 0)
+        if awake_res_group:
+            steps = build_steps(
+                (
+                    entry
+                    for entry in tables.get("awake_resources", [])
+                    if int(entry.get("_group") or 0) == awake_res_group
+                ),
+                "_awakeCount",
+                lambda entry: int(entry.get("_itemId") or 0),
+                "_count",
+            )
+            if steps:
+                groups.append(
+                    MaterialGroup(
+                        kind="training",
+                        label="特训",
+                        steps=steps,
+                        totals=self._aggregate_material_totals(steps),
+                    )
+                )
+
+        rank_group = int(row.get("_memberCardRankGroup") or 0)
+        rank_up_item = int(row.get("_rankUpItemID") or 0)
+        if rank_group and rank_up_item > 0:
+            steps = build_steps(
+                (
+                    entry
+                    for entry in tables.get("ranks", [])
+                    if int(entry.get("_group") or 0) == rank_group
+                ),
+                "_rank",
+                lambda _entry: rank_up_item,
+                "_requiredRankUpItemCount",
+            )
+            if steps:
+                totals = self._aggregate_material_totals(steps)
+                total_count = sum(cost.count for cost in totals)
+                band_item_id = (
+                    band.rank_up_items.get(rarity, 0) if band else 0
+                )
+                alt = (
+                    self._item_cost(item_by_id, band_item_id, total_count)
+                    if band_item_id > 0 and band_item_id != rank_up_item and total_count > 0
+                    else None
+                )
+                groups.append(
+                    MaterialGroup(
+                        kind="awaken",
+                        label="觉醒",
+                        steps=steps,
+                        totals=totals,
+                        alternative=alt,
+                    )
+                )
+
+        for kind, label, group_key in (
+            ("live_skill", "Live 技能", "_liveSkillLevelResourceGroup"),
+            ("gekisou_skill", "激奏技能", "_gekisouSkillLevelResourceGroup"),
+        ):
+            skill_group = int(row.get(group_key) or 0)
+            if skill_group:
+                steps = build_steps(
+                    (
+                        entry
+                        for entry in tables.get("skill_resources", [])
+                        if int(entry.get("_group") or 0) == skill_group
+                    ),
+                    "_level",
+                    lambda entry: int(entry.get("_itemID") or entry.get("_itemId") or 0),
+                    "_count",
+                )
+                if steps:
+                    groups.append(
+                        MaterialGroup(
+                            kind=kind,
+                            label=label,
+                            steps=steps,
+                            totals=self._aggregate_material_totals(steps),
+                        )
+                    )
+        return groups
+
+    @staticmethod
+    def _build_support_materials(
+        row: Mapping[str, Any],
+        support_id: int,
+        card_name: str,
+        thumb_url: str,
+        thumb_fallback: str,
+        tables: Mapping[str, list[dict[str, Any]]],
+    ) -> list[MaterialGroup]:
+        rank_group = int(row.get("_supportCardRankGroup") or 0)
+        if not rank_group:
+            return []
+        steps: list[MaterialStep] = []
+        total_copies = 0
+        for entry in sorted(
+            (
+                entry
+                for entry in tables.get("support_ranks", [])
+                if int(entry.get("_group") or 0) == rank_group
+            ),
+            key=lambda item: int(item.get("_rank") or 0),
+        ):
+            rank = int(entry.get("_rank") or 0)
+            count = int(entry.get("_requiredRankUpItemCount") or 0)
+            if rank <= 0 or count <= 0:
+                continue
+            total_copies += count
+            steps.append(
+                MaterialStep(
+                    from_step=rank - 1,
+                    to_step=rank,
+                    costs=[
+                        MaterialCost(
+                            item_id=support_id,
+                            name=card_name or f"同名支援卡 #{support_id}",
+                            icon_url=thumb_url,
+                            icon_fallback=thumb_fallback,
+                            count=count,
+                        )
+                    ],
+                )
+            )
+        if not steps:
+            return []
+        return [
+            MaterialGroup(
+                kind="limit_break",
+                label="上限解锁",
+                steps=steps,
+                totals=[
+                    MaterialCost(
+                        item_id=support_id,
+                        name=card_name or f"同名支援卡 #{support_id}",
+                        icon_url=thumb_url,
+                        icon_fallback=thumb_fallback,
+                        count=total_copies,
+                    )
+                ],
+            )
+        ]
+
     @staticmethod
     def _build_support_growth(
         row: Mapping[str, Any],
+        performance: int,
+        technic: int,
+        visual: int,
         tables: Mapping[str, list[dict[str, Any]]],
     ) -> SupportGrowth | None:
         level_group = int(row.get("_supportCardLevelGroup") or 0)
-        levels = [
-            int(entry.get("_level") or 0)
+        curve: dict[int, tuple[int, int, int]] = {
+            int(entry.get("_level") or 0): (
+                int(entry.get("_performanceRate") or 0),
+                int(entry.get("_technicRate") or 0),
+                int(entry.get("_visualRate") or 0),
+            )
             for entry in tables.get("support_levels", [])
-            if int(entry.get("_group") or 0) == level_group
-        ]
-        if not levels:
-            return None
-        curve_max = max(levels)
+            if int(entry.get("_group") or 0) == level_group and entry.get("_level")
+        }
         rank_group = int(row.get("_supportCardRankGroup") or 0)
         rank_rows = sorted(
             (
@@ -2301,19 +3578,71 @@ class DatasetBuilder:
             ),
             key=lambda entry: int(entry.get("_rank") or 0),
         )
+        if not curve and not rank_rows:
+            return None
+        curve_max = max(curve) if curve else 0
         if not rank_rows:
+            level_rates = curve.get(curve_max, (10000, 10000, 10000))
+            scaled = (
+                _scale_by_rate(performance, level_rates[0]),
+                _scale_by_rate(technic, level_rates[1]),
+                _scale_by_rate(visual, level_rates[2]),
+            )
             return SupportGrowth(
                 max_level=curve_max,
                 max_rank=0,
                 support_skill_level=1,
                 gekisou_skill_level=1,
+                performance=scaled[0],
+                technic=scaled[1],
+                visual=scaled[2],
+                total_power=sum(scaled),
             )
         last_rank = rank_rows[-1]
+        limit_level = int(last_rank.get("_limitLevel") or curve_max)
+        max_level = min(limit_level, curve_max) if curve_max else limit_level
+        if curve:
+            level_rates = curve.get(max_level) or curve[curve_max]
+            scaled = (
+                _scale_by_rate(performance, level_rates[0]),
+                _scale_by_rate(technic, level_rates[1]),
+                _scale_by_rate(visual, level_rates[2]),
+            )
+        else:
+            scaled = (performance, technic, visual)
+
+        link_values = [
+            round(int(entry.get("_cardTypeLinkBonusRate") or 0) / 100, 1)
+            for entry in rank_rows
+        ]
+        max_link = link_values[-1] if link_values else 0.0
+        min_link = link_values[0] if link_values else 0.0
+        if max_link > 0:
+            if min_link > 0 and min_link != max_link:
+                link_label = f"+{_percent(min_link)}% → +{_percent(max_link)}%"
+            else:
+                link_label = f"+{_percent(max_link)}%"
+        else:
+            link_label = ""
+        duplicates = sum(
+            max(0, int(entry.get("_requiredRankUpItemCount") or 0))
+            for entry in rank_rows
+        )
         return SupportGrowth(
-            max_level=min(int(last_rank.get("_limitLevel") or curve_max), curve_max),
+            max_level=max_level,
             max_rank=int(last_rank.get("_rank") or 0),
             support_skill_level=int(last_rank.get("_supportSkill01Level") or 1),
             gekisou_skill_level=int(last_rank.get("_gekisouSupportSkill01Level") or 1),
+            support_skill02_level=int(last_rank.get("_supportSkill02Level") or 1),
+            gekisou_skill02_level=int(last_rank.get("_gekisouSupportSkill02Level") or 1),
+            link_bonus_rate=max_link,
+            link_bonus_values=link_values,
+            link_bonus_label=link_label,
+            duplicate_copies=duplicates,
+            performance=scaled[0],
+            technic=scaled[1],
+            visual=scaled[2],
+            total_power=sum(scaled),
         )
 
     # -- 卡池 ------------------------------------------------------------------
@@ -2373,15 +3702,22 @@ class DatasetBuilder:
                 int(lot.get("_resourceTypeConstraint") or 0), "item"
             )
             rarity = int(lot.get("_rarityConstraint") or 0)
+            pickups = [prize for prize in group if self._gacha_is_pickup(prize)]
+            fixed_share = max(
+                (int(prize.get("_pickUpFixedRate") or 0) for prize in pickups),
+                default=0,
+            )
+            pickup_share_pct = float(min(100, fixed_share)) if pickups else 0.0
+            if pickups and pickup_share_pct <= 0 and len(group) > 0:
+                pickup_share_pct = round(len(pickups) / len(group) * 100, 1)
             pools.append(
                 GachaPool(
                     kind=lot_kind,
                     rarity=rarity,
                     rate=weight / total_weight * 100,
                     count=len(group),
-                    pickup_count=sum(
-                        1 for prize in group if self._gacha_is_pickup(prize)
-                    ),
+                    pickup_count=len(pickups),
+                    pickup_share_pct=pickup_share_pct,
                 )
             )
             for prize, prize_weight in self._gacha_prize_weights(group, weight):
@@ -2423,15 +3759,22 @@ class DatasetBuilder:
                 )
         return pools, draws
 
-    @staticmethod
     def _gacha_option(
-        slot: int, product: dict[str, Any] | None
+        self,
+        slot: int,
+        product: dict[str, Any] | None,
+        currency_by_type: Mapping[int, dict[str, Any]],
+        ticket_item: Mapping[str, Any] | None,
     ) -> GachaOption | None:
         if not product:
             return None
         draw_count = int(product.get("_drawCount") or 1)
         item_type = int(product.get("_itemType") or 0)
-        label = f"招募{draw_count}次" + ("（付费）" if item_type == 13 else "")
+        raw_label = self.opt_text(str(product.get("_ratesLabelTextId") or ""))
+        clean_label = raw_label.strip("「」『』\"“” ").strip() if raw_label else ""
+        label = clean_label or (
+            f"招募{draw_count}次" + ("（付费）" if item_type == _ITEM_TYPE_PAID_STAR else "")
+        )
         first_raw = int(product.get("_firstTimePrice") or 0)
         first_time = 0 if first_raw < 0 else (first_raw or None)
         ensured_count = int(product.get("_ensuredCount") or 0)
@@ -2444,21 +3787,56 @@ class DatasetBuilder:
             if rarity:
                 guarantee = f"保底 {ensured_count} 张 {rarity[0]} 以上"
         limit = int(product.get("_limitConsumeCount") or 0)
-        limit_label = ""
+        reset_type = int(product.get("_resetType") or 0)
+        limit_reset, reset_prefix = _LIMIT_RESETS.get(reset_type, ("", ""))
+        limit_reset_label = ""
         if limit > 0:
-            daily = int(product.get("_resetType") or 0) == 2
-            limit_label = f"限 {limit} 次" + ("/天" if daily else "")
+            if reset_prefix:
+                limit_reset_label = f"{reset_prefix} {limit} 次"
+            else:
+                limit_reset_label = f"限 {limit} 次"
+        currency_item = (
+            ticket_item
+            if item_type == _ITEM_TYPE_TICKET and ticket_item
+            else currency_by_type.get(item_type)
+        )
+        currency_name = (
+            self.opt_text(str(currency_item.get("_nameTextId") or ""))
+            if currency_item
+            else ""
+        ) or GACHA_CURRENCY_LABELS.get(item_type, "招募券")
+        currency_icon, currency_icon_fb = (
+            self.assets.item(str(currency_item.get("_imagePath") or ""))
+            if currency_item
+            else ("", "")
+        )
+        price = int(product.get("_price") or 0)
+        monthly_pass_ids = [
+            int(pid) for pid in (product.get("_monthlyPassIds") or []) if int(pid or 0) > 0
+        ]
         return GachaOption(
             slot=slot,
             label=label,
             draw_count=draw_count,
-            currency=GACHA_CURRENCY_LABELS.get(item_type, "招募券"),
-            price=int(product.get("_price") or 0),
+            currency=currency_name,
+            price=price,
             first_time_price=first_time,
             guarantee=guarantee,
-            limit_label=limit_label,
+            limit_label=limit_reset_label,
             point=int(product.get("_gachaPoint") or 0),
             guarantee_rarity=ensured_rarity if guarantee else 0,
+            item_type=item_type,
+            currency_icon=currency_icon,
+            currency_icon_fallback=currency_icon_fb,
+            is_new_guarantee=bool(product.get("_isEnsuredNew")),
+            limit_count=limit,
+            limit_reset=limit_reset,
+            limit_reset_label=limit_reset_label,
+            is_free=(price == 0 and item_type != _ITEM_TYPE_AD),
+            is_ad=(item_type == _ITEM_TYPE_AD),
+            is_pass=(item_type == _ITEM_TYPE_PASS or bool(monthly_pass_ids)),
+            is_bonus=(item_type == _ITEM_TYPE_BONUS),
+            monthly_pass_ids=monthly_pass_ids,
         )
 
     @staticmethod
@@ -2470,16 +3848,50 @@ class DatasetBuilder:
             return "付费星钻"
         return " / ".join(sorted(currencies)) or "—"
 
+    @staticmethod
+    def _gacha_types(
+        options: list[GachaOption], has_ticket: bool
+    ) -> tuple[list[str], str]:
+        types: list[str] = []
+        item_types = {option.item_type for option in options}
+        has_pass = any(option.is_pass for option in options)
+        if _ITEM_TYPE_STAR in item_types or _ITEM_TYPE_PAID_STAR in item_types:
+            types.append("星钻")
+        if _ITEM_TYPE_TICKET in item_types or (not options and has_ticket):
+            types.append("招募券")
+        if _ITEM_TYPE_AD in item_types:
+            types.append("广告")
+        if has_pass:
+            types.append("月卡")
+        if _ITEM_TYPE_BONUS in item_types:
+            types.append("T.G.W 加成")
+        if not types:
+            types.append("其他")
+        # Primary category matches moenotes gachaCategory priority.
+        if _ITEM_TYPE_TICKET in item_types or (not options and has_ticket):
+            primary = "招募券"
+        elif _ITEM_TYPE_AD in item_types:
+            primary = "广告"
+        elif _ITEM_TYPE_BONUS in item_types:
+            primary = "T.G.W 加成"
+        elif _ITEM_TYPE_STAR in item_types or _ITEM_TYPE_PAID_STAR in item_types:
+            primary = "星钻"
+        elif has_pass:
+            primary = "月卡"
+        else:
+            primary = "其他"
+        return types, primary
+
     def _gacha_bonuses(
         self,
         row: Mapping[str, Any],
         bonuses: Mapping[int, dict[str, Any]],
         bonus_lots: Mapping[int, list[dict[str, Any]]],
-        items: Mapping[int, dict[str, Any]],
+        resolve_reward: Callable[[dict[str, Any]], tuple[str, str, int]],
         slot_draws: Mapping[int, int],
     ) -> list[GachaBonus]:
         result: list[GachaBonus] = []
-        seen: set[tuple[str, int]] = set()
+        seen: set[tuple[str, str, int]] = set()
         for slot in range(1, 5):
             draw_count = int(slot_draws.get(slot) or 0)
             for bonus_id in row.get(f"_gachaBonusIds{slot}") or []:
@@ -2493,18 +3905,36 @@ class DatasetBuilder:
                     label = "每次招募附赠"
                 else:
                     label = f"每 {required} 次招募附赠"
-                for lot in bonus_lots.get(int(bonus_id), []):
-                    if int(lot.get("_bonusPrizeType") or 0) != 1:
-                        continue
-                    item = items.get(int(lot.get("_bonusPrizeId") or 0)) or {}
-                    name = self.text(str(item.get("_nameTextId") or "")) or "道具"
-                    icon, _ = self.assets.item(str(item.get("_imagePath") or ""))
+                lots = bonus_lots.get(int(bonus_id), [])
+                total_weight = sum(max(0, int(l.get("_weight") or 0)) for l in lots)
+                for lot in lots:
+                    prize_type = int(lot.get("_bonusPrizeType") or 0)
+                    prize_id = int(lot.get("_bonusPrizeId") or 0)
                     count = int(lot.get("_bonusPrizeCount") or 0)
-                    key = (name, count)
+                    name, icon, resolved_count = resolve_reward(
+                        {
+                            "_resourceType": prize_type,
+                            "_resourceId": prize_id,
+                            "_resourceCount": count,
+                        }
+                    )
+                    kind = GACHA_RESOURCE_KINDS.get(prize_type, "item")
+                    weight = max(0, int(lot.get("_weight") or 0))
+                    rate = (weight / total_weight * 100.0) if total_weight > 0 else 0.0
+                    key = (label, name, resolved_count)
                     if key in seen:
                         continue
                     seen.add(key)
-                    result.append(GachaBonus(label, name, icon, count))
+                    result.append(
+                        GachaBonus(
+                            label=label,
+                            item_name=name,
+                            item_icon=icon,
+                            count=resolved_count,
+                            kind=kind,
+                            rate=rate,
+                        )
+                    )
         return result
 
     def _build_gachas(
@@ -2518,6 +3948,10 @@ class DatasetBuilder:
         item_rows: Iterable[dict[str, Any]],
         cards: list[Card],
         supports: list[SupportCard],
+        resolve_reward: Callable[[dict[str, Any]], tuple[str, str, int]],
+        view_label_rows: Iterable[dict[str, Any]] = (),
+        step_up_rows: Iterable[dict[str, Any]] = (),
+        gimmick_rows: Iterable[dict[str, Any]] = (),
     ) -> list[Gacha]:
         prizes_by_group: dict[int, list[dict[str, Any]]] = {}
         for prize in prize_rows:
@@ -2537,6 +3971,25 @@ class DatasetBuilder:
                 int(lot.get("_gachaBonusId") or 0), []
             ).append(lot)
         items = {int(row.get("_id") or 0): row for row in item_rows}
+        currency_by_type: dict[int, dict[str, Any]] = {}
+        for item in sorted(item_rows, key=lambda entry: int(entry.get("_id") or 0)):
+            itype = int(item.get("_type") or 0)
+            if itype and itype not in currency_by_type:
+                currency_by_type[itype] = item
+        view_labels = {
+            int(row.get("_id") or 0): row
+            for row in view_label_rows
+            if row.get("_id") is not None
+        }
+        step_ups = {
+            int(row.get("_id") or 0): row
+            for row in step_up_rows
+            if row.get("_id") is not None
+        }
+        gimmicks_by_group: dict[int, list[dict[str, Any]]] = {}
+        for row in gimmick_rows:
+            gimmicks_by_group.setdefault(int(row.get("_groupId") or 0), []).append(row)
+
         cards_by_id = {card.id: card for card in cards}
         supports_by_id = {support.id: support for support in supports}
 
@@ -2564,6 +4017,8 @@ class DatasetBuilder:
             description_text_id = str(row.get("_descriptionTextId") or "")
             name = self.text(name_text_id) or f"卡池 #{gacha_id}"
             description = self.text(description_text_id)
+            ticket_id = int(row.get("_gachaTicketItemId") or 0)
+            ticket_item = items.get(ticket_id) if ticket_id else None
             products_by_slot: dict[int, dict[str, Any] | None] = {
                 slot: products.get(int(row.get(f"_productId{slot}") or 0))
                 for slot in range(1, 5)
@@ -2573,14 +4028,85 @@ class DatasetBuilder:
                 for slot, product in products_by_slot.items()
             }
             options = [
-                self._gacha_option(slot, product)
+                self._gacha_option(slot, product, currency_by_type, ticket_item)
                 for slot, product in products_by_slot.items()
             ]
             valid_options = [option for option in options if option is not None]
+            gacha_types, gacha_type_label = self._gacha_types(
+                valid_options, ticket_item is not None
+            )
             start_raw = str(row.get("_startAt") or "")
             end_raw = str(row.get("_endAt") or "")
             start_dt = parse_date(start_raw)
             end_dt = parse_date(end_raw)
+
+            # View label (MasterGachaViewLabel).
+            vl_row = view_labels.get(int(row.get("_viewLabelId") or 0)) or {}
+            view_label = self.opt_text(
+                str(vl_row.get("_labelTextId") or vl_row.get("_nameTextId") or "")
+            )
+
+            # Step-up chain (MasterGachaStepUp).
+            step_up_obj: GachaStepUp | None = None
+            su_id = int(row.get("_stepUpId") or 0)
+            su_row = step_ups.get(su_id)
+            if su_row:
+                steps_out: list[GachaStepUpStep] = []
+                for s in sorted(
+                    su_row.get("_steps") or [],
+                    key=lambda entry: int(entry.get("_step") or 0),
+                ):
+                    step_num = int(s.get("_step") or 0)
+                    if step_num <= 0:
+                        continue
+                    ec = int(s.get("_ensuredCount") or 0)
+                    er = int(s.get("_ensuredRarity") or 0)
+                    g_label = ""
+                    if ec > 0 and er > 0:
+                        r_info = MEMBER_RARITIES.get(er) or SUPPORT_RARITIES.get(er)
+                        if r_info:
+                            g_label = f"保底 {ec} 张 {r_info[0]} 以上"
+                    steps_out.append(
+                        GachaStepUpStep(
+                            step=step_num,
+                            cost=max(0, int(s.get("_cost") or 0)),
+                            draw_count=max(0, int(s.get("_drawCount") or 0)),
+                            ensured_count=ec,
+                            ensured_rarity=er,
+                            guarantee_label=g_label,
+                        )
+                    )
+                if steps_out:
+                    step_up_obj = GachaStepUp(
+                        id=su_id,
+                        name=self.opt_text(str(su_row.get("_nameTextId") or "")),
+                        steps=steps_out,
+                    )
+
+            # Gimmicks (MasterGachaGimmick).
+            raw_gimmicks = gimmicks_by_group.get(int(row.get("_gimmickGroupId") or 0), [])
+            total_norm = sum(max(0, int(g.get("_normalWeight") or 0)) for g in raw_gimmicks)
+            total_ssr = sum(max(0, int(g.get("_ssrWeight") or 0)) for g in raw_gimmicks)
+            gimmick_list = [
+                GachaGimmick(
+                    id=int(g.get("_id") or 0),
+                    branch_name=str(g.get("_branchName") or ""),
+                    branch_entry=int(g.get("_branchEntry") or 0),
+                    normal_weight=max(0, int(g.get("_normalWeight") or 0)),
+                    ssr_weight=max(0, int(g.get("_ssrWeight") or 0)),
+                    normal_rate_label=(
+                        f"{max(0, int(g.get('_normalWeight') or 0)) / total_norm * 100:.1f}%"
+                        if total_norm > 0
+                        else "—"
+                    ),
+                    ssr_rate_label=(
+                        f"{max(0, int(g.get('_ssrWeight') or 0)) / total_ssr * 100:.1f}%"
+                        if total_ssr > 0
+                        else "—"
+                    ),
+                )
+                for g in raw_gimmicks
+            ]
 
             pickup_cards: list[Any] = []
             seen_cards: set[tuple[str, int]] = set()
@@ -2610,6 +4136,7 @@ class DatasetBuilder:
                 self.all_text(name_text_id),
                 description,
                 self.all_text(description_text_id),
+                *gacha_types,
                 *(character.name for character in pickup_characters),
                 *(character.search_names for character in pickup_characters),
                 *(character.band_name for character in pickup_characters),
@@ -2652,10 +4179,16 @@ class DatasetBuilder:
                     pickup_cards=pickup_cards,
                     options=valid_options,
                     bonuses=self._gacha_bonuses(
-                        row, bonuses, bonus_lots, items, slot_draws
+                        row, bonuses, bonus_lots, resolve_reward, slot_draws
                     ),
                     currency_label=self._gacha_currency(valid_options),
                     search_text=" ".join(search_parts).lower(),
+                    gacha_types=gacha_types,
+                    gacha_type_label=gacha_type_label,
+                    view_label=view_label,
+                    step_up=step_up_obj,
+                    gimmicks=gimmick_list,
+                    timezone=self.region.timezone,
                 )
             )
         # Current pools first, then permanent ones, then upcoming and ended.
@@ -2707,10 +4240,36 @@ def catalog_stats(dataset: Dataset) -> dict[str, Any]:
             }
         )
 
+    attribute_breakdown = []
+    for attr_id, (label, _, color) in ATTRIBUTES.items():
+        attribute_breakdown.append(
+            {
+                "id": attr_id,
+                "label": label,
+                "color": color,
+                "icon": attribute_icon(attr_id),
+                "songs": sum(1 for song in dataset.songs if song.type_id == attr_id),
+                "cards": sum(1 for card in dataset.cards if card.type_id == attr_id),
+                "supports": sum(
+                    1 for card in dataset.supports if card.type_id == attr_id
+                ),
+            }
+        )
+
     dated_songs = [song for song in dataset.songs if song.start_dt]
     dated_cards = [card for card in dataset.cards if card.start_dt]
     latest_songs = sorted(dated_songs, key=lambda song: song.start_dt, reverse=True)[:6]
     latest_cards = sorted(dated_cards, key=lambda card: card.start_dt, reverse=True)[:6]
+    latest_events = sorted(
+        dataset.events,
+        key=lambda event: (event.start_dt or datetime.min, event.id),
+        reverse=True,
+    )[:6]
+    latest_gachas = sorted(
+        dataset.gachas,
+        key=lambda gacha: (gacha.start_dt or datetime.min, gacha.id),
+        reverse=True,
+    )[:6]
 
     return {
         "counts": {
@@ -2721,10 +4280,15 @@ def catalog_stats(dataset: Dataset) -> dict[str, Any]:
             "comics": len(dataset.comics),
             "characters": len(dataset.characters),
             "bands": len(dataset.bands),
+            "events": len(dataset.events),
+            "gachas": len(dataset.gachas),
         },
+        "events_count": len(dataset.events),
+        "gachas_count": len(dataset.gachas),
         "bands": bands,
         "member_rarities": member_rarities,
         "support_rarities": support_rarities,
+        "attribute_breakdown": attribute_breakdown,
         "latest_songs": latest_songs,
         "latest_cards": latest_cards,
         "latest_stamps": sorted(
@@ -2737,4 +4301,6 @@ def catalog_stats(dataset: Dataset) -> dict[str, Any]:
             key=lambda comic: comic.start_dt,
             reverse=True,
         )[:6],
+        "latest_events": latest_events,
+        "latest_gachas": latest_gachas,
     }

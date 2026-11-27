@@ -12,6 +12,7 @@ import uuid
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 import aiohttp
 from jinja2 import Environment, FileSystemLoader, select_autoescape
@@ -75,6 +76,20 @@ class RenderError(RuntimeError):
     pass
 
 
+def _num_filter(value: Any) -> str:
+    try:
+        return f"{int(round(float(value or 0))):,}"
+    except (TypeError, ValueError):
+        return str(value or 0)
+
+
+def _pct_filter(value: Any, digits: int = 1) -> str:
+    try:
+        return f"{float(value or 0):.{digits}f}%"
+    except (TypeError, ValueError):
+        return str(value or "0%")
+
+
 def build_environment(template_dir: Path) -> Environment:
     env = Environment(
         loader=FileSystemLoader(str(template_dir)),
@@ -82,7 +97,8 @@ def build_environment(template_dir: Path) -> Environment:
         trim_blocks=True,
         lstrip_blocks=True,
     )
-    env.filters["num"] = lambda value: f"{int(value or 0):,}"
+    env.filters["num"] = _num_filter
+    env.filters["pct"] = _pct_filter
     return env
 
 
@@ -186,8 +202,17 @@ class RenderService:
                 return await self._download(value), "image/png"
         raise RenderError(f"渲染服务返回了未知格式: {str(payload)[:200]}")
 
+    def _same_endpoint_origin(self, url: str) -> bool:
+        endpoint = urlsplit(self.endpoint)
+        target = urlsplit(url)
+        return (
+            bool(endpoint.scheme and endpoint.netloc)
+            and target.scheme.lower() == endpoint.scheme.lower()
+            and target.netloc.lower() == endpoint.netloc.lower()
+        )
+
     async def _download(self, url: str) -> bytes:
-        if not is_public_http_url(url):
+        if not self._same_endpoint_origin(url) and not is_public_http_url(url):
             raise RenderError("渲染服务返回了非公网图片地址")
         timeout = aiohttp.ClientTimeout(total=self.timeout)
         async with aiohttp.ClientSession(timeout=timeout) as session:
@@ -318,12 +343,12 @@ class AstrBotRenderService:
         escaped = self._escape_jinja(html)
         last_error: Exception | None = None
         # Tall pages are sensitive to the scale factor and the behaviour differs
-        # between t2i service builds, so try the requested scale first and fall
-        # back through the other supported levels (highest quality first).
+        # between t2i service builds, so try the requested scale first and only
+        # step downward (ultra -> high -> normal) — never upward from normal.
         order = {
             "ultra": ("ultra", "high", "normal"),
-            "high": ("high", "ultra", "normal"),
-            "normal": ("normal", "high", "ultra"),
+            "high": ("high", "normal"),
+            "normal": ("normal",),
         }[requested]
         for candidate in order:
             try:
@@ -333,7 +358,21 @@ class AstrBotRenderService:
                     return_url=False,
                     options=self._options(width, image_type, quality, candidate),
                 )
-            except Exception as exc:  # noqa: BLE001 - try the next scale
+            except TimeoutError as exc:
+                logger.warning(
+                    "[bdon] AstrBot built-in html_render timed out at scale %s: %s",
+                    candidate,
+                    exc,
+                )
+                raise RenderError(f"AstrBot 内置生图超时：{exc}") from exc
+            except Exception as exc:  # noqa: BLE001 - try the next lower scale
+                if type(exc).__name__.endswith("TimeoutError"):
+                    logger.warning(
+                        "[bdon] AstrBot built-in html_render timed out at scale %s: %s",
+                        candidate,
+                        exc,
+                    )
+                    raise RenderError(f"AstrBot 内置生图超时：{exc}") from exc
                 last_error = exc
                 logger.warning(
                     "[bdon] AstrBot built-in html_render failed at scale %s: %s",

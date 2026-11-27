@@ -1,4 +1,4 @@
-{# Shared image and chip helpers. #}
+{# Shared image, chip, badge, and detail-section helpers. #}
 {% macro img(src, fb='', alt='', cls='') -%}
 <img class="{{ cls }}" src="{{ src }}" alt="{{ alt }}" loading="eager"
      {%- if fb %} data-fb="{{ fb }}" onerror="if(this.dataset.fb){this.src=this.dataset.fb;this.removeAttribute('data-fb')}else{this.style.display='none'}"{% else %} onerror="this.style.display='none'"{% endif %}>
@@ -35,16 +35,60 @@
 </span>
 {%- endmacro %}
 
+{# Character color strap (DetailHero .mn-detail-hero left vertical accent bar). #}
+{% macro strap_head(kicker, title, subtitle='', title_ja='', main_color='', sub_color='') -%}
+<div class="mn-strap-head" style="--mn-strap-main:{{ main_color or 'var(--accent)' }};--mn-strap-sub:{{ sub_color or main_color or 'var(--accent)' }}">
+  {% if kicker %}<div class="kicker">{{ kicker }}</div>{% endif %}
+  <h1 class="title">{{ title }}</h1>
+  {% if subtitle %}<div class="subtitle">{{ subtitle }}</div>{% endif %}
+  {% if title_ja %}<div class="title-ja">{{ title_ja }}</div>{% endif %}
+</div>
+{%- endmacro %}
+
+{# Unified difficulty chip: EZ Cyan / NM Emerald / HD Amber / EX Rose. #}
+{% macro difficulty_chip(diff, show_notes=false) -%}
+<span class="diff-chip diff-{{ diff.key }}"><span class="diff-dot"></span>{{ diff.label }} <b>{{ diff.display_level }}</b>{% if show_notes and diff.notes %} · {{ diff.notes }}物量{% endif %}</span>
+{%- endmacro %}
+
 {% macro difficulty_cards(difficulties) -%}
 <div class="diff-grid">
   {% for diff in difficulties %}
-  <div class="diff-card" style="--diff:{{ diff.color }}">
-    <div class="diff-top"><span class="diff-label">{{ diff.label }}</span><span class="diff-notes">{{ diff.notes }} 物量</span></div>
+  <div class="diff-card diff-{{ diff.key }}">
+    <div class="diff-top"><span class="diff-label"><span class="diff-dot"></span>{{ diff.label }}</span><span class="diff-notes">{{ diff.notes }} 物量</span></div>
     <div class="diff-level">{{ diff.display_level }}</div>
     <div class="diff-track"><span style="width:{{ (diff.level / 30 * 100) | round(0) }}%"></span></div>
   </div>
   {% endfor %}
 </div>
+{%- endmacro %}
+
+{# ScheduleBadge (status dot + 进行中/未开始/已结束/常驻 + optional countdown) & LimitedChip. #}
+{% macro schedule_badge(status, label, detail='') -%}
+{% set cls = 'is-' ~ (status if status in ['ongoing', 'upcoming', 'permanent', 'ended'] else 'ended') %}
+<span class="schedule-badge {{ cls }}">
+  <span class="schedule-dot"></span>
+  <span>{{ label }}</span>
+  {% if detail %}<span class="schedule-detail">· {{ detail }}</span>{% endif %}
+</span>
+{%- endmacro %}
+
+{% macro limited_chip(label='限定') -%}
+<span class="limited-chip">{{ label }}</span>
+{%- endmacro %}
+
+{# Overlapping character avatar stack (Faces) up to `limit` + `+M` overflow. #}
+{% macro avatar_stack(characters, label='', limit=6) -%}
+{% if characters %}
+<div class="avatar-stack">
+  {% if label %}<span class="avatar-stack-label">{{ label }}</span>{% endif %}
+  <div class="avatar-stack-list" title="{{ characters | map(attribute='name') | join(' / ') }}">
+    {% for character in characters[:limit] %}
+      {{ img(character.face_url, character.face_fallback, character.name, 'avatar-face') }}
+    {% endfor %}
+    {% if characters | length > limit %}<span class="avatar-more">+{{ (characters | length) - limit }}</span>{% endif %}
+  </div>
+</div>
+{% endif %}
 {%- endmacro %}
 
 {% macro power_row(label, value, max_value, color) -%}
@@ -63,9 +107,9 @@
 </div>
 {%- endmacro %}
 
-{# One skill with every level's real values, as MoeNotes' detail page shows. #}
+{# One skill with every level's real values, as bdon.moe's detail page shows. #}
 {% macro skill_card(skill) -%}
-<article class="skill-card skill-wide">
+<article class="skill-card">
   <div class="skill-head">
     {% if skill.icon_url %}<img class="skill-icon" src="{{ skill.icon_url }}" alt="" loading="eager" onerror="this.style.display='none'">{% endif %}
     <div class="skill-main">

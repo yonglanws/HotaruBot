@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% from "_macros.html" import img, picture, attr_chip, band_pill, rarity_badge, rarity_mark, power_row, section_title, skill_card %}
+{% from "_macros.html" import img, picture, attr_chip, band_pill, rarity_badge, rarity_mark, strap_head, power_row, section_title, skill_card %}
 {% set perf = card.growth.performance if card.growth else card.performance %}
 {% set tech = card.growth.technic if card.growth else card.technic %}
 {% set vis = card.growth.visual if card.growth else card.visual %}
@@ -20,19 +20,27 @@
   </div>
 
   <div class="info-panel">
-    <div class="kicker">成员卡牌</div>
-    <h1 class="title">{{ card.title }}</h1>
+    {{ strap_head('成员卡牌', card.title, '', '', card.character_color or card.band_color, card.character_sub_color) }}
+    {% if card.gacha_voice %}
+    <div class="voice-quote">
+      <div class="voice-quote-label">抽卡台词</div>
+      <div>「{{ card.gacha_voice }}」</div>
+    </div>
+    {% endif %}
     <div class="meta-row">
       <span class="chip mono id-chip">#{{ card.display_id }}</span>
       {{ rarity_badge(card.rarity_label, card.rarity_color) }}
       {{ attr_chip(card.type_label, card.type_color, card.type_icon) }}
-      <span class="chip">发布于 {{ card.start_at or '—' }}</span>
+      <span class="chip tabular">实装 {{ card.start_at or '—' }}</span>
+      {% if card.best_music_tags %}
+        {% for tag in card.best_music_tags %}<span class="chip">{{ tag }}</span>{% endfor %}
+      {% endif %}
     </div>
 
     <div class="divider"></div>
     <div class="stat-grid">
       <div class="stat">
-        <div class="stat-label">满觉醒综合力</div>
+        <div class="stat-label">{% if card.growth %}满觉醒综合力{% else %}满级综合力{% endif %}</div>
         <div class="stat-value">{{ total | num }}</div>
       </div>
       <div class="stat">
@@ -51,13 +59,7 @@
     {{ power_row('视觉', vis, max_power, card.type_color) }}
     {% if card.growth %}
     <div class="power-note">
-      基础满级综合力 <b>{{ card.total_power | num }}</b>，满特训 + 满觉醒后 <b>{{ total | num }}</b>；队长技能上限 Lv.{{ card.growth.leader_skill_level }}。
-    </div>
-    <div class="growth-strip">
-      <div class="growth-item"><div class="growth-label">卡牌等级</div><div class="growth-value">Lv.1<small> → Lv.{{ card.growth.max_level }}</small></div></div>
-      <div class="growth-item"><div class="growth-label">特训</div><div class="growth-value">{{ card.growth.max_awake }}<small>阶</small></div></div>
-      <div class="growth-item"><div class="growth-label">觉醒</div><div class="growth-value">{{ card.growth.max_rank }}<small>阶</small></div></div>
-      <div class="growth-item"><div class="growth-label">技能等级</div><div class="growth-value">Lv.1<small> → Lv.5</small></div></div>
+      基础满级综合力 <b>{{ card.total_power | num }}</b>，满特训 + 满觉醒后 <b>{{ total | num }}</b>；队长技能等级与觉醒次数联动（上限 Lv.{{ card.growth.leader_skill_level }}），Live / 击奏技能上限 Lv.5。
     </div>
     {% endif %}
 
@@ -67,10 +69,39 @@
         <span>{{ card.character_name }}</span>
       </span>
       {{ band_pill(card.band_name, card.band_color) }}
-      <span class="chip mono">素材 #{{ card.asset_id }}</span>
     </div>
   </div>
 </div>
+
+{% if card.materials %}
+{{ section_title('养成材料', '特训 · 觉醒 · 技能合计消耗') }}
+<div class="mat-grid">
+  {% for group in card.materials %}
+  {% if group.totals %}
+  <div class="mat-card">
+    <div class="mat-head">
+      <b>{{ group.label }}</b>
+      {% if group.steps %}<span>共 {{ group.steps | length }} 阶</span>{% endif %}
+    </div>
+    <div class="mat-list">
+      {% for cost in group.totals %}
+      <span class="mat-pill">
+        {% if cost.icon_url %}{{ img(cost.icon_url, cost.icon_fallback, cost.name, '') }}{% endif %}
+        <span>{{ cost.name }}</span>
+        <b>×{{ cost.count | num }}</b>
+      </span>
+      {% endfor %}
+    </div>
+    {% if group.alternative %}
+    <div class="power-note" style="margin-top:8px;font-size:13.5px">
+      可替代：{{ group.alternative.name }} <b>×{{ group.alternative.count | num }}</b>
+    </div>
+    {% endif %}
+  </div>
+  {% endif %}
+  {% endfor %}
+</div>
+{% endif %}
 
 {% if card.skills %}
 {{ section_title('技能详情', '等级 1–5 的完整数值') }}

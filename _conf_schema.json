@@ -3,56 +3,72 @@
     "description": "每日自动同步所有区服",
     "type": "bool",
     "default": true,
-    "hint": "启动时也会检查一次；版本未变化时只读取清单，不会重复下载。"
+    "hint": "每天定时做一次全量检查，同步繁中服（港澳台）、日服、韩服、国际服；关闭后同时停用启动同步与定期检测。"
+  },
+  "sync_on_startup": {
+    "description": "启动时自动检查更新",
+    "type": "bool",
+    "default": true,
+    "hint": "插件加载时自动检查远端 MasterData 变更，仅下载有变化的区服与数据表；需同时开启 auto_sync。"
+  },
+  "sync_check_interval_minutes": {
+    "description": "定期检测更新间隔（分钟）",
+    "type": "int",
+    "default": 30,
+    "slider": { "min": 0, "max": 1440, "step": 5 },
+    "hint": "每隔多少分钟检查一次远端 MasterData 变更并拉取更新表（0 表示关闭定期轮询，仍保留每日定时校验；需同时开启 auto_sync）。"
   },
   "sync_hour": {
     "description": "每日同步时间（小时）",
     "type": "int",
     "default": 4,
     "slider": { "min": 0, "max": 23, "step": 1 },
-    "hint": "固定在第 30 分钟执行，同步港台服、日服、韩服、国际服。"
+    "hint": "固定在每天该小时的第 30 分钟执行，同步繁中服（港澳台）、日服、韩服、国际服。"
   },
   "render_endpoint": {
     "description": "可选：直连 t2i 回退地址",
     "type": "string",
     "default": "",
-    "hint": "默认使用 AstrBot 自带的 html_render（读取 AstrBot 配置中的 t2i_endpoint）。只有内置接口失败时才使用这里填写的地址；可填 http://127.0.0.1:8999 或 http://127.0.0.1:8999/text2img，留空表示不回退。"
+    "hint": "默认使用 AstrBot 自带的 html_render（读取 AstrBot 配置中的 t2i_endpoint）。只有内置接口失败时才使用这里填写的地址；可填 http://192.168.31.54:8999 或 http://192.168.31.54:8999/text2img，留空表示不回退。"
   },
   "render_timeout": {
     "description": "单张图片渲染超时（秒）",
     "type": "int",
     "default": 120,
-    "slider": { "min": 20, "max": 300, "step": 5 }
+    "slider": { "min": 20, "max": 300, "step": 5 },
+    "hint": "长列表或 2D 谱面大图渲染耗时较长，如频繁超时可适当调高。"
   },
   "image_timeout": {
-    "description": "卡面/贴纸/漫画原图下载超时（秒）",
+    "description": "原图与谱面 JSON 下载超时（秒）",
     "type": "int",
     "default": 120,
     "slider": { "min": 10, "max": 300, "step": 5 },
-    "hint": "card / scard、查贴纸、查漫画的单条结果会直接发送游戏原图，首次发送时下载并缓存为 PNG。"
+    "hint": "card / scard、查曲绘、查贴纸、查漫画的单条结果会直接发送游戏原图（首次下载自动转为 PNG 缓存），查谱面与查歌也会下载谱面 JSON。"
   },
   "sync_timeout": {
     "description": "单个数据表下载超时（秒）",
     "type": "int",
     "default": 60,
-    "slider": { "min": 10, "max": 300, "step": 5 }
+    "slider": { "min": 10, "max": 300, "step": 5 },
+    "hint": "单个 MasterData JSON 表（如 MasterText）较大，网络较慢时可适当调高。"
   },
   "asset_base": {
     "description": "游戏素材站点",
     "type": "string",
     "default": "https://assets.bdon.moe",
-    "hint": "Our Notes 素材服务，按区服自动拼接语言与路径。"
+    "hint": "Our Notes 游戏素材站点，用于拼装卡面、曲绘、贴纸、漫画、活动横幅与谱面 JSON 地址；t2i 渲染服务所在机器需能访问该地址。"
   },
   "data_source_bases": {
     "description": "MasterData 下载源（按顺序尝试）",
     "type": "list",
     "default": [
+      "https://api.github.com/repos/StarMoe-org/moenotes-masterdata",
+      "https://raw.githubusercontent.com/StarMoe-org/moenotes-masterdata/main",
       "https://cdn.jsdelivr.net/gh/StarMoe-org/moenotes-masterdata@main",
       "https://gcore.jsdelivr.net/gh/StarMoe-org/moenotes-masterdata@main",
-      "https://fastly.jsdelivr.net/gh/StarMoe-org/moenotes-masterdata@main",
-      "https://raw.githubusercontent.com/StarMoe-org/moenotes-masterdata/main"
+      "https://fastly.jsdelivr.net/gh/StarMoe-org/moenotes-masterdata@main"
     ],
     "items": { "type": "string" },
-    "hint": "默认使用 jsDelivr 镜像；可替换为自己搭建的镜像或本地 HTTP 服务。"
+    "hint": "默认依次尝试 GitHub API、GitHub Raw、jsDelivr 加速；API 配额用尽时自动改用 Raw。可替换为自己搭建的镜像或本地 HTTP 服务。"
   }
 }

@@ -2,65 +2,66 @@
 {% from "_macros.html" import section_title %}
 
 {# Help content lives here so the font subset builder sees every glyph. #}
+{# 字体子集补充字符（含 Jinja 表达式内字符）：帐档梯碑铺 #}
 {% set help_groups = [
   {
     "title": "资料查询",
     "sub": "关键词、别名或 ID 都能搜",
-    "accent": "#4C9DF0",
+    "accent": "#0072C2",
     "items": [
       {
         "icon": "♪",
         "command": "查歌",
         "aliases": ["查曲", "查歌曲", "歌曲", "song", "music", "看歌", "看歌曲"],
-        "desc": "按歌名、角色、乐队、作曲或 ID 查询；详情含曲绘、EZ–EX 难度与物量、BPM、时长、小节数、谱面密度与激奏任务。不带关键词时展示最近 20 首。",
+        "desc": "按歌名、角色、乐队、作曲或 ID 查询；详情含曲绘、EZ–EX 难度与物量、BPM、时长、技能覆盖率与激奏任务分段。不带关键词时展示最近 20 首。",
         "examples": ["查歌 迷星叫", "查歌 1"]
       },
       {
         "icon": "▣",
         "command": "查卡",
         "aliases": ["查牌", "查卡牌", "查卡面", "看卡", "看卡面"],
-        "desc": "按卡名、角色、乐队或 ID 查询；详情含卡面、稀有度、属性、满觉醒综合力、等级上限与 Lv.1–5 技能。不带关键词时展示最近 20 张。",
+        "desc": "按卡名、角色、乐队、稀有度或 ID 查询；详情含卡面、抽卡台词、满破综合力、特训/觉醒材料与 Lv.1–5 技能。不带关键词时展示最近 20 张。",
         "examples": ["查卡 高松灯", "查卡 64"]
       },
       {
         "icon": "◈",
         "command": "查支援卡",
         "aliases": ["查支援", "查snap", "看支援卡"],
-        "desc": "按卡名、角色或 ID 查询；详情含 Snap 卡面、等级上限与界限突破、留影故事，以及支援 / 激奏支援技能 Lv.1–5。",
-        "examples": ["查支援卡 好想成为人类", "查支援卡 12"]
+        "desc": "按卡名、角色或 ID 查询；详情含 16:9 卡面、满级综合力、上限解锁消耗、卡面手帐，以及支援 / 激奏支援技能 Lv.1–5。",
+        "examples": ["查支援卡 好想成为人类", "查支援卡 1"]
       },
       {
         "icon": "✧",
         "command": "查贴纸",
         "aliases": ["查貼紙", "查貼圖", "查表情", "查表情包"],
         "desc": "按贴纸名、角色或 ID 查询；单条结果直接发送 PNG 原图，多条结果展示贴纸列表。",
-        "examples": ["查贴纸 灯", "查贴纸 12"]
+        "examples": ["查贴纸 灯", "查贴纸 1"]
       },
       {
         "icon": "▤",
         "command": "查漫画",
-        "aliases": ["查漫畫", "查四格"],
-        "desc": "加载画面的四格漫画；单条结果直接发送原图，多条结果展示列表。",
-        "examples": ["查漫画 高松灯", "查漫画 12"]
+        "aliases": ["查漫畫", "查四格", "查四格漫画", "查四格漫畫"],
+        "desc": "加载画面四格漫画；单条结果直接发送原图，多条结果展示列表。",
+        "examples": ["查漫画 高松灯", "查漫画 1"]
       },
       {
         "icon": "✦",
         "command": "查活动",
-        "aliases": ["活动", "event"],
-        "desc": "活动期间、活动歌曲、加成卡牌、点数奖励与 Live 报酬；不带关键词时展示当前活动。",
+        "aliases": ["活动", "活動", "event"],
+        "desc": "活动期间、剧情简介、排名开设、活动曲、加成卡牌（能力值/活动道具）、活动任务、点数与 BOX 奖励及挑战演出；无参数展示当前活动。",
         "examples": ["查活动", "查活动 3"]
       }
     ]
   },
   {
     "title": "原图与谱面",
-    "sub": "单张图片直发，不套详情页",
-    "accent": "#5B6BD6",
+    "sub": "单张图片直发或整谱渲染",
+    "accent": "#4F51BE",
     "items": [
       {
         "icon": "◎",
         "command": "查曲绘",
-        "aliases": ["曲绘"],
+        "aliases": ["查曲繪", "曲绘", "曲繪"],
         "desc": "输入歌曲 ID 或唯一匹配的歌名，直接发送曲绘原图；匹配到多首时返回歌曲列表供选择。",
         "examples": ["查曲绘 迷星叫", "查曲绘 1"]
       },
@@ -70,14 +71,14 @@
         "aliases": ["卡面", "支援卡面"],
         "badge": "原图直发",
         "desc": "直接返回成员卡面或支援卡原图，不渲染详情页；支持区服前缀，例如 jp card 64。",
-        "examples": ["card 64", "scard 12"]
+        "examples": ["card 64", "scard 1"]
       },
       {
         "icon": "♫",
         "command": "查谱面",
-        "aliases": ["查谱", "谱面", "谱面预览", "谱面查询", "铺面", "铺面预览"],
+        "aliases": ["查譜面", "查谱", "查譜", "谱面", "譜面", "谱面预览", "谱面查询", "铺面", "铺面预览"],
         "wide": true,
-        "desc": "把指定难度渲染成 2D 谱面预览：固定高度、整谱一图，默认 EX，可指定 EZ / NM / HD / EX；标注 BPM、拍号、SKILL / CALL 与 Fever 段，时间从下往上读。",
+        "desc": "将指定难度渲染为 2D 谱面预览：固定高度、整谱一图，默认 EX，可指定 EZ / NM / HD / EX；含物量分布、技能覆盖率、BPM、拍号与 Fever 段。",
         "examples": ["查谱面 迷星叫", "查谱面 1 hd"]
       }
     ]
@@ -85,59 +86,57 @@
   {
     "title": "招募与模拟",
     "sub": "卡池概率、Pick Up 与模拟抽卡",
-    "accent": "#B86BD8",
+    "accent": "#8F57B6",
     "items": [
       {
         "icon": "✶",
         "command": "查卡池",
-        "aliases": ["查转蛋", "查扭蛋", "卡池", "招募", "gacha"],
+        "aliases": ["查轉蛋", "查转蛋", "查扭蛋", "卡池", "招募", "转蛋", "轉蛋", "gacha"],
         "wide": true,
-        "desc": "按卡池名、Pick Up 角色名、乐队名或 ID 查询；不带参数时展示当前卡池，多个匹配时按搜索结果列出匹配到的卡池（最多 12 个）。详情含开放时间、出现概率（SSR / SR / R）、Pick Up 卡牌、招募选项与额外奖励。",
+        "desc": "按卡池名、Pick Up 角色名、乐队名或 ID 查询；无参数展示当前卡池，多结果列出匹配卡池（最多 12 个）。详情含概率与 Pick Up 占比、招募选项、阶梯招募与额外奖励。",
         "examples": ["查卡池", "查卡池 和泉朋花", "查卡池 15"]
       },
       {
         "icon": "✧",
         "command": "模拟抽卡",
-        "aliases": ["抽卡", "单抽", "十连", "模拟招募"],
-        "wide": true,
-        "desc": "按真实奖池权重模拟单抽或十连，设有保底的卡池十连最后 1 抽保底 SR 以上；结果页显示 SSR / SR / R 出率与本卡池累计抽数。默认使用当前卡池，可用卡池 ID 指定。",
+        "aliases": ["模拟招募", "模拟十连", "模拟单抽", "单抽", "十连", "10连", "10連", "抽卡", "抽一次"],
+        "desc": "按真实奖池权重模拟单抽或十连，带保底的卡池十连最后 1 抽自动触发保底；结果页展示 SSR / SR / R 出率、保底标记与本卡池累计抽数。",
         "examples": ["模拟抽卡", "模拟抽卡 10", "十连", "模拟抽卡 15 10"]
       },
       {
         "icon": "↺",
         "command": "重置抽卡",
-        "aliases": ["重置抽数", "清空抽卡"],
-        "wide": true,
+        "aliases": ["重置抽数", "重置招募", "清空抽卡", "清空抽数"],
         "desc": "清零当前卡池（或指定卡池）的模拟抽卡记录；记录按发送者分别保存，机器人重启后仍会保留。",
         "examples": ["重置抽卡", "重置抽卡 15"]
       }
     ]
   },
   {
-    "title": "资料与帮助",
-    "sub": "总览、活动归档与指令说明",
-    "accent": "#2FA46B",
+    "title": "总览与帮助",
+    "sub": "资料库统计、活动归档与说明",
+    "accent": "#006D38",
     "items": [
       {
         "icon": "※",
         "command": "查图鉴",
-        "aliases": ["图鉴", "圖鑑"],
-        "wide": true,
-        "desc": "当前区服的收录总数、乐队与稀有度分布、最新收录；也可接「歌曲 / 卡牌 / 支援卡 / 贴纸 / 漫画 / 活动」直接查看对应列表。单独使用「图鉴」需加区服前缀。",
-        "examples": ["查图鉴", "查图鉴 活动"]
+        "aliases": ["查圖鑑", "图鉴", "圖鑑"],
+        "desc": "查看当前区服收录总数、乐队/稀有度/属性分布与最新收录；后接「歌曲 / 卡牌 / 支援卡 / 贴纸 / 漫画 / 活动 / 卡池」可直达对应列表。单独「图鉴」需带区服前缀。",
+        "examples": ["查图鉴", "查图鉴 活动", "查图鉴 卡池"]
       },
       {
         "icon": "☆",
         "command": "活动一览",
-        "aliases": ["活动列表", "活動一覽"],
-        "desc": "按开放时间倒序展示全部活动，并标注进行中 / 即将开始 / 已结束。",
-        "examples": ["活动一览", "jp活动一览"]
+        "aliases": ["活動一覽", "活动列表", "活動列表"],
+        "desc": "按开放时间倒序展示全部活动，标注进行中 / 未开始 / 已结束与加成角色。",
+        "examples": ["活动一览", "jp 活动一览"]
       },
       {
         "icon": "?",
         "command": "帮助",
         "aliases": ["help", "说明", "說明"],
-        "desc": "查看本帮助页。",
+        "wide": true,
+        "desc": "查看本使用指南。",
         "examples": ["帮助", "help"]
       }
     ]
@@ -145,82 +144,77 @@
 ] %}
 
 {% block styles %}
-  /* ---- hero ---- */
+  /* ---- MD3 Hero ---- */
   .help-hero{
-    position:relative;overflow:hidden;margin-top:2px;padding:30px 34px 26px;
-    border-radius:var(--radius-xl);color:#fff;
-    box-shadow:0 16px 38px color-mix(in srgb,var(--accent) 26%, transparent);
-    background:
-      radial-gradient(circle at 88% -12%, rgba(255,255,255,.30), transparent 44%),
-      radial-gradient(circle at 4% 110%, rgba(255,255,255,.14), transparent 38%),
-      linear-gradient(135deg,color-mix(in srgb,var(--accent) 86%, #17181a),color-mix(in srgb,var(--accent) 48%, #4c9df0));
+    position:relative;overflow:hidden;margin-top:2px;padding:26px 28px 24px;
+    border-radius:var(--radius-xl);background:var(--surface);border:1px solid var(--outline);box-shadow:var(--shadow);
   }
-  .help-hero::after{
-    content:"?";position:absolute;right:38px;top:-26px;
-    font-size:170px;font-weight:700;line-height:1;opacity:.10;
-  }
-  .help-kicker{font-size:14px;letter-spacing:.2em;font-weight:600;opacity:.85}
-  .help-title{font-size:38px;font-weight:600;line-height:1.2;margin:8px 0 0;letter-spacing:.2px}
-  .help-intro{font-size:17.5px;line-height:1.65;margin:12px 0 0;max-width:840px;opacity:.94}
-  .help-intro b{font-weight:600}
+  .help-hero-bar{position:relative;padding-left:18px}
+  .help-hero-bar::before{content:"";position:absolute;top:3px;bottom:3px;left:0;width:6px;border-radius:3px;background:var(--primary-container)}
+  .help-kicker{font-size:13px;letter-spacing:.08em;font-weight:600;color:var(--primary)}
+  .help-title{font-size:34px;font-weight:600;line-height:1.2;margin:4px 0 0;color:var(--text)}
+  .help-intro{font-size:16.5px;line-height:1.65;margin:10px 0 0;max-width:860px;color:var(--muted)}
+  .help-intro b{font-weight:600;color:var(--text)}
   .format-bar{
-    display:flex;align-items:center;flex-wrap:wrap;gap:10px;margin-top:20px;
-    padding:13px 16px;border-radius:14px;
-    background:rgba(255,255,255,.14);border:1px solid rgba(255,255,255,.26);
+    display:flex;align-items:center;flex-wrap:wrap;gap:9px;margin-top:18px;
+    padding:12px 15px;border-radius:var(--radius-md);
+    background:var(--surface-low);border:1px solid var(--outline);
   }
-  .format-label{font-size:14px;letter-spacing:.14em;opacity:.78;font-weight:600}
-  .format-slot{font-size:17px;font-weight:600;padding:3px 12px;border-radius:9px;background:rgba(255,255,255,.16);border:1px dashed rgba(255,255,255,.46)}
-  .format-slot.is-solid{background:#fff;border-style:solid;color:color-mix(in srgb,var(--accent) 82%, #17181a)}
-  .format-arrow{font-size:16px;opacity:.65}
-  .format-tip{margin-left:auto;font-size:15.5px;opacity:.94}
-  .format-tip b{font-weight:600;font-family:"SFMono-Regular",Consolas,"Noto Sans Mono",monospace}
-  .region-chips{display:flex;flex-wrap:wrap;gap:8px;margin-top:16px}
-  .region-chips span{display:inline-flex;align-items:center;gap:7px;padding:6px 13px;border-radius:999px;background:rgba(16,20,26,.18);border:1px solid rgba(255,255,255,.22);font-size:14.5px}
-  .region-chips b{font-weight:600;font-family:"SFMono-Regular",Consolas,"Noto Sans Mono",monospace;letter-spacing:.2px}
+  .format-label{font-size:13.5px;color:var(--muted);font-weight:600}
+  .format-slot{font-size:15.5px;font-weight:600;padding:3px 11px;border-radius:var(--radius-sm);background:var(--surface);border:1px dashed var(--outline);color:var(--text)}
+  .format-slot.is-solid{background:var(--primary-soft);border-style:solid;border-color:color-mix(in srgb,var(--primary) 26%, transparent);color:var(--primary-deep)}
+  .format-arrow{font-size:15px;color:var(--faint)}
+  .format-tip{margin-left:auto;font-size:15px;color:var(--muted)}
+  .format-tip b{font-weight:600;color:var(--primary);font-family:"SFMono-Regular",Consolas,"Noto Sans Mono",monospace}
+  .region-chips{display:flex;flex-wrap:wrap;gap:7px;margin-top:14px}
+  .region-chips span{display:inline-flex;align-items:center;gap:6px;padding:5px 12px;border-radius:999px;background:var(--surface-2);border:1px solid var(--outline);font-size:14px;color:var(--muted)}
+  .region-chips b{font-weight:600;color:var(--text);font-family:"SFMono-Regular",Consolas,"Noto Sans Mono",monospace}
   /* ---- command cards ---- */
-  .cmd-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px}
+  .cmd-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
   .cmd-card{
     background:var(--surface);border:1px solid var(--outline);
-    border-top:3px solid color-mix(in srgb,var(--cmd) 55%, #ffffff);
-    border-radius:var(--radius-lg);padding:16px 18px 15px;box-shadow:var(--shadow-soft);min-width:0;
+    border-left:4px solid var(--cmd);
+    border-radius:var(--radius-lg);padding:15px 17px 14px;box-shadow:var(--shadow-soft);min-width:0;
   }
   .cmd-card.wide{grid-column:1/-1}
   .cmd-head{display:flex;align-items:center;gap:11px}
   .cmd-icon{
-    width:40px;height:40px;flex:0 0 40px;display:grid;place-items:center;border-radius:11px;
-    font-size:20px;line-height:1;background:color-mix(in srgb,var(--cmd) 13%, #ffffff);
-    color:color-mix(in srgb,var(--cmd) 80%, #17181a);
+    width:38px;height:38px;flex:0 0 38px;display:grid;place-items:center;border-radius:10px;
+    font-size:19px;line-height:1;background:color-mix(in srgb,var(--cmd) 11%, #ffffff);
+    color:var(--cmd);
   }
-  .cmd-name{font-size:22px;font-weight:600;letter-spacing:.2px;font-family:"SFMono-Regular",Consolas,"Noto Sans Mono",monospace}
-  .cmd-badge{margin-left:auto;font-size:13px;font-weight:600;color:var(--faint);background:var(--surface-2);border:1px solid var(--outline-soft);border-radius:999px;padding:3px 10px;white-space:nowrap}
-  .cmd-alias{display:flex;flex-wrap:wrap;gap:6px;margin-top:10px}
-  .alias-chip{font-size:14px;color:var(--muted);background:var(--surface-2);border:1px solid var(--outline-soft);border-radius:7px;padding:2px 8px;font-family:"SFMono-Regular",Consolas,"Noto Sans Mono",monospace}
-  .cmd-desc{font-size:16.5px;line-height:1.62;color:var(--muted);margin:10px 0 0}
+  .cmd-name{font-size:21px;font-weight:600;font-family:"SFMono-Regular",Consolas,"Noto Sans Mono",monospace;color:var(--text)}
+  .cmd-badge{margin-left:auto;font-size:12.5px;font-weight:600;color:var(--primary-deep);background:var(--primary-soft);border:1px solid color-mix(in srgb,var(--primary) 20%, transparent);border-radius:999px;padding:3px 10px;white-space:nowrap}
+  .cmd-alias{display:flex;flex-wrap:wrap;gap:5px;margin-top:9px}
+  .alias-chip{font-size:13.5px;color:var(--muted);background:var(--surface-low);border:1px solid var(--outline);border-radius:6px;padding:2px 8px;font-family:"SFMono-Regular",Consolas,"Noto Sans Mono",monospace}
+  .cmd-desc{font-size:15.5px;line-height:1.62;color:var(--muted);margin:9px 0 0}
   .cmd-desc b{color:var(--text);font-weight:600}
-  .cmd-example{font-size:15px;color:color-mix(in srgb,var(--cmd) 74%, #17181a);margin-top:10px;font-family:"SFMono-Regular",Consolas,"Noto Sans Mono",monospace}
+  .cmd-example{font-size:14.5px;color:var(--cmd);margin-top:9px;font-family:"SFMono-Regular",Consolas,"Noto Sans Mono",monospace}
   .cmd-example b{font-weight:600}
   /* ---- tips ---- */
-  .tip-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px 14px}
-  .tip{display:flex;align-items:flex-start;gap:9px;background:var(--surface);border:1px solid var(--outline-soft);border-radius:var(--radius-md);padding:12px 15px;box-shadow:var(--shadow-soft);min-width:0}
-  .tip-dot{width:8px;height:8px;border-radius:50%;background:var(--accent);flex:0 0 8px;margin-top:8px}
-  .tip p{font-size:16px;line-height:1.62;color:var(--muted);margin:0}
-  .cmd-code{font-family:"SFMono-Regular",Consolas,"Noto Sans Mono",monospace;font-size:.94em;padding:1px 6px;border-radius:6px;background:var(--surface-2);border:1px solid var(--outline-soft);color:var(--text);white-space:nowrap}
+  .tip-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px 12px}
+  .tip{display:flex;align-items:flex-start;gap:9px;background:var(--surface);border:1px solid var(--outline);border-radius:var(--radius-md);padding:12px 15px;box-shadow:var(--shadow-soft);min-width:0}
+  .tip-dot{width:7px;height:7px;border-radius:50%;background:var(--primary);flex:0 0 7px;margin-top:9px}
+  .tip p{font-size:15.5px;line-height:1.6;color:var(--muted);margin:0}
+  .cmd-code{font-family:"SFMono-Regular",Consolas,"Noto Sans Mono",monospace;font-size:.92em;padding:1px 6px;border-radius:6px;background:var(--surface-2);border:1px solid var(--outline);color:var(--text);white-space:nowrap}
   /* ---- credit ---- */
   .credit-strip{
-    display:flex;align-items:flex-start;gap:12px;margin-top:18px;padding:16px 20px;
-    border-radius:var(--radius-lg);border:1px solid color-mix(in srgb,#4C9DF0 18%, #ffffff);
-    background:linear-gradient(90deg,color-mix(in srgb,#4C9DF0 9%, #ffffff),color-mix(in srgb,#705399 8%, #ffffff));
+    display:flex;align-items:flex-start;gap:12px;margin-top:18px;padding:15px 18px;
+    border-radius:var(--radius-lg);border:1px solid color-mix(in srgb,var(--primary) 22%, transparent);
+    background:var(--primary-soft);
   }
-  .credit-mark{width:34px;height:34px;flex:0 0 34px;display:grid;place-items:center;border-radius:10px;background:color-mix(in srgb,#4C9DF0 16%, #ffffff);color:#3d4a70;font-size:17px;line-height:1}
-  .credit-strip p{margin:0;font-size:15.5px;line-height:1.7;color:#3d4a70}
-  .credit-strip b{font-weight:600;color:#1E2937}
+  .credit-mark{width:34px;height:34px;flex:0 0 34px;display:grid;place-items:center;border-radius:10px;background:var(--surface);color:var(--primary);font-size:17px;line-height:1;border:1px solid color-mix(in srgb,var(--primary) 20%, transparent)}
+  .credit-strip p{margin:0;font-size:15px;line-height:1.68;color:var(--primary-deep)}
+  .credit-strip b{font-weight:600;color:var(--text)}
 {% endblock %}
 
 {% block content %}
 <section class="help-hero">
-  <div class="help-kicker">OUR NOTES · 指令指南</div>
-  <h1 class="help-title">邦多利 Our Notes 使用指南</h1>
-  <p class="help-intro">直接发送指令即可查询，不需要斜杠。不带区服前缀时默认 <b>cn</b>：港台服数据、简体中文。单条结果直接给出图片，多条结果返回列表，所有列表都不分页。</p>
+  <div class="help-hero-bar">
+    <div class="help-kicker">OUR NOTES · 指令指南</div>
+    <h1 class="help-title">邦多利 Our Notes 使用指南</h1>
+    <p class="help-intro">直接发送指令即可查询，不需要斜杠。不带区服前缀时默认 <b>cn</b>：繁中服数据、简体中文。单条结果直接给出图片，多条结果返回列表，所有列表均不分页。</p>
+  </div>
   <div class="format-bar">
     <span class="format-label">指令格式</span>
     <span class="format-slot">区服前缀</span>
@@ -231,11 +225,11 @@
     <span class="format-tip">例如 <b>{{ region_prefix }}查歌 迷星叫</b></span>
   </div>
   <div class="region-chips">
-    <span><b>默认 / cn</b> 港台服 · 简体</span>
-    <span><b>tw / hk</b> 港台服 · 繁体</span>
-    <span><b>jp</b> 日服 · 日文</span>
-    <span><b>kr</b> 韩服 · 繁体文本</span>
-    <span><b>en</b> 国际服 · 繁体文本</span>
+    <span><b>默认 / cn</b> 繁中服 · 简体</span>
+    <span><b>tw / hk / 港台</b> 繁中服 · 繁体</span>
+    <span><b>jp / 日服</b> 日服 · 日文</span>
+    <span><b>kr / 韩服</b> 韩服 · 繁体文本</span>
+    <span><b>en / 国际服</b> 国际服 · 繁体文本</span>
   </div>
 </section>
 
@@ -263,7 +257,7 @@
 
 {{ section_title('搜索技巧', '关键词怎么写都能搜到') }}
 <div class="tip-grid">
-  <div class="tip"><span class="tip-dot"></span><p>区服前缀可连写或加空格：<span class="cmd-code">jp查歌</span> 与 <span class="cmd-code">jp 查歌</span> 等价；不带前缀默认 <span class="cmd-code">cn</span>（港台服 · 简体）。</p></div>
+  <div class="tip"><span class="tip-dot"></span><p>区服前缀可连写或加空格：<span class="cmd-code">jp查歌</span> 与 <span class="cmd-code">jp 查歌</span> 等价；不带前缀默认 <span class="cmd-code">cn</span>（繁中服 · 简体）。</p></div>
   <div class="tip"><span class="tip-dot"></span><p>关键词支持简繁日英韩与数字 ID，社区角色别名（<span class="cmd-code">灯</span> / <span class="cmd-code">tomori</span> / <span class="cmd-code">rana</span>）也能搜到。</p></div>
   <div class="tip"><span class="tip-dot"></span><p>多个关键词用空格分隔，会同时匹配标题、角色、乐队等字段；列表里的 <span class="cmd-code">#ID</span> 可以直接拿来查询。</p></div>
   <div class="tip"><span class="tip-dot"></span><p>列表不分页；<span class="cmd-code">查歌</span> / <span class="cmd-code">查卡</span> 不带关键词只展示最近 20 条，输入关键词即可搜索全部内容。</p></div>
@@ -273,6 +267,6 @@
 
 <div class="credit-strip">
   <span class="credit-mark">★</span>
-  <p>本项目的谱面解析与排版参考了 <b>luoxiadesu/moenotes-chart-renderer</b>（MIT），技能数值文案参考了 <b>MoeNotes</b>（StarMoe-org/moenotes）的开源项目，特此致谢。MasterData 与游戏素材来自 moenotes-masterdata 与 assets.bdon.moe，版权归原作者与游戏权利方所有。</p>
+  <p>本项目的谱面解析与排版参考了 <b>luoxiadesu/moenotes-chart-renderer</b>（MIT），视觉规范、技能数值与词条文案参考了 <b>bdon.moe</b>（StarMoe-org/moenotes），特此致谢。MasterData 与游戏素材来自 moenotes-masterdata 与 assets.bdon.moe，版权归原作者与游戏权利方所有。</p>
 </div>
 {% endblock %}
