@@ -270,12 +270,17 @@ class BdonPlugin(Star):
         self._startup_task: asyncio.Task[Any] | None = None
         self._poll_task: asyncio.Task[Any] | None = None
         self._daily_task: asyncio.Task[Any] | None = None
-        self._download_locks: dict[str, asyncio.Lock] = {}
+        import weakref
+        self._download_locks: weakref.WeakValueDictionary[str, asyncio.Lock] = (
+            weakref.WeakValueDictionary()
+        )
+        self._startup_sync_delay_range: tuple[float, float] = (20.0, 45.0)
 
     def _download_lock(self, key: str) -> asyncio.Lock:
         lock = self._download_locks.get(key)
         if lock is None:
-            lock = self._download_locks[key] = asyncio.Lock()
+            lock = asyncio.Lock()
+            self._download_locks[key] = lock
         return lock
 
     def _clear_chart_cache_sync(self) -> int:
@@ -330,6 +335,13 @@ class BdonPlugin(Star):
         self._startup_task = None
         self._poll_task = None
         self._daily_task = None
+        self._download_locks.clear()
+        close_manager = getattr(self.manager, "close", None)
+        if callable(close_manager):
+            close_manager()
+        else:
+            self.manager.invalidate()
+        logger.info("[bdon] terminated; tasks cancelled and caches cleared")
 
     async def _run_change_check(self) -> dict[str, Any]:
         summary = await self.manager.check_and_sync_changes(
@@ -346,7 +358,10 @@ class BdonPlugin(Star):
         return summary
 
     async def _startup_sync(self) -> None:
-        await asyncio.sleep(3)
+        low, high = self._startup_sync_delay_range
+        delay = random.uniform(low, high) if high > low else max(0.0, low)
+        if delay > 0:
+            await asyncio.sleep(delay)
         # Always check every server: the manifest/commit probe is cheap and an
         # unchanged tree skips the download, so this keeps jp/kr/en current even
         # when the admin only ever queries the default server.
