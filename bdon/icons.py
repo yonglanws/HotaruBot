@@ -66,6 +66,11 @@ def attribute_icon(card_type: int) -> str:
     return _data_uri(str(ICON_DIR / _attribute_file(entry[1])))
 
 
+def clear_cache() -> None:
+    """Clear cached icon data URIs on plugin unload/reload."""
+    _data_uri.cache_clear()
+
+
 def available_icons() -> dict[str, bool]:
     """Which bundled icons resolved, for diagnostics and tests."""
     result: dict[str, bool] = {}

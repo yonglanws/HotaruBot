@@ -115,6 +115,20 @@ class RenderService:
         self.timeout = max(15, int(timeout))
         self.keep_files = max(20, int(keep_files))
         self.output_dir.mkdir(parents=True, exist_ok=True)
+        self._session: aiohttp.ClientSession | None = None
+
+    def _get_session(self) -> aiohttp.ClientSession:
+        if self._session is None or self._session.closed:
+            self._session = aiohttp.ClientSession(
+                connector=aiohttp.TCPConnector(limit=16, ttl_dns_cache=300),
+                timeout=aiohttp.ClientTimeout(total=self.timeout),
+            )
+        return self._session
+
+    async def close(self) -> None:
+        if self._session is not None and not self._session.closed:
+            await self._session.close()
+        self._session = None
 
     async def render(
         self,
@@ -156,25 +170,27 @@ class RenderService:
         if self.endpoint.rstrip("/").endswith("/text2img"):
             urls.insert(0, f"{self.endpoint}/generate")
         last_error: Exception | None = None
-        async with aiohttp.ClientSession(timeout=timeout, headers=headers) as session:
-            for url in urls:
-                try:
-                    async with session.post(url, json=payload) as response:
-                        if response.status == 404:
-                            last_error = RenderError(f"HTTP 404: {url}")
-                            continue
-                        if response.status >= 400:
-                            body = (await response.text())[:300]
-                            raise RenderError(f"HTTP {response.status}: {body}")
-                        content_type = response.headers.get("Content-Type", "")
-                        raw = await response.read()
-                        if content_type.startswith("image/"):
-                            return raw, content_type
-                        return await self._decode_json(raw)
-                except RenderError:
-                    raise
-                except Exception as exc:  # noqa: BLE001 - try the next endpoint shape
-                    last_error = exc
+        session = self._get_session()
+        for url in urls:
+            try:
+                async with session.post(
+                    url, json=payload, headers=headers, timeout=timeout
+                ) as response:
+                    if response.status == 404:
+                        last_error = RenderError(f"HTTP 404: {url}")
+                        continue
+                    if response.status >= 400:
+                        body = (await response.text())[:300]
+                        raise RenderError(f"HTTP {response.status}: {body}")
+                    content_type = response.headers.get("Content-Type", "")
+                    raw = await response.read()
+                    if content_type.startswith("image/"):
+                        return raw, content_type
+                    return await self._decode_json(raw)
+            except RenderError:
+                raise
+            except Exception as exc:  # noqa: BLE001 - try the next endpoint shape
+                last_error = exc
         raise RenderError(f"无法连接渲染服务 {self.endpoint}: {last_error}")
 
     async def _decode_json(self, raw: bytes) -> tuple[bytes | None, str]:
@@ -215,13 +231,13 @@ class RenderService:
         if not self._same_endpoint_origin(url) and not is_public_http_url(url):
             raise RenderError("渲染服务返回了非公网图片地址")
         timeout = aiohttp.ClientTimeout(total=self.timeout)
-        async with aiohttp.ClientSession(timeout=timeout) as session:
-            # The render service must point at the image directly; refusing
-            # redirects keeps a public URL from bouncing into a private host.
-            async with session.get(url, allow_redirects=False) as response:
-                if response.status != 200:
-                    raise RenderError(f"下载渲染图片失败: HTTP {response.status}")
-                return await response.read()
+        session = self._get_session()
+        # The render service must point at the image directly; refusing
+        # redirects keeps a public URL from bouncing into a private host.
+        async with session.get(url, allow_redirects=False, timeout=timeout) as response:
+            if response.status != 200:
+                raise RenderError(f"下载渲染图片失败: HTTP {response.status}")
+            return await response.read()
 
     @staticmethod
     def _image_type(raw: bytes) -> str:
@@ -394,12 +410,64 @@ class AstrBotRenderService:
             )
         raise RenderError(f"AstrBot 内置生图失败：{last_error}") from last_error
 
+    async def close(self) -> None:
+        fallback = self.fallback
+        self.fallback = None
+        # Break bound-method reference cycle (BdonPlugin -> PageRenderer ->
+        # AstrBotRenderService -> bound self.html_render -> BdonPlugin).
+        self.render_func = None
+        if fallback is not None:
+            closer = getattr(fallback, "close", None)
+            if callable(closer):
+                result = closer()
+                if asyncio.iscoroutine(result):
+                    await result
+
 
 class PageRenderer:
     def __init__(self, template_dir: Path, service: Any) -> None:
-        self.env = build_environment(template_dir)
+        self._template_dir = Path(template_dir)
+        self._env: Environment | None = None
         self.service = service
-        self.font_face = _load_font_face(template_dir.parent)
+        # Defer reading the ~1.1 MB embedded base64 font until first render so
+        # plugin initialization/hot-reload does not churn large heap blocks.
+        self._font_package_dir = self._template_dir.parent
+        self._font_face: str | None = None
+
+    @property
+    def env(self) -> Environment:
+        if self._env is None:
+            self._env = build_environment(self._template_dir)
+        return self._env
+
+    @env.setter
+    def env(self, value: Environment | None) -> None:
+        self._env = value
+
+    @property
+    def font_face(self) -> str:
+        if self._font_face is None:
+            self._font_face = _load_font_face(self._font_package_dir)
+        return self._font_face
+
+    @font_face.setter
+    def font_face(self, value: str | None) -> None:
+        self._font_face = value
+
+    async def close(self) -> None:
+        self._font_face = None
+        if self._env is not None:
+            cache = getattr(self._env, "cache", None)
+            if cache is not None and hasattr(cache, "clear"):
+                cache.clear()
+            self._env = None
+        service = self.service
+        self.service = None
+        closer = getattr(service, "close", None)
+        if callable(closer):
+            result = closer()
+            if asyncio.iscoroutine(result):
+                await result
 
     def html(self, template_name: str, context: dict[str, Any]) -> str:
         template = self.env.get_template(template_name)
