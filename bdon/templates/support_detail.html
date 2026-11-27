@@ -1,8 +1,17 @@
 {% extends "base.html" %}
-{% from "_macros.html" import img, picture, attr_chip, band_pill, rarity_badge, rarity_mark, power_row, section_title, skill_card %}
-{% set max_power = ([support.performance, support.technic, support.visual] | max) or 1 %}
-{% set has_support_skill = support.skills | selectattr('label', 'equalto', '支援技能 1') | list %}
-{% set has_gekisou_skill = support.skills | selectattr('label', 'equalto', '激奏支援 1') | list %}
+{% from "_macros.html" import img, picture, attr_chip, band_pill, rarity_badge, rarity_mark, strap_head, power_row, section_title, skill_card %}
+{% set perf = support.growth.performance if support.growth and support.growth.performance else support.performance %}
+{% set tech = support.growth.technic if support.growth and support.growth.technic else support.technic %}
+{% set vis = support.growth.visual if support.growth and support.growth.visual else support.visual %}
+{% set total = support.growth.total_power if support.growth and support.growth.total_power else support.total_power %}
+{% set max_power = ([perf, tech, vis] | max) or 1 %}
+{% set has_support_1 = support.skills | selectattr('label', 'equalto', 'Live 支援技能 1') | list %}
+{% set has_support_2 = support.skills | selectattr('label', 'equalto', 'Live 支援技能 2') | list %}
+{% set has_gekisou_1 = support.skills | selectattr('label', 'equalto', '激奏支援技能 1') | list %}
+{% set has_gekisou_2 = support.skills | selectattr('label', 'equalto', '激奏支援技能 2') | list %}
+{% block styles %}
+  .mat-pill img{width:32px;height:20px;flex:0 0 32px;object-fit:cover;border-radius:4px}
+{% endblock %}
 {% block content %}
 <div class="detail-grid">
   <div class="detail-media">
@@ -31,44 +40,74 @@
   </div>
 
   <div class="info-panel">
-    <div class="kicker">支援卡</div>
-    <h1 class="title">{{ support.title }}</h1>
-    {% if support.name and support.name != support.band_name %}<div class="subtitle">{{ support.name }}</div>{% endif %}
+    {{ strap_head('支援卡', support.title, support.name if support.name and support.name != support.band_name else '', '', support.character_color or support.band_color, support.character_sub_color) }}
     <div class="meta-row">
       <span class="chip mono id-chip">#{{ support.display_id }}</span>
       {{ band_pill(support.band_name, support.band_color) }}
       {{ rarity_badge(support.rarity_label, support.rarity_color) }}
       {{ attr_chip(support.type_label, support.type_color, support.type_icon) }}
-      <span class="chip">发布于 {{ support.start_at or '—' }}</span>
+      <span class="chip tabular">实装 {{ support.start_at or '—' }}</span>
     </div>
 
     <div class="divider"></div>
     <div class="stat-grid">
-      <div class="stat"><div class="stat-label">综合力</div><div class="stat-value">{{ support.total_power | num }}</div></div>
+      <div class="stat"><div class="stat-label">满级综合力</div><div class="stat-value">{{ total | num }}</div></div>
       <div class="stat"><div class="stat-label">等级上限</div><div class="stat-value">{% if support.growth %}Lv.{{ support.growth.max_level }}{% else %}—{% endif %}</div></div>
-      <div class="stat"><div class="stat-label">界限突破</div><div class="stat-value">{% if support.growth %}{{ support.growth.max_rank }}<small>阶</small>{% else %}—{% endif %}</div></div>
+      <div class="stat"><div class="stat-label">上限解锁</div><div class="stat-value">{% if support.growth %}{{ support.growth.max_rank }}<small>阶</small>{% if support.growth.duplicate_copies %}<small style="display:block;margin:2px 0 0;line-height:1.35">共需 {{ support.growth.duplicate_copies }} 张同名卡</small>{% endif %}{% else %}—{% endif %}</div></div>
     </div>
 
     <div class="divider"></div>
-    {{ power_row('表演', support.performance, max_power, support.type_color) }}
-    {{ power_row('技巧', support.technic, max_power, support.type_color) }}
-    {{ power_row('视觉', support.visual, max_power, support.type_color) }}
+    {{ power_row('表演', perf, max_power, support.type_color) }}
+    {{ power_row('技巧', tech, max_power, support.type_color) }}
+    {{ power_row('视觉', vis, max_power, support.type_color) }}
     {% if support.growth %}
+    {% if support.growth.link_bonus_label %}
+    <div class="power-note">
+      同属性联动加成：<b>{{ support.growth.link_bonus_label }}</b>
+    </div>
+    {% endif %}
     <div class="growth-strip">
-      <div class="growth-item"><div class="growth-label">支援技能上限</div><div class="growth-value">{% if has_support_skill %}Lv.{{ support.growth.support_skill_level }}{% else %}—{% endif %}</div></div>
-      <div class="growth-item"><div class="growth-label">激奏支援上限</div><div class="growth-value">{% if has_gekisou_skill %}Lv.{{ support.growth.gekisou_skill_level }}{% else %}—{% endif %}</div></div>
+      {% if has_support_1 %}<div class="growth-item"><div class="growth-label">支援技能 1 上限</div><div class="growth-value">Lv.{{ support.growth.support_skill_level }}</div></div>{% endif %}
+      {% if has_support_2 %}<div class="growth-item"><div class="growth-label">支援技能 2 上限</div><div class="growth-value">Lv.{{ support.growth.support_skill02_level }}</div></div>{% endif %}
+      {% if has_gekisou_1 %}<div class="growth-item"><div class="growth-label">激奏支援 1 上限</div><div class="growth-value">Lv.{{ support.growth.gekisou_skill_level }}</div></div>{% endif %}
+      {% if has_gekisou_2 %}<div class="growth-item"><div class="growth-label">激奏支援 2 上限</div><div class="growth-value">Lv.{{ support.growth.gekisou_skill02_level }}</div></div>{% endif %}
     </div>
     {% endif %}
   </div>
 </div>
 
+{% if support.materials %}
+{{ section_title('上限解锁消耗', '每阶需要同名支援卡') }}
+<div class="mat-grid">
+  {% for group in support.materials %}
+  {% if group.totals %}
+  <div class="mat-card">
+    <div class="mat-head">
+      <b>{{ group.label }}</b>
+      {% if group.steps %}<span>共 {{ group.steps | length }} 阶</span>{% endif %}
+    </div>
+    <div class="mat-list">
+      {% for cost in group.totals %}
+      <span class="mat-pill">
+        {% if cost.icon_url %}{{ img(cost.icon_url, cost.icon_fallback, cost.name, '') }}{% endif %}
+        <span>{{ cost.name }}</span>
+        <b>×{{ cost.count | num }}</b>
+      </span>
+      {% endfor %}
+    </div>
+  </div>
+  {% endif %}
+  {% endfor %}
+</div>
+{% endif %}
+
 {% if support.diary %}
-{{ section_title('留影故事', 'SNAP STORY') }}
+{{ section_title('卡面手帐', 'SNAP DIARY') }}
 <div class="story-panel">{{ support.diary }}</div>
 {% endif %}
 
 {% if support.skills %}
-{{ section_title('支援技能', '等级 1–5 的完整数值') }}
+{{ section_title('支援技能', '最多 4 个技能 · 等级 1–5 完整数值') }}
 <div class="skill-stack">
   {% for skill in support.skills %}{{ skill_card(skill) }}{% endfor %}
 </div>

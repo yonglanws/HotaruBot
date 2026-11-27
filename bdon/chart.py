@@ -16,6 +16,8 @@ from __future__ import annotations
 
 import itertools
 import math
+import struct
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -42,7 +44,22 @@ OP_GUIDE_BEGIN_FLICK = 102
 OP_GUIDE_END = 103
 OP_GUIDE_BEGIN_TRACE = 104
 OP_GUIDE_END_TRACE = 105
+OP_COMBO = 120
+OP_COMBO_SKIP = 121
 OP_HIDDEN = 122
+
+DEFAULT_SKILL_WINDOW_MS = 5000
+DEFAULT_JUST_TYPES: frozenset[int] = frozenset({10, 11, 13})
+_UNJUDGED_OPS: frozenset[int] = frozenset({
+    0,
+    OP_HIDDEN_SLIDE_BEGIN,
+    OP_HIDDEN_SLIDE_END,
+    OP_GUIDE_BEGIN,
+    OP_GUIDE_END,
+    OP_COMBO_SKIP,
+    OP_HIDDEN,
+    123,
+})
 
 # moenotes_ease_t values: LINEAR=0, OUT=1, IN=2.
 EASE_LINEAR = 0
@@ -85,6 +102,43 @@ def even_round(value: float) -> int:
     frac = value - low
     add = frac > 0.5 or (frac == 0.5 and low % 2 != 0)
     return int(low) + (1 if add else 0)
+
+
+def _f32(value: float) -> float:
+    return struct.unpack("f", struct.pack("f", float(value)))[0]
+
+
+def gekiso_frame(ms: float) -> int:
+    """25 Hz Gekiso simulation frame matching ``gekiso-timing.ts``."""
+    if ms < 0:
+        return 0
+    return math.ceil(_f32(_f32(ms) / _f32(40.0)))
+
+
+def judgement_type_of(op: int, critical: bool) -> int:
+    """Judgement window ID from operate type and critical flag."""
+    if op in (0, OP_SLIDE_CONNECTION):
+        return op
+    if op == OP_NORMAL:
+        return 2 if critical else 1
+    if op == OP_SLIDE_BEGIN:
+        return 15 if critical else 10
+    if op == OP_SLIDE_END:
+        return 11
+    if op in (OP_FLICK, OP_SLIDE_BEGIN_FLICK, OP_SLIDE_END_FLICK, OP_GUIDE_BEGIN_FLICK):
+        return 5
+    if op in (
+        OP_TRACE,
+        OP_SLIDE_BEGIN_TRACE,
+        OP_SLIDE_CONNECTION_TRACE,
+        OP_GUIDE_BEGIN_TRACE,
+        OP_GUIDE_END_TRACE,
+        OP_COMBO,
+    ):
+        return 21
+    if op == OP_SLIDE_END_TRACE:
+        return 22
+    return 1
 
 
 def eased(t: float, ease: int) -> float:
@@ -231,6 +285,238 @@ class Score:
         return [note for note in self.notes
                 if note.id not in self.aliases and note.role() is not None
                 and note.width > 0.0]
+
+    def note_breakdown(self) -> dict[str, int]:
+        """Counts visible notes by type (tap, flick, hold, slide, trace, critical)."""
+        hold_lines: set[int] = set()
+        for line_id, line in enumerate(self.lines):
+            if line.guide or line.count != 2:
+                continue
+            a, b = line.members(self.notes)
+            if (
+                abs(a.left - b.left) < 1e-6
+                and abs(a.width - b.width) < 1e-6
+                and a.ease_left == EASE_LINEAR
+                and a.ease_right == EASE_LINEAR
+            ):
+                hold_lines.add(line_id)
+
+        counts = {
+            "tap": 0,
+            "flick": 0,
+            "hold": 0,
+            "slide": 0,
+            "trace": 0,
+            "critical": 0,
+        }
+        for note in self.visible_notes():
+            role = note.role()
+            if note.critical:
+                counts["critical"] += 1
+            if role == "tap":
+                counts["tap"] += 1
+            elif role and role.startswith("flick"):
+                counts["flick"] += 1
+            elif role == "trace":
+                counts["trace"] += 1
+            elif role in ("slide", "slide_end") and note.line_id in hold_lines:
+                counts["hold"] += 1
+            elif role in ("slide", "slide_end", "connection"):
+                counts["slide"] += 1
+        counts["total"] = (
+            counts["tap"]
+            + counts["flick"]
+            + counts["hold"]
+            + counts["slide"]
+            + counts["trace"]
+        )
+        return counts
+
+    def judged_note_timings(self) -> list[tuple[int, int, int]]:
+        """Sorted ``(op, time_ms, judgement_type)`` of all judged notes & slide ticks."""
+        entries: list[tuple[int, int, int]] = []
+        for note in self.notes:
+            if note.id in self.aliases or note.op in _UNJUDGED_OPS:
+                continue
+            _, _, time_ms = self.position(note.tick)
+            entries.append((note.op, time_ms, judgement_type_of(note.op, note.critical)))
+
+        step = PPQ // 2  # eighth-note tick interval
+        for line in self.lines:
+            if line.guide or line.count < 2:
+                continue
+            members = line.members(self.notes)
+            begin, end = members[0], members[-1]
+            if begin.op not in (
+                OP_SLIDE_BEGIN,
+                OP_SLIDE_BEGIN_FLICK,
+                OP_SLIDE_BEGIN_TRACE,
+                OP_HIDDEN_SLIDE_BEGIN,
+            ) or end.op not in (
+                OP_SLIDE_END,
+                OP_SLIDE_END_FLICK,
+                OP_SLIDE_END_TRACE,
+                OP_HIDDEN_SLIDE_END,
+            ):
+                continue
+            mids = [
+                m
+                for m in members[1:-1]
+                if m.op not in _UNJUDGED_OPS and m.id not in self.aliases
+            ]
+            line_ticks = {
+                m.tick for m in members if m.op not in _UNJUDGED_OPS and m.id not in self.aliases
+            }
+            bounds = [begin, *mids, end]
+            beats: list[int] = []
+            for a, b in itertools.pairwise(bounds):
+                tick = a.tick + step
+                while tick < b.tick:
+                    beats.append(tick)
+                    tick += step
+            begin_ms = self.position(begin.tick)[2]
+            end_ms = self.position(end.tick)[2]
+            mid_ms_list = [self.position(m.tick)[2] for m in mids]
+            for index, beat_tick in enumerate(beats):
+                if beat_tick in line_ticks:
+                    continue
+                beat_ms = self.position(beat_tick)[2]
+                _, bpm_val, _ = self.bpm_at(beat_tick)
+                win = 15000.0 / bpm_val
+                skip = any(mid_ms - win <= beat_ms < mid_ms for mid_ms in mid_ms_list)
+                if index == 0 and win > beat_ms - begin_ms:
+                    skip = True
+                if index == len(beats) - 1 and win > end_ms - beat_ms:
+                    skip = True
+                if not skip:
+                    entries.append((OP_COMBO, beat_ms, judgement_type_of(OP_COMBO, False)))
+
+        entries.sort(key=lambda item: item[1])
+        return entries
+
+    def skill_coverage(self, window_ms: int = DEFAULT_SKILL_WINDOW_MS) -> float | None:
+        """Fraction of judged notes inside the 5s live skill trigger windows."""
+        if not self.skill:
+            return None
+        timings = self.judged_note_timings()
+        if not timings:
+            return None
+        windows = [
+            (self.position(tick)[2], self.position(tick)[2] + window_ms)
+            for tick in self.skill
+        ]
+        covered = sum(
+            1 for _, ms, _ in timings if any(lo <= ms <= hi for lo, hi in windows)
+        )
+        return covered / len(timings)
+
+    def gekiso_timing(
+        self,
+        perfect_timings: Mapping[int, tuple[float, float]] | None = None,
+        just_types: Iterable[int] | None = None,
+    ) -> list[dict[str, Any]]:
+        """Per-Gekiso-segment note count, max Just, and boundary timing hints."""
+        if not self.fever:
+            return []
+        timings = self.judged_note_timings()
+        just_set = set(just_types) if just_types else set(DEFAULT_JUST_TYPES)
+        if not just_set:
+            just_set = set(DEFAULT_JUST_TYPES)
+
+        fever_ms = [
+            (self.position(start)[2], self.position(end)[2])
+            for start, end in self.fever
+        ]
+        range_frames = [
+            (gekiso_frame(start), gekiso_frame(end)) for start, end in fever_ms
+        ]
+        seg_notes = [0] * len(fever_ms)
+        seg_max_just = [0] * len(fever_ms)
+        for _, ms, jtype in timings:
+            nf = gekiso_frame(ms)
+            for idx, (sf, ef) in enumerate(range_frames):
+                if sf < nf <= ef:
+                    seg_notes[idx] += 1
+                    if jtype in just_set:
+                        seg_max_just[idx] += 1
+                    break
+
+        results: list[dict[str, Any]] = []
+        for idx, (start_ms, end_ms) in enumerate(fever_ms):
+            entry: dict[str, Any] = {
+                "notes": seg_notes[idx],
+                "max_just": seg_max_just[idx],
+                "opening": None,
+                "ending": None,
+            }
+            if perfect_timings:
+                opening = _combo_opening(timings, start_ms, end_ms, perfect_timings)
+                if opening is not None:
+                    entry["opening"] = opening
+                ending_notes = [
+                    (op, ms, jtype)
+                    for op, ms, jtype in timings
+                    if ms == end_ms
+                    and op in (OP_NORMAL, OP_FLICK)
+                    and (perfect_timings.get(jtype, (0.0, 0.0))[0] > 0)
+                ]
+                if ending_notes:
+                    early_ms = min(
+                        end_ms - start_ms,
+                        *(perfect_timings[jtype][0] for _, _, jtype in ending_notes),
+                    )
+                    entry["ending"] = {
+                        "time_ms": end_ms,
+                        "notes": len(ending_notes),
+                        "early_ms": round(early_ms, 2),
+                    }
+            results.append(entry)
+        return results
+
+
+def _combo_opening(
+    timings: list[tuple[int, int, int]],
+    start_ms: int,
+    end_ms: int,
+    perfect_timings: Mapping[int, tuple[float, float]],
+) -> dict[str, Any] | None:
+    """Checks whether the segment's opening Tap/Flick chord can be delayed 1 frame."""
+    first = 0
+    high = len(timings)
+    while first < high:
+        mid = (first + high) >> 1
+        if timings[mid][1] < start_ms:
+            first = mid + 1
+        else:
+            high = mid
+    if first >= len(timings):
+        return None
+    _, note_ms, _ = timings[first]
+    if note_ms > end_ms:
+        return None
+    frame = math.ceil((note_ms * 60) / 1000)
+    next_ms = math.floor(((frame + 1) * 1000) / 60)
+    if next_ms >= end_ms:
+        return None
+    after = first
+    while (
+        after < len(timings)
+        and math.ceil((timings[after][1] * 60) / 1000) == frame
+        and timings[after][1] <= end_ms
+    ):
+        after += 1
+    if after - first < 2:
+        return None
+    for idx in range(first, after):
+        op, ms, jtype = timings[idx]
+        after_ms = perfect_timings.get(jtype, (0.0, -1.0))[1]
+        if ms != note_ms or op not in (OP_NORMAL, OP_FLICK) or next_ms - ms > after_ms:
+            return None
+    return {
+        "time_ms": note_ms,
+        "notes": after - first,
+        "late_ms": round(next_ms - note_ms, 2),
+    }
 
 
 def _geometry(note: Note, pos: float, width: float) -> None:
@@ -439,8 +725,16 @@ def _build_notes(score: Score, rows: list[Any]) -> None:
             raise ChartError("note must be an object")
         tick = raw.get("t")
         if tick is None and isinstance(raw.get("node"), list) and raw["node"]:
-            tick = raw["node"][0].get("t")
-        if tick is None or not isinstance(tick, (int, float)) or isinstance(tick, bool):
+            first_node = raw["node"][0]
+            if not isinstance(first_node, dict):
+                raise ChartError("node must be an object")
+            tick = first_node.get("t")
+        if (
+            tick is None
+            or not isinstance(tick, (int, float))
+            or isinstance(tick, bool)
+            or not math.isfinite(tick)
+        ):
             raise ChartError("note is missing t")
         refs.append((int(tick), raw))
     refs.sort(key=lambda item: item[0])  # stable: source order breaks ties

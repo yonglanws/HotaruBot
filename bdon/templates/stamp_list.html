@@ -1,5 +1,10 @@
 {% extends "base.html" %}
 {% from "_macros.html" import picture, empty_state %}
+{% block styles %}
+  .stamp-grid .item-cover{background:var(--surface-low)}
+  .stamp-grid .item-cover .pic{background:var(--surface-low)}
+  .stamp-grid .item-cover .pic-img{object-fit:contain;padding:6px;background:var(--surface-low)}
+{% endblock %}
 {% block content %}
 <header class="page-head">
   <div class="head-main">
@@ -22,8 +27,9 @@
       {{ picture(stamp.image_url, stamp.image_fallback, stamp.name, '', '✦') }}
     </div>
     <div class="item-body">
-      <div class="item-title">{{ stamp.name }}</div>
-      <div class="item-sub">{{ stamp.characters | map(attribute='name') | join('、') or stamp.band_name or '—' }}</div>
+      <div class="item-title" title="{{ stamp.name }}">{{ stamp.name }}</div>
+      {% set stamp_sub = stamp.characters | map(attribute='name') | join('、') or stamp.band_name %}
+      {% if stamp_sub %}<div class="item-sub">{{ stamp_sub }}</div>{% endif %}
     </div>
   </div>
   {% endfor %}

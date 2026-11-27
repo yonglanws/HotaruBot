@@ -1,5 +1,15 @@
 {% extends "base.html" %}
 {% from "_macros.html" import picture, attr_chip, empty_state %}
+{% block styles %}
+  .band-corner-pill{
+    display:inline-flex;align-items:center;gap:5px;max-width:168px;
+    padding:3px 8px;border-radius:6px;
+    background:rgba(16,20,26,.72);color:#fff;font-size:13px;font-weight:600;
+    white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
+  }
+  .band-corner-pill i{width:7px;height:7px;border-radius:50%;background:var(--band,#4c9df0);flex:0 0 7px}
+  .corner-bottom-right{position:absolute;right:8px;bottom:8px;z-index:2}
+{% endblock %}
 {% block content %}
 <header class="page-head">
   <div class="head-main">
@@ -18,17 +28,19 @@
   {% for song in resolved.items %}
   <div class="item-card">
     <div class="item-cover square">
-      <div class="corner-badge">{{ attr_chip(song.type_label, song.type_color, song.type_icon, false) }}</div>
-      {% if song.is_new %}<div class="corner-badge right"><span class="new-badge">NEW</span></div>{% endif %}
+      {% if song.band_name %}<div class="corner-badge"><span class="band-corner-pill" style="--band:{{ song.band_color }}"><i></i>{{ song.band_name }}</span></div>{% endif %}
+      <div class="corner-badge right">{{ attr_chip(song.type_label, song.type_color, song.type_icon, false) }}</div>
+      {% if song.is_new %}<div class="corner-bottom-right"><span class="new-badge">NEW</span></div>{% endif %}
       <span class="id-tag">#{{ song.display_id }}</span>
       {{ picture(song.jacket_url, song.jacket_fallback, song.title, '', '♪') }}
     </div>
     <div class="item-body">
       <div class="item-title">{{ song.title }}</div>
-      <div class="item-sub">{{ song.band_name or '—' }}{% if song.composer %} · {{ song.composer }}{% endif %}</div>
+      {% set song_sub = song.composer or ('' if song.band_name else '—') %}
+      {% if song_sub %}<div class="item-sub">{{ song_sub }}</div>{% endif %}
       <div class="item-foot diffs">
         {% for diff in song.difficulties %}
-        <span class="mini-diff" style="--diff:{{ diff.color }}">{{ diff.label }} <b>{{ diff.display_level }}</b></span>
+        <span class="mini-diff diff-{{ diff.key }}"><span class="diff-dot"></span>{{ diff.label }} <b>{{ diff.display_level }}</b></span>
         {% endfor %}
       </div>
     </div>

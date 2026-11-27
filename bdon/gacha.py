@@ -17,6 +17,7 @@ import time
 import unicodedata
 from collections.abc import Iterable
 from dataclasses import dataclass, field
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -83,21 +84,27 @@ def parse_sim_args(
     return " ".join(query).strip(), max(MIN_PULLS, min(MAX_PULLS, count))
 
 
-def default_gacha(gachas: Iterable[Gacha]) -> Gacha | None:
+def default_gacha(
+    gachas: Iterable[Gacha], now: datetime | None = None
+) -> Gacha | None:
     """The pool a bare ``模拟抽卡`` should use: current, then newest."""
     items = list(gachas)
     if not items:
         return None
-    ongoing = [gacha for gacha in items if gacha.status == "ongoing"]
+    ongoing = [gacha for gacha in items if gacha.status_at(now) == "ongoing"]
     if ongoing:
         return max(ongoing, key=lambda gacha: (gacha.priority, gacha.id))
     upcoming = sorted(
-        (gacha for gacha in items if gacha.status == "upcoming" and gacha.start_dt),
+        (
+            gacha
+            for gacha in items
+            if gacha.status_at(now) == "upcoming" and gacha.start_dt
+        ),
         key=lambda gacha: gacha.start_dt,
     )
     if upcoming:
         return upcoming[0]
-    permanent = [gacha for gacha in items if gacha.status == "permanent"]
+    permanent = [gacha for gacha in items if gacha.status_at(now) == "permanent"]
     if permanent:
         return max(permanent, key=lambda gacha: gacha.id)
     return max(items, key=lambda gacha: (gacha.priority, gacha.id))
@@ -173,6 +180,45 @@ class DrawResult:
     @property
     def amount(self) -> int:
         return self.draw.amount
+
+    @property
+    def kind(self) -> str:
+        return self.draw.kind
+
+    @property
+    def resource_id(self) -> int:
+        return self.draw.resource_id
+
+    @property
+    def display_id(self) -> int:
+        return getattr(self.draw.card, "display_id", self.draw.resource_id)
+
+    @property
+    def rarity(self) -> int:
+        return self.draw.rarity
+
+    @property
+    def rarity_mark(self) -> str:
+        return self.draw.rarity_label
+
+    @property
+    def attribute_icon(self) -> str:
+        return getattr(self.draw.card, "type_icon", "")
+
+    @property
+    def type_icon(self) -> str:
+        return getattr(self.draw.card, "type_icon", "")
+
+    @property
+    def type_label(self) -> str:
+        return getattr(self.draw.card, "type_label", "")
+
+    @property
+    def is_card(self) -> bool:
+        return self.draw.card is not None
+
+
+GachaResult = DrawResult
 
 
 def perform_draw(
@@ -281,24 +327,52 @@ class GachaStats:
     def r_rate_label(self) -> str:
         return self._rate_label(self.r_count, self.pulls)
 
+    @property
+    def other_rate_label(self) -> str:
+        return self._rate_label(self.other_count, self.pulls)
+
     def rarity_rows(self) -> list[dict[str, Any]]:
         """Non-zero rarity buckets, member first, premium tiers on top."""
         rows: list[dict[str, Any]] = []
+        seen: set[str] = set()
+
+        def _append_bucket(kind: str, rarity: int, count: int) -> None:
+            label, color, icon = gacha_rarity_info(kind, rarity)
+            if not label and kind != "item":
+                label = f"R{rarity}"
+            elif not label and rarity:
+                label = f"R{rarity}"
+            rows.append(
+                {
+                    "label": label,
+                    "kind_label": GACHA_KIND_LABELS.get(kind, "道具"),
+                    "color": color,
+                    "icon": icon,
+                    "count": count,
+                }
+            )
+
         for kind in ("member", "support", "item"):
             for rarity in (20, 10, 4, 3, 2, 0):
-                count = self.counts.get(f"{kind}:{rarity}", 0)
+                key = f"{kind}:{rarity}"
+                seen.add(key)
+                count = self.counts.get(key, 0)
                 if not count:
                     continue
-                label, color, icon = gacha_rarity_info(kind, rarity)
-                rows.append(
-                    {
-                        "label": label,
-                        "kind_label": GACHA_KIND_LABELS.get(kind, "道具"),
-                        "color": color,
-                        "icon": icon,
-                        "count": count,
-                    }
-                )
+                _append_bucket(kind, rarity, count)
+
+        for key in sorted(self.counts):
+            if key in seen:
+                continue
+            count = self.counts.get(key, 0)
+            if not count:
+                continue
+            kind, _, rarity_raw = key.partition(":")
+            try:
+                rarity = int(rarity_raw)
+            except ValueError:
+                rarity = 0
+            _append_bucket(kind, rarity, count)
         return rows
 
     def to_dict(self) -> dict[str, Any]:

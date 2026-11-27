@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% from "_macros.html" import img, empty_state %}
+{% from "_macros.html" import img, schedule_badge, avatar_stack, empty_state %}
 {% block content %}
 <div class="event-page">
 <header class="page-head">
@@ -17,11 +17,11 @@
 {% if resolved.items %}
 <div class="event-grid">
   {% for event in resolved.items %}
-  <article class="event-card {{ event.status_class }}">
+  <article class="event-card">
     <div class="event-cover">
       {{ img(event.banner_url, event.banner_fallback, event.name, 'event-cover-img') }}
       <div class="event-cover-shade"></div>
-      <span class="state-pill status-pill">{{ event.status_label }}</span>
+      {{ schedule_badge(event.status, event.status_label, '' if event.status == 'ended' else event.days_label) }}
       <span class="event-id">#{{ event.id }}</span>
     </div>
     <div class="event-body">
@@ -29,10 +29,12 @@
       <div class="event-period">{{ event.period_label }}</div>
       <div class="event-chips">
         <span class="chip">{{ event.type_label }}</span>
-        {% if event.status != 'ended' %}<span class="chip">{{ event.days_label }}</span>{% endif %}
         {% if event.item_name %}<span class="chip">{{ event.item_name }}</span>{% endif %}
       </div>
       {% if event.song %}<div class="event-songline">♪ {{ event.song.title }}{% if event.song.band_name %} · {{ event.song.band_name }}{% endif %}</div>{% endif %}
+      {% if event.characters %}
+      <div class="event-faces">{{ avatar_stack(event.characters, '加成', 8) }}</div>
+      {% endif %}
     </div>
   </article>
   {% endfor %}

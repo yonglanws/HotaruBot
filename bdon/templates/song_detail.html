@@ -1,6 +1,17 @@
 {% extends "base.html" %}
-{% from "_macros.html" import picture, attr_chip, band_pill, char_face, difficulty_cards, section_title %}
+{% from "_macros.html" import picture, attr_chip, band_pill, char_face, strap_head, difficulty_cards, difficulty_chip, section_title %}
 {% set diff_label = song.difficulties[-1].label if song.difficulties else '' %}
+{% set segments = (metrics.gekisou_segments if metrics and metrics.gekisou_segments else song.gekisou_segments) %}
+{% block styles %}
+  .note-pills{display:flex;flex-wrap:wrap;gap:6px;margin-top:10px}
+  .note-pill{display:inline-flex;align-items:center;gap:5px;padding:4px 9px;border-radius:var(--radius-sm);background:var(--surface-low);border:1px solid var(--outline);font-size:13.5px;color:var(--muted);font-variant-numeric:tabular-nums}
+  .note-pill b{color:var(--text);font-weight:600}
+  .rules-stack{display:flex;flex-direction:column;gap:14px;margin-top:18px}
+  .combo-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+  .combo-group{background:var(--surface-low);border:1px solid var(--outline);border-radius:var(--radius-md);padding:10px 14px 4px;min-width:0}
+  .combo-group-head{display:flex;align-items:center;gap:8px;margin:0 0 6px}
+  .combo-group .score-table{background:transparent;border:0;border-radius:0;padding:0}
+{% endblock %}
 {% block content %}
 <div class="detail-grid">
   <div class="detail-media">
@@ -23,16 +34,14 @@
   </div>
 
   <div class="info-panel">
-    <div class="kicker">歌曲</div>
-    <h1 class="title">{{ song.title }}</h1>
-    {% if song.title_ja and song.title_ja != song.title %}<div class="title-ja">{{ song.title_ja }}</div>{% endif %}
+    {{ strap_head('歌曲', song.title, '', song.title_ja if song.title_ja and song.title_ja != song.title else '', song.character_color or song.band_color, song.character_sub_color) }}
     <div class="meta-row">
       <span class="chip mono id-chip">#{{ song.display_id }}</span>
       {{ band_pill(song.band_name, song.band_color) }}
       {{ attr_chip(song.type_label, song.type_color, song.type_icon) }}
       {% for category in song.categories %}<span class="chip">{{ category }}</span>{% endfor %}
       {% for tag in song.tags %}<span class="chip">{{ tag }}</span>{% endfor %}
-      <span class="chip">发布于 {{ song.start_at or '—' }}</span>
+      {% if song.has_mv %}<span class="chip" style="background:var(--primary-soft);color:var(--primary-deep);border-color:color-mix(in srgb,var(--primary) 24%, transparent)">MV</span>{% endif %}
     </div>
 
     <div class="divider"></div>
@@ -40,31 +49,70 @@
       <div class="meta-item"><div class="meta-label">作曲</div><div class="meta-value">{{ song.composer or '—' }}</div></div>
       <div class="meta-item"><div class="meta-label">作词</div><div class="meta-value">{{ song.lyricist or '—' }}</div></div>
       <div class="meta-item"><div class="meta-label">编曲</div><div class="meta-value">{{ song.arranger or '—' }}</div></div>
-      <div class="meta-item"><div class="meta-label">实装日期</div><div class="meta-value">{{ song.start_at or '—' }}</div></div>
-      <div class="meta-item meta-wide"><div class="meta-label">激奏任务</div><div class="meta-value">{{ song.gekisou_missions | join(' · ') or '—' }}</div></div>
+      <div class="meta-item"><div class="meta-label">公开日期</div><div class="meta-value tabular">{{ song.start_at or '—' }}</div></div>
     </div>
 
     <div class="divider"></div>
     {{ difficulty_cards(song.difficulties) }}
 
     {% if metrics %}
-    <div class="metric-grid">
+    <div class="metric-grid" style="grid-template-columns:minmax(0,1.25fr) repeat(4,minmax(0,1fr))">
       <div class="metric"><div class="metric-label">BPM</div><div class="metric-value">{{ metrics.bpm_label }}</div></div>
       <div class="metric"><div class="metric-label">时长</div><div class="metric-value">{{ metrics.duration_label }}</div></div>
       <div class="metric"><div class="metric-label">小节数</div><div class="metric-value">{{ metrics.bars }}<small>小节</small></div></div>
-      <div class="metric"><div class="metric-label">{{ metrics.difficulty_label }} 密度</div><div class="metric-value">{{ metrics.nps if metrics.nps is not none else '—' }}{% if metrics.nps is not none %}<small>音符/s</small>{% endif %}</div></div>
+      <div class="metric"><div class="metric-label">{{ metrics.difficulty_label }} NPS</div><div class="metric-value">{{ metrics.nps if metrics.nps is not none else '—' }}{% if metrics.nps is not none %}<small>/s</small>{% endif %}</div></div>
+      <div class="metric"><div class="metric-label">技能覆盖率</div><div class="metric-value">{{ metrics.skill_coverage_label or '—' }}</div></div>
     </div>
+    {% if metrics.note_breakdown %}
+    <div class="note-pills">
+      <span class="note-pill">Tap <b>{{ metrics.note_breakdown.tap | num }}</b></span>
+      <span class="note-pill">Flick <b>{{ metrics.note_breakdown.flick | num }}</b></span>
+      <span class="note-pill">Hold <b>{{ metrics.note_breakdown.hold | num }}</b></span>
+      <span class="note-pill">Slide <b>{{ metrics.note_breakdown.slide | num }}</b></span>
+      <span class="note-pill">Trace <b>{{ metrics.note_breakdown.trace | num }}</b></span>
+      <span class="note-pill">Crit <b>{{ metrics.note_breakdown.critical | num }}</b></span>
+    </div>
+    {% endif %}
     {% endif %}
   </div>
 </div>
 
-{% if song.score_ranks or song.combo_tiers %}
-<div class="rules-grid">
+{% if segments or song.gekisou_missions %}
+{{ section_title('激奏任务', ('第 1–3 段 · ' ~ (metrics.difficulty_label if metrics and metrics.difficulty_label else diff_label)) if (metrics or diff_label) else '第 1–3 段') }}
+{% if segments %}
+<div class="seg-grid">
+  {% for seg in segments %}
+  <div class="seg-card">
+    <div class="seg-head">
+      <span class="seg-index">第 {{ seg.index }} 段</span>
+      <span class="seg-mission">{{ seg.mission_label or '—' }}</span>
+    </div>
+    {% if seg.notes is defined %}
+    <div class="seg-stats">
+      音符 <b>{{ seg.notes | num }}</b> · 最大 Just <b>{{ seg.max_just | num }}</b>
+    </div>
+    {% endif %}
+    {% if seg.opening is defined and seg.opening %}
+    <div class="seg-hint">开段延后 {{ seg.opening.notes }} 键 · {{ seg.opening.late_ms }} ms</div>
+    {% endif %}
+    {% if seg.ending is defined and seg.ending %}
+    <div class="seg-hint">段尾提前 {{ seg.ending.notes }} 键 · {{ seg.ending.early_ms }} ms</div>
+    {% endif %}
+  </div>
+  {% endfor %}
+</div>
+{% else %}
+<div class="mat-card"><div class="meta-value">{{ song.gekisou_missions | join(' · ') }}</div></div>
+{% endif %}
+{% endif %}
+
+{% if song.score_ranks or song.combo_tiers or song.combo_tiers_by_diff %}
+<div class="rules-stack">
   {% if song.score_ranks %}
   <div class="rules-card">
     {{ section_title('得分评级', '按得分结算') }}
     <div class="score-table">
-      <div class="score-row score-head"><span>评级</span><span class="score-num">所需分数</span><span class="score-num">独奏演出</span><span class="score-reward">评级奖励</span></div>
+      <div class="score-row score-head"><span>评级</span><span class="score-num">所需分数</span><span class="score-num">独奏 Live</span><span class="score-reward">评级奖励</span></div>
       {% for rank in song.score_ranks %}
       <div class="score-row">
         <span class="score-rank">{{ rank.label }}</span>
@@ -76,19 +124,42 @@
     </div>
   </div>
   {% endif %}
-  {% if song.combo_tiers %}
+  {% if song.combo_tiers_by_diff or song.combo_tiers %}
   <div class="rules-card">
-    {{ section_title('连击奖励', ('最高难度 ' ~ diff_label) if diff_label else '按连击达成率') }}
-    <div class="score-table combo-table">
-      <div class="score-row score-head"><span>达成</span><span class="score-num">连击数</span><span class="score-reward">奖励</span></div>
-      {% for tier in song.combo_tiers %}
-      <div class="score-row">
-        <span class="score-rank">{{ tier.label }}</span>
-        <span class="score-num">{{ tier.combo | num }}<small>连击</small></span>
-        <span class="score-reward">{{ tier.reward or '—' }}</span>
-      </div>
+    {{ section_title('连击奖励', '各难度 25% / 50% / 75% / 全连' if song.combo_tiers_by_diff else (('最高难度 ' ~ diff_label) if diff_label else '按连击达成率')) }}
+    {% if song.combo_tiers_by_diff %}
+      <div class="combo-grid">
+      {% for diff in song.difficulties %}
+        {% set tiers = song.combo_tiers_by_diff.get(diff.key) %}
+        {% if tiers %}
+        <div class="combo-group">
+          <div class="combo-group-head">{{ difficulty_chip(diff) }}</div>
+          <div class="score-table combo-table">
+            <div class="score-row score-head"><span>达成</span><span class="score-num">连击数</span><span class="score-reward">奖励</span></div>
+            {% for tier in tiers %}
+            <div class="score-row">
+              <span class="score-rank">{{ tier.label }}</span>
+              <span class="score-num">{{ tier.combo | num }}<small>连击</small></span>
+              <span class="score-reward">{{ tier.reward or '—' }}</span>
+            </div>
+            {% endfor %}
+          </div>
+        </div>
+        {% endif %}
       {% endfor %}
-    </div>
+      </div>
+    {% else %}
+      <div class="score-table combo-table">
+        <div class="score-row score-head"><span>达成</span><span class="score-num">连击数</span><span class="score-reward">奖励</span></div>
+        {% for tier in song.combo_tiers %}
+        <div class="score-row">
+          <span class="score-rank">{{ tier.label }}</span>
+          <span class="score-num">{{ tier.combo | num }}<small>连击</small></span>
+          <span class="score-reward">{{ tier.reward or '—' }}</span>
+        </div>
+        {% endfor %}
+      </div>
+    {% endif %}
   </div>
   {% endif %}
 </div>

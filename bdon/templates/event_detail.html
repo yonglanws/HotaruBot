@@ -1,5 +1,40 @@
 {% extends "base.html" %}
-{% from "_macros.html" import picture, img, section_title %}
+{% from "_macros.html" import picture, img, difficulty_chip, schedule_badge, attr_chip, section_title %}
+{% block styles %}
+  .rank-pills{display:flex;flex-wrap:wrap;gap:6px;margin-top:4px}
+  .rank-pill{display:inline-flex;align-items:center;gap:5px;padding:3px 9px;border-radius:6px;font-size:13px;font-weight:600}
+  .rank-pill.is-on{background:var(--success-soft);color:var(--success-deep)}
+  .rank-pill.is-off{background:var(--surface-2);color:var(--faint)}
+  .box-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+  .box-card{background:var(--surface);border:1px solid var(--outline);border-radius:var(--radius-lg);padding:12px 15px;box-shadow:var(--shadow-soft);min-width:0}
+  .box-head{display:flex;align-items:center;justify-content:space-between;gap:8px;padding-bottom:7px;border-bottom:1px solid var(--outline-soft);margin-bottom:6px}
+  .box-head b{font-size:16px;font-weight:600}
+  .box-head span{font-size:13.5px;color:var(--faint);font-variant-numeric:tabular-nums}
+  .box-item{display:flex;align-items:center;gap:8px;padding:5px 0;border-bottom:1px solid var(--outline-soft);font-size:14px}
+  .box-item:last-child{border-bottom:0}
+  .box-item img{width:24px;height:24px;object-fit:contain;flex:0 0 24px}
+  .box-item-name{min-width:0;flex:1;color:var(--text);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .box-item-prob{color:var(--primary-deep);font-weight:600;font-variant-numeric:tabular-nums;white-space:nowrap}
+  .tier-table{background:var(--surface);border:1px solid var(--outline);border-radius:var(--radius-lg);padding:4px 16px;box-shadow:var(--shadow-soft)}
+  .tier-row{display:grid;grid-template-columns:150px minmax(0,1fr);gap:12px;align-items:center;padding:8px 0;border-bottom:1px solid var(--outline-soft);font-size:14.5px}
+  .tier-row:last-child{border-bottom:0}
+  .tier-range{font-weight:600;color:var(--primary-deep);font-variant-numeric:tabular-nums}
+  .tier-reward{color:var(--muted);line-height:1.45;overflow-wrap:anywhere}
+  .related-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+  .related-card{display:flex;align-items:center;gap:12px;background:var(--surface);border:1px solid var(--outline);border-radius:var(--radius-lg);padding:10px 12px;box-shadow:var(--shadow-soft);min-width:0}
+  .related-thumb{width:112px;aspect-ratio:7/3;border-radius:8px;overflow:hidden;flex:0 0 112px;background:var(--surface-2)}
+  .related-thumb img{width:100%;height:100%;object-fit:cover;display:block}
+  .related-main{min-width:0;flex:1}
+  .related-title{font-size:15.5px;font-weight:600;color:var(--text);line-height:1.35;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+  .related-sub{font-size:13.5px;color:var(--muted);margin-top:4px;font-variant-numeric:tabular-nums}
+  .challenge-song-card{background:var(--surface);border:1px solid var(--outline);border-radius:var(--radius-lg);padding:12px 15px;box-shadow:var(--shadow-soft)}
+  .challenge-head{display:flex;align-items:center;gap:12px}
+  .challenge-head>.pic{width:70px;height:70px;flex:0 0 70px;border-radius:10px}
+  .boost-table{margin-top:10px;background:var(--surface);border:1px solid var(--outline);border-radius:var(--radius-lg);padding:4px 16px;box-shadow:var(--shadow-soft)}
+  .boost-row{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;padding:8px 0;border-bottom:1px solid var(--outline-soft);font-size:14.5px;font-variant-numeric:tabular-nums}
+  .boost-row:last-child{border-bottom:0}
+  .boost-head{font-size:13px;color:var(--faint);border-bottom:1px solid var(--outline)}
+{% endblock %}
 {% block content %}
 <div class="event-page">
 <header class="page-head">
@@ -13,19 +48,18 @@
   </div>
 </header>
 
-<div class="event-hero {{ event.status_class }}">
+<div class="event-hero">
   {% if event.background_url %}{{ img(event.background_url, event.background_fallback, event.name, 'hero-bg') }}{% endif %}
   <div class="event-state">
-    <span class="state-pill status-pill">{{ event.status_label }}</span>
-    {% if event.status != 'ended' %}<span class="state-pill soft">{{ event.days_label }}</span>{% endif %}
+    {{ schedule_badge(event.status, event.status_label, '' if event.status == 'ended' else event.days_label) }}
   </div>
   <div class="event-hero-inner">
     {% if event.logo_url %}{{ img(event.logo_url, event.logo_fallback, event.name, 'event-logo') }}{% endif %}
     <h1 class="event-title">{{ event.name }}</h1>
     <div class="event-meta">
-      <span class="chip">活动 #{{ event.id }}</span>
+      <span class="chip mono">#{{ event.id }}</span>
       <span class="chip">{{ event.type_label }}</span>
-      <span class="chip">{{ event.period_label }}</span>
+      <span class="chip tabular">{{ event.period_label }}</span>
       {% if event.item_name %}<span class="chip">{{ event.item_name }}</span>{% endif %}
     </div>
   </div>
@@ -37,18 +71,33 @@
     <div class="info-value">{{ event.start_at }} – {{ event.end_at }}</div>
   </div>
   <div class="info-box">
-    <div class="info-label">页面展示至</div>
-    <div class="info-value">{{ event.display_end_at or '—' }}</div>
+    <div class="info-label">活动页面开放至</div>
+    <div class="info-value">{{ event.display_end_label or event.display_end_at or '—' }}</div>
   </div>
   <div class="info-box">
     <div class="info-label">活动道具</div>
     <div class="info-value">{% if event.item_icon %}{{ img(event.item_icon, '', event.item_name, 'info-icon') }}{% endif %}{{ event.item_name or '—' }}</div>
   </div>
   <div class="info-box">
-    <div class="info-label">活动歌曲</div>
-    <div class="info-value">{{ event.song.title if event.song else '—' }}</div>
+    <div class="info-label">排名开设</div>
+    <div class="rank-pills">
+      {% if event.ranking_flags %}
+        {% for flag in event.ranking_flags %}
+        <span class="rank-pill {{ 'is-on' if flag.enabled else 'is-off' }}">{{ flag.label }}{% if not flag.enabled %}（未开设）{% endif %}</span>
+        {% endfor %}
+      {% else %}
+        <span class="info-value">—</span>
+      {% endif %}
+    </div>
   </div>
 </div>
+
+{% if event.story_name or event.story_text %}
+<div class="event-story-box">
+  {% if event.story_name %}<div class="event-story-title">{{ event.story_name }}</div>{% endif %}
+  {% if event.story_text %}<div class="event-story-text">{{ event.story_text }}</div>{% endif %}
+</div>
+{% endif %}
 
 {% if event.song %}
 {{ section_title('活动歌曲', event.song.band_name or '') }}
@@ -58,17 +107,16 @@
     <div class="song-title">{{ event.song.title }}</div>
     <div class="song-sub">{{ event.song.band_name }}{% if event.song.type_label %} · {{ event.song.type_label }}{% endif %}{% if event.song.composer %} · {{ event.song.composer }}{% endif %}</div>
     <div class="song-diffs">
-      {% for diff in event.song.difficulties %}
-      <span class="mini-diff" style="--diff:{{ diff.color }}">{{ diff.label }} <b>{{ diff.display_level }}</b></span>
-      {% endfor %}
+      {% for diff in event.song.difficulties %}{{ difficulty_chip(diff) }}{% endfor %}
     </div>
   </div>
   <div class="song-side">#{{ event.song.display_id }}{% if event.song.categories %}<br>{{ event.song.categories | join(' · ') }}{% endif %}</div>
 </div>
 {% endif %}
 
+{% if event.member_bonuses or event.support_bonuses or event.rule_bonuses %}
+{{ section_title('活动加成', 'Rank 1 → 满破 · 能力值 / 活动道具') }}
 {% if event.member_bonuses or event.support_bonuses %}
-{{ section_title('活动加成', 'Rank 1 → 满破') }}
 <div class="bonus-grid">
   <div class="bonus-panel">
     <div class="bonus-head"><b>成员卡加成</b><span>{{ event.member_bonuses | length }} 张</span></div>
@@ -77,9 +125,13 @@
       <div class="bonus-thumb">{% if bonus.image_url %}{{ img(bonus.image_url, bonus.image_fallback, bonus.name, '') }}{% else %}★{% endif %}</div>
       <div class="bonus-main">
         <div class="bonus-name" title="{{ bonus.name }}">{{ bonus.name }}</div>
-        <div class="bonus-sub">{{ bonus.sub }}</div>
+        <div class="bonus-sub">{% if bonus.detail_id %}#{{ bonus.detail_id }} · {% endif %}{{ bonus.sub }}</div>
+        <div class="bonus-rates">
+          {% if bonus.parameter_label %}<span class="bonus-rate">能力值 {{ bonus.parameter_label }}</span>{% endif %}
+          {% if bonus.item_label %}<span class="bonus-rate is-item">道具 {{ bonus.item_label }}</span>{% endif %}
+          {% if not bonus.parameter_label and not bonus.item_label and bonus.rate_label %}<span class="bonus-rate">{{ bonus.rate_label }}</span>{% endif %}
+        </div>
       </div>
-      <div class="bonus-rate">{{ bonus.rate_label }}</div>
     </div>
     {% else %}
     <div class="bonus-row"><div class="bonus-sub">暂无成员卡加成</div></div>
@@ -92,43 +144,180 @@
       <div class="bonus-thumb">{% if bonus.image_url %}{{ img(bonus.image_url, bonus.image_fallback, bonus.name, '') }}{% else %}★{% endif %}</div>
       <div class="bonus-main">
         <div class="bonus-name" title="{{ bonus.name }}">{{ bonus.name }}</div>
-        <div class="bonus-sub">{{ bonus.sub }}</div>
+        <div class="bonus-sub">{% if bonus.detail_id %}#{{ bonus.detail_id }} · {% endif %}{{ bonus.sub }}</div>
+        <div class="bonus-rates">
+          {% if bonus.parameter_label %}<span class="bonus-rate">能力值 {{ bonus.parameter_label }}</span>{% endif %}
+          {% if bonus.item_label %}<span class="bonus-rate is-item">道具 {{ bonus.item_label }}</span>{% endif %}
+          {% if not bonus.parameter_label and not bonus.item_label and bonus.rate_label %}<span class="bonus-rate">{{ bonus.rate_label }}</span>{% endif %}
+        </div>
       </div>
-      <div class="bonus-rate">{{ bonus.rate_label }}</div>
     </div>
     {% else %}
     <div class="bonus-row"><div class="bonus-sub">暂无支援卡加成</div></div>
     {% endfor %}
   </div>
 </div>
+{% endif %}
 {% if event.rule_bonuses %}
 <div class="rule-row">
   {% for bonus in event.rule_bonuses %}
   <span class="rule-chip">
-    {% if bonus.icon %}<img class="attr-icon" src="{{ bonus.icon }}" alt="{{ bonus.name }}">{% endif %}
-    <b>{{ bonus.name }}</b><span class="rate">{{ bonus.rate_label }}</span>
+    {% if bonus.icon %}<img class="attr-icon" src="{{ bonus.icon }}" alt="{{ bonus.name }}" onerror="this.style.display='none'">{% endif %}
+    <b>{{ bonus.name }}</b>
+    {% if bonus.parameter_label %}<span class="rate">能力值 {{ bonus.parameter_label }}</span>{% endif %}
+    {% if bonus.item_label %}<span class="rate">道具 {{ bonus.item_label }}</span>{% endif %}
+    {% if not bonus.parameter_label and not bonus.item_label and bonus.rate_label %}<span class="rate">{{ bonus.rate_label }}</span>{% endif %}
   </span>
   {% endfor %}
 </div>
 {% endif %}
 {% endif %}
 
+{% if event.related_gachas %}
+{{ section_title('相关招募', event.related_gachas | length ~ ' 个关联卡池') }}
+<div class="related-grid">
+  {% for gacha in event.related_gachas %}
+  <div class="related-card">
+    <div class="related-thumb">{{ img(gacha.banner_url, gacha.banner_fallback, gacha.name, '') }}</div>
+    <div class="related-main">
+      <div class="related-title">{{ gacha.name }}</div>
+      <div class="related-sub">#{{ gacha.id }} · {{ gacha.status_label }} · {{ gacha.period_label }}</div>
+    </div>
+  </div>
+  {% endfor %}
+</div>
+{% endif %}
+
+{% if event.story_episodes %}
+{{ section_title('活动剧情', event.story_episodes | length ~ ' 话') }}
+<div class="episode-grid">
+  {% for ep in event.story_episodes %}
+  <div class="episode-card">
+    <div class="episode-thumb">{% if ep.banner_url %}{{ img(ep.banner_url, ep.banner_fallback, ep.title, '') }}{% endif %}</div>
+    <div class="episode-main">
+      <div class="episode-title">第 {{ ep.episode_number }} 话 · {{ ep.title }}</div>
+      <div class="episode-sub">{% if ep.event_point %}解锁 {{ ep.event_point | num }} pt{% else %}直接解锁{% endif %}</div>
+    </div>
+  </div>
+  {% endfor %}
+</div>
+{% endif %}
+
+{% if event.missions %}
+{{ section_title('活动任务', event.missions | length ~ ' 项') }}
+<div class="mission-list">
+  {% for mission in event.missions %}
+  <div class="mission-row">
+    <span class="mission-desc">{{ mission.description }}</span>
+    <span class="mission-reward">{{ mission.rewards | join('、') or '—' }}</span>
+  </div>
+  {% endfor %}
+</div>
+{% endif %}
+
 {% if event.point_rewards %}
-{{ section_title('点数奖励', event.point_rewards | length ~ ' 个里程碑') }}
+{{ section_title('活动点数奖励', event.point_rewards | length ~ ' 个里程碑') }}
 <div class="reward-grid">
   {% for reward in event.point_rewards %}
   <div class="reward-row" title="{{ reward.labels | join('、') }}">
     {% if reward.icons %}{{ img(reward.icons[0], '', '', 'reward-icon') }}{% else %}<span class="reward-icon"></span>{% endif %}
     <span class="reward-pt">{{ reward.point_label }}</span>
-    <span class="reward-text">{{ reward.labels | join('、') }}</span>
+    {% if reward.labels | length == 1 and ' ×' in reward.labels[0] %}
+      {% set parts = reward.labels[0].rsplit(' ×', 1) %}
+      <span class="reward-text">{{ parts[0] }}</span>
+      <span class="reward-qty">×{{ parts[1] }}</span>
+    {% else %}
+      <span class="reward-text">{{ reward.labels | join('、') }}</span>
+    {% endif %}
   </div>
   {% endfor %}
 </div>
 {% if event.loop_label %}<div class="reward-note">{{ event.loop_label }}</div>{% endif %}
 {% endif %}
 
+{% if event.box_gacha %}
+{{ section_title('活动 BOX 抽选', '每次消耗 ' ~ (event.box_gacha.cost | num) ~ ' ' ~ (event.box_gacha.item_name or '活动道具')) }}
+<div class="box-grid">
+  {% for box in event.box_gacha.boxes %}
+  <div class="box-card">
+    <div class="box-head"><b>第 {{ box.tier }} 箱</b><span>{{ box.cost | num }}/抽</span></div>
+    {% for item in box.items[:8] %}
+    <div class="box-item">
+      {% if item.icon %}{{ img(item.icon, '', item.name, '') }}{% endif %}
+      <span class="box-item-name">{{ item.name }} ×{{ item.count | num }}</span>
+      <span class="box-item-prob">{{ item.rate_label }}</span>
+    </div>
+    {% endfor %}
+    {% if box.items | length > 8 %}<div class="reward-note">……其余 {{ (box.items | length) - 8 }} 项奖励</div>{% endif %}
+  </div>
+  {% endfor %}
+  {% if event.box_gacha.loop_box %}
+  <div class="box-card">
+    <div class="box-head"><b>循环箱</b><span>{{ event.box_gacha.loop_box.cost | num }}/抽</span></div>
+    {% for item in event.box_gacha.loop_box.items[:8] %}
+    <div class="box-item">
+      {% if item.icon %}{{ img(item.icon, '', item.name, '') }}{% endif %}
+      <span class="box-item-name">{{ item.name }} ×{{ item.count | num }}</span>
+      <span class="box-item-prob">{{ item.rate_label }}</span>
+    </div>
+    {% endfor %}
+    {% if event.box_gacha.loop_box.items | length > 8 %}<div class="reward-note">……其余 {{ (event.box_gacha.loop_box.items | length) - 8 }} 项奖励</div>{% endif %}
+  </div>
+  {% endif %}
+</div>
+{% endif %}
+
+{% if event.ranking_rewards %}
+{{ section_title('活动排名奖励', event.ranking_rewards | length ~ ' 档') }}
+<div class="tier-table">
+  {% for tier in event.ranking_rewards[:12] %}
+  <div class="tier-row">
+    <span class="tier-range">{{ tier.rank_label }}</span>
+    <span class="tier-reward">{{ tier.rewards | join('、') or '—' }}</span>
+  </div>
+  {% endfor %}
+</div>
+{% if event.ranking_rewards | length > 12 %}
+<div class="reward-note">……其余 {{ (event.ranking_rewards | length) - 12 }} 档排名奖励</div>
+{% endif %}
+{% endif %}
+
+{% if event.challenge_songs or event.challenge_boosts %}
+{{ section_title('挑战演出', '挑战曲目 · 激奏任务 · 挑战点倍率') }}
+{% if event.challenge_songs %}
+<div class="skill-stack">
+  {% for cs in event.challenge_songs %}
+  <div class="challenge-song-card">
+    <div class="challenge-head">
+      {% if cs.song %}{{ picture(cs.song.jacket_url, cs.song.jacket_fallback, cs.song.title, '', '♪') }}{% endif %}
+      <div class="song-main">
+        <div class="song-title">{{ cs.song.title if cs.song else ('挑战曲目 #' ~ cs.id) }}</div>
+        <div class="meta-row" style="margin-top:6px">
+          {% if cs.type_label %}{{ attr_chip(cs.type_label, '#0072C2', cs.type_icon) }}{% endif %}
+          {% for mission in cs.missions %}<span class="chip">第 {{ loop.index }} 段：{{ mission }}</span>{% endfor %}
+        </div>
+      </div>
+    </div>
+  </div>
+  {% endfor %}
+</div>
+{% endif %}
+{% if event.challenge_boosts %}
+<div class="boost-table">
+  <div class="boost-row boost-head"><span>消耗挑战点数</span><span>活动 pt 倍率</span><span>演出报酬倍率</span></div>
+  {% for boost in event.challenge_boosts %}
+  <div class="boost-row">
+    <span><b>{{ boost.challenge_point | num }}</b> 点</span>
+    <span>×{{ boost.event_point_rate }}</span>
+    <span>×{{ boost.reward_rate }}</span>
+  </div>
+  {% endfor %}
+</div>
+{% endif %}
+{% endif %}
+
 {% if event.live_rewards or event.challenge_rewards %}
-{{ section_title('演出报酬', '按评价结算') }}
+{{ section_title('演出报酬', '按得分评级结算') }}
 <div class="perf-grid">
   {% if event.live_rewards %}
   <div class="perf-card">

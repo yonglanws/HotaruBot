@@ -14,12 +14,15 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 from bdon.chart import (  # noqa: E402
+    OP_FLICK,
     OP_GUIDE_BEGIN_NORMAL,
     OP_HIDDEN,
+    OP_NORMAL,
     OP_SLIDE_BEGIN,
     OP_SLIDE_CONNECTION,
     OP_SLIDE_END,
     ChartError,
+    Score,
     bar_ticks,
     load_score,
     parse_score,
@@ -30,6 +33,7 @@ from bdon.chartsheet import (  # noqa: E402
     note_value_label,
     rhythm_ticks,
     snap_note_value,
+    song_chart_metrics,
 )
 
 FIXTURES = ROOT / "tests" / ".data" / "charts"
@@ -249,6 +253,130 @@ def test_dense_chart_raises_spacing_instead_of_truncating() -> None:
     assert len(layout.columns) == 8
     assert layout.width == 3052
     assert layout.height < 4100
+
+
+def test_chart_breakdown_skill_coverage_and_gekiso() -> None:
+    score = parse_score(
+        {
+            "events": {
+                "bpm": [{"t": 0, "bpm": 120}],
+                "skill": [0, 1440],
+                "fever": [[0, 1920]],
+            },
+            "notes": [
+                {"t": 24, "pos": 1, "size": 2},
+                {"t": 24, "pos": 4, "size": 2, "crit": True},
+                {"t": 240, "pos": 2, "size": 2, "type": "flick"},
+                {
+                    "type": "long",
+                    "node": [{"t": 480, "pos": 0, "size": 2}, {"t": 720, "pos": 0, "size": 2}],
+                },
+                {
+                    "type": "long",
+                    "node": [
+                        {"t": 960, "pos": 1, "size": 2},
+                        {"t": 1200, "pos": 2, "size": 2},
+                        {"t": 1440, "pos": 3, "size": 2},
+                    ],
+                },
+                {"t": 1680, "pos": 5, "size": 2, "type": "trace"},
+                {"t": 1920, "pos": 6, "size": 2},
+            ],
+        }
+    )
+    breakdown = score.note_breakdown()
+    assert breakdown["total"] == len(score.visible_notes())
+    assert breakdown["tap"] >= 3
+    assert breakdown["flick"] >= 1
+    assert breakdown["hold"] == 2
+    assert breakdown["slide"] == 3
+    assert breakdown["trace"] >= 1
+    assert breakdown["critical"] >= 1
+
+    cov = score.skill_coverage()
+    assert cov is not None and 0.0 < cov <= 1.0
+
+    # Fever window [0ms, 2000ms]:
+    # - tick 24 at 120bpm = 25ms (frame=2, next_ms=floor(3*1000/60)=50, late_ms=25ms).
+    # - tick 1920 at 120bpm = 2000ms (ending tap note at end_ms).
+    perfect_timings = {1: (30.0, 30.0), 10: (30.0, 30.0), 2: (30.0, 30.0), 3: (30.0, 30.0)}
+    segs = score.gekiso_timing(perfect_timings=perfect_timings, just_types={10, 11, 13})
+    assert len(segs) == 1
+    assert segs[0]["notes"] == 10
+    assert segs[0]["max_just"] == 4
+    assert segs[0]["opening"] is not None
+    assert segs[0]["opening"]["notes"] == 2
+    assert segs[0]["opening"]["late_ms"] == 25.0
+    assert segs[0]["ending"] is not None
+    assert segs[0]["ending"]["notes"] == 1
+    assert segs[0]["ending"]["early_ms"] == 30.0
+
+    sheet = build_sheet(score)
+    assert sheet["note_breakdown"] == breakdown
+    assert sheet["skill_count"] == 2
+    assert sheet["skill_coverage"] == cov
+    assert sheet["skill_coverage_label"].endswith("%")
+
+    class _FakeDiff:
+        key = "expert"
+        label = "EX"
+        display_level = "26"
+        notes = breakdown["total"]
+
+    class _FakeSong:
+        gekisou_mission_codes = [1]
+
+    metrics = song_chart_metrics(
+        _FakeSong(),
+        _FakeDiff(),
+        score,
+        perfect_timings=perfect_timings,
+        just_types={10, 11, 13},
+    )
+    assert metrics["difficulty_key"] == "expert"
+    assert metrics["note_breakdown"] == breakdown
+    assert metrics["bars"] >= 1
+    assert metrics["nps"] is not None
+    assert metrics["skill_coverage"] == cov
+    assert len(metrics["gekisou_segments"]) == 1
+    assert metrics["gekisou_segments"][0]["mission_label"] == "连击"
+    assert metrics["gekisou_segments"][0]["opening"] is not None
+    assert metrics["gekisou_segments"][0]["ending"] is not None
+
+
+def test_malformed_chart_raises_chart_error() -> None:
+    import math
+
+    for bad_payload in (
+        {"events": {}, "notes": [{"type": "long", "node": ["not-a-dict", {"t": 100}]}]},
+        {"events": {}, "notes": [{"t": math.nan}]},
+        {"events": {}, "notes": [{"t": math.inf}]},
+    ):
+        try:
+            parse_score(bad_payload)
+        except ChartError:
+            continue
+        raise AssertionError(f"malformed payload accepted: {bad_payload!r}")
+
+
+def test_svg_annotation_label_escaped() -> None:
+    from bdon import chartsheet
+
+    score = parse_score({"events": {"bpm": [{"t": 0, "bpm": 120}]}, "notes": [{"t": 0}]})
+    bars = bar_ticks(score, 2)
+    layout = build_layout(score, bars)
+    original = chartsheet._display_events
+    try:
+        chartsheet._display_events = lambda s, l, c: (
+            [chartsheet.Annotation(0, '<script>alert("x")</script>&', "bpm")]
+            if c.index == 0
+            else []
+        )
+        svg = chartsheet.SheetSvg(score, layout).build()
+    finally:
+        chartsheet._display_events = original
+    assert "<script>" not in svg
+    assert "&lt;script&gt;alert(&quot;x&quot;)&lt;/script&gt;&amp;" in svg
 
 
 if __name__ == "__main__":
