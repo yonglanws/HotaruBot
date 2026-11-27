@@ -176,6 +176,8 @@ class MasterDataManager:
         self._version_lock = asyncio.Lock()
         self._version_cache: tuple[float, dict[str, Any], str] | None = None
         self._tree_lock = asyncio.Lock()
+        self._session: aiohttp.ClientSession | None = None
+        self._close_tasks: set[asyncio.Task[Any]] = set()
 
     @staticmethod
     def _normalize_sources(sources: Iterable[str] | None) -> list[str]:
@@ -297,11 +299,50 @@ class MasterDataManager:
         for key in [item for item in self._datasets if item[0] == region]:
             self._datasets.pop(key, None)
 
+    def _get_session(self) -> aiohttp.ClientSession:
+        if self._session is None or self._session.closed:
+            self._session = aiohttp.ClientSession(
+                connector=aiohttp.TCPConnector(limit=16, ttl_dns_cache=300),
+                timeout=aiohttp.ClientTimeout(total=self.timeout),
+            )
+        return self._session
+
     def close(self) -> None:
         """Clear cached datasets, locks and version metadata on plugin unload."""
         self._datasets.clear()
         self._dataset_locks.clear()
         self._version_cache = None
+        session = self._session
+        self._session = None
+        if session is not None and not session.closed:
+            try:
+                loop = asyncio.get_running_loop()
+            except RuntimeError:
+                loop = None
+            if loop is not None and not loop.is_closed():
+                task = loop.create_task(session.close())
+                self._close_tasks.add(task)
+                task.add_done_callback(self._on_close_task_done)
+
+    def _on_close_task_done(self, task: asyncio.Task[Any]) -> None:
+        self._close_tasks.discard(task)
+        if not task.cancelled():
+            try:
+                task.exception()
+            except Exception:  # noqa: BLE001
+                pass
+
+    async def aclose(self) -> None:
+        """Async close that cleanly closes the pooled HTTP session and caches."""
+        session = self._session
+        self._session = None
+        if session is not None and not session.closed:
+            await session.close()
+        self.close()
+        pending = [task for task in self._close_tasks if not task.done()]
+        if pending:
+            await asyncio.gather(*pending, return_exceptions=True)
+        self._close_tasks.clear()
 
     async def _refresh_warm_datasets(
         self, region: str, warm_keys: list[tuple[str, str]]
@@ -1020,16 +1061,16 @@ class MasterDataManager:
         if extra_headers:
             headers.update(extra_headers)
         timeout = aiohttp.ClientTimeout(total=self.timeout)
-        async with aiohttp.ClientSession(timeout=timeout, headers=headers) as session:
-            async with session.get(url) as response:
-                self._note_github_quota(url, response)
-                if response.status == 304:
-                    return 304, dict(response.headers), b""
-                if response.status != 200:
-                    if is_github_api_source(url) and response.status in {403, 429}:
-                        raise MasterDataError(f"GitHub API 限流 (HTTP {response.status})")
-                    raise MasterDataError(f"HTTP {response.status}")
-                return 200, dict(response.headers), await response.read()
+        session = self._get_session()
+        async with session.get(url, headers=headers, timeout=timeout) as response:
+            self._note_github_quota(url, response)
+            if response.status == 304:
+                return 304, dict(response.headers), b""
+            if response.status != 200:
+                if is_github_api_source(url) and response.status in {403, 429}:
+                    raise MasterDataError(f"GitHub API 限流 (HTTP {response.status})")
+                raise MasterDataError(f"HTTP {response.status}")
+            return 200, dict(response.headers), await response.read()
 
     async def _fetch_bytes(
         self, url: str, extra_headers: dict[str, str] | None = None

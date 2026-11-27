@@ -25,6 +25,8 @@ except ImportError:  # older AstrBot releases type the config as a plain dict
 from astrbot.api.event import AstrMessageEvent, filter
 from astrbot.api.star import Context, Star
 
+from .bdon import aliases as _bdon_aliases
+from .bdon import icons as _bdon_icons
 from .bdon.assets import AssetBuilder, is_public_http_url
 from .bdon.chart import ChartError, Score, load_score
 from .bdon.chartsheet import build_sheet, song_chart_metrics
@@ -270,11 +272,31 @@ class BdonPlugin(Star):
         self._startup_task: asyncio.Task[Any] | None = None
         self._poll_task: asyncio.Task[Any] | None = None
         self._daily_task: asyncio.Task[Any] | None = None
+        self._http_session: aiohttp.ClientSession | None = None
         import weakref
         self._download_locks: weakref.WeakValueDictionary[str, asyncio.Lock] = (
             weakref.WeakValueDictionary()
         )
         self._startup_sync_delay_range: tuple[float, float] = (20.0, 45.0)
+
+    def _get_http_session(self) -> aiohttp.ClientSession:
+        if self._http_session is None or self._http_session.closed:
+            default_timeout = _as_int(self.config.get("image_timeout"), 120)
+            headers = {
+                "User-Agent": (
+                    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+                    "AppleWebKit/537.36 (KHTML, like Gecko) "
+                    "Chrome/124.0 Safari/537.36"
+                ),
+                "Accept": "image/webp,image/png,image/jpeg,image/*;q=0.8",
+                "Referer": "https://bdon.moe/",
+            }
+            self._http_session = aiohttp.ClientSession(
+                connector=aiohttp.TCPConnector(limit=24, ttl_dns_cache=300),
+                timeout=aiohttp.ClientTimeout(total=default_timeout),
+                headers=headers,
+            )
+        return self._http_session
 
     def _download_lock(self, key: str) -> asyncio.Lock:
         lock = self._download_locks.get(key)
@@ -336,11 +358,27 @@ class BdonPlugin(Star):
         self._poll_task = None
         self._daily_task = None
         self._download_locks.clear()
-        close_manager = getattr(self.manager, "close", None)
-        if callable(close_manager):
-            close_manager()
+        if self._http_session is not None and not self._http_session.closed:
+            await self._http_session.close()
+        self._http_session = None
+        aclose_manager = getattr(self.manager, "aclose", None)
+        if callable(aclose_manager):
+            await aclose_manager()
         else:
-            self.manager.invalidate()
+            close_manager = getattr(self.manager, "close", None)
+            if callable(close_manager):
+                result = close_manager()
+                if asyncio.iscoroutine(result):
+                    await result
+            else:
+                self.manager.invalidate()
+        close_renderer = getattr(self.renderer, "close", None)
+        if callable(close_renderer):
+            result = close_renderer()
+            if asyncio.iscoroutine(result):
+                await result
+        _bdon_aliases.clear_cache()
+        _bdon_icons.clear_cache()
         logger.info("[bdon] terminated; tasks cancelled and caches cleared")
 
     async def _run_change_check(self) -> dict[str, Any]:
@@ -1281,25 +1319,14 @@ class BdonPlugin(Star):
         if not is_public_http_url(url):
             logger.warning("[bdon] refusing non-public image URL: %s", url)
             return None
-        timeout = timeout or _as_int(self.config.get("image_timeout"), 120)
-        headers = {
-            "User-Agent": (
-                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
-                "AppleWebKit/537.36 (KHTML, like Gecko) "
-                "Chrome/124.0 Safari/537.36"
-            ),
-            "Accept": "image/webp,image/png,image/jpeg,image/*;q=0.8",
-            "Referer": "https://bdon.moe/",
-        }
+        effective_timeout = timeout or _as_int(self.config.get("image_timeout"), 120)
         try:
-            client_timeout = aiohttp.ClientTimeout(total=timeout)
-            async with aiohttp.ClientSession(
-                timeout=client_timeout, headers=headers
-            ) as session:
-                async with session.get(url) as response:
-                    if response.status != 200:
-                        return None
-                    return await response.read()
+            session = self._get_http_session()
+            client_timeout = aiohttp.ClientTimeout(total=effective_timeout)
+            async with session.get(url, timeout=client_timeout) as response:
+                if response.status != 200:
+                    return None
+                return await response.read()
         except Exception as exc:  # noqa: BLE001 - fall back to the remote URL
             logger.warning("[bdon] image download failed: %s (%s)", url, exc)
             return None
@@ -1328,7 +1355,11 @@ class BdonPlugin(Star):
             png_part = png.with_suffix(".png.part")
             try:
                 with Image.open(path) as image:
-                    image.convert("RGBA").save(png_part, "PNG", optimize=True)
+                    rgba = image.convert("RGBA")
+                    try:
+                        rgba.save(png_part, "PNG", optimize=True)
+                    finally:
+                        rgba.close()
                 os.replace(png_part, png)
             except Exception:
                 _discard(png_part)
