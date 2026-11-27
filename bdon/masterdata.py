@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from collections import OrderedDict
 import json
 import logging
 import os
@@ -114,9 +115,7 @@ def _stage_json_atomic(staging_dir: Path, table: str, payload: Any) -> None:
     part = staging_dir / f"{table}.json.part"
     with part.open("w", encoding="utf-8") as handle:
         json.dump(payload, handle, ensure_ascii=False, separators=(",", ":"))
-    # Re-read the written stage file to verify valid JSON on disk before replace.
-    with part.open("r", encoding="utf-8") as handle:
-        json.load(handle)
+        handle.flush()
     os.replace(part, target)
 
 
@@ -145,26 +144,30 @@ class _GitHubProbe:
 
 
 class MasterDataManager:
+    DEFAULT_MAX_CACHED_DATASETS = 2
+
     def __init__(
         self,
         data_dir: Path,
         asset_base: str,
         sources: Iterable[str] | None = None,
         timeout: int = 60,
+        max_cached_datasets: int = DEFAULT_MAX_CACHED_DATASETS,
     ) -> None:
         self.data_dir = Path(data_dir)
         self.asset_base = asset_base
         self.sources = self._normalize_sources(sources)
         self.timeout = max(10, int(timeout))
+        self._max_cached_datasets = max(1, int(max_cached_datasets))
         # The unauthenticated GitHub API allows 60 requests an hour while a
         # first sync of every server needs more, so once the quota is spent the
         # direct raw mirror takes over until GitHub's reset time; sending
         # requests that are certain to 403 would only slow the sync down.
         self._api_blocked_until = 0.0
         self._api_quota_warned = False
-        # Keyed by (server key, script): cn and tw/hk read the same files but
-        # build separate text variants, so both can be cached at once.
-        self._datasets: dict[tuple[str, str], Dataset] = {}
+        # Bounded LRU cache keyed by (server key, script) to prevent keeping
+        # up to 8 region x script MasterData datasets pinned in RAM simultaneously.
+        self._datasets: OrderedDict[tuple[str, str], Dataset] = OrderedDict()
         self._dataset_locks: dict[tuple[str, str], asyncio.Lock] = {}
         self._sync_locks: dict[str, asyncio.Lock] = {
             key: asyncio.Lock() for key in REGIONS
@@ -241,6 +244,12 @@ class MasterDataManager:
             lock = self._dataset_locks[key] = asyncio.Lock()
         return lock
 
+    def _put_dataset(self, key: tuple[str, str], dataset: Dataset) -> None:
+        self._datasets[key] = dataset
+        self._datasets.move_to_end(key)
+        while len(self._datasets) > self._max_cached_datasets:
+            self._datasets.popitem(last=False)
+
     async def get_dataset(
         self,
         region: str,
@@ -254,6 +263,7 @@ class MasterDataManager:
         key = (region, script)
         async with self._dataset_lock(region, script):
             if not force_sync and key in self._datasets:
+                self._datasets.move_to_end(key)
                 return self._datasets[key]
             if force_sync or not self.has_required_data(region):
                 async with self._sync_locks[region]:
@@ -277,7 +287,7 @@ class MasterDataManager:
                     dataset = await asyncio.to_thread(
                         self._load_dataset, region, script
                     )
-            self._datasets[key] = dataset
+            self._put_dataset(key, dataset)
             return dataset
 
     def invalidate(self, region: str | None = None) -> None:
@@ -286,6 +296,12 @@ class MasterDataManager:
             return
         for key in [item for item in self._datasets if item[0] == region]:
             self._datasets.pop(key, None)
+
+    def close(self) -> None:
+        """Clear cached datasets, locks and version metadata on plugin unload."""
+        self._datasets.clear()
+        self._dataset_locks.clear()
+        self._version_cache = None
 
     async def _refresh_warm_datasets(
         self, region: str, warm_keys: list[tuple[str, str]]
@@ -301,7 +317,7 @@ class MasterDataManager:
                         dataset = await asyncio.to_thread(
                             self._load_dataset, region, script
                         )
-                    self._datasets[key] = dataset
+                    self._put_dataset(key, dataset)
                 except Exception:  # noqa: BLE001 - keep invalidated on rebuild failure
                     self._datasets.pop(key, None)
 
