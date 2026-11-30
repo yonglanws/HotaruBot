@@ -241,6 +241,29 @@ def test_layout_spreads_columns() -> None:
         assert column.end > column.start
 
 
+def _css_rule(source: str, selector: str) -> str:
+    """Returns one template rule's declarations, comments and whitespace removed."""
+    block = source.split(selector + "{", 1)[1].split("}", 1)[0]
+    while "/*" in block:
+        head, _, tail = block.partition("/*")
+        block = head + tail.partition("*/")[2]
+    return "".join(block.split())
+
+
+def test_wide_sheet_page_is_never_clipped() -> None:
+    """The screenshot service clamps its CSS viewport (MAX_VIEWPORT_WIDTH, 4096 by
+    default) while full-page capture still spans the document, so the page has to
+    keep its intrinsic width. Letting it shrink to the viewport (or hiding the
+    panel's horizontal overflow) silently cut the chart's right-hand columns.
+    """
+    base = (ROOT / "bdon" / "templates" / "base.html").read_text(encoding="utf-8")
+    page = _css_rule(base, ".page")
+    assert "max-width:100%" not in page
+    assert "max-width:none" in page
+    chart = (ROOT / "bdon" / "templates" / "chart_preview.html").read_text(encoding="utf-8")
+    assert "overflow:hidden" not in _css_rule(chart, ".chart-panel")
+
+
 def test_dense_chart_raises_spacing_instead_of_truncating() -> None:
     if not (FIXTURES / "chart_0114_0114_03.json").is_file():
         return

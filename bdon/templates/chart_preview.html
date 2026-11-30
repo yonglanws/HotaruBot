@@ -68,7 +68,9 @@
   .chart-panel{
     margin-top:14px;background:#ffffff;border:1px solid var(--outline);
     border-radius:var(--radius-xl);padding:16px 16px 10px;box-shadow:var(--shadow);
-    overflow:hidden;
+    /* No overflow:hidden: the SVG is exactly as wide as the panel's content box,
+       and clipping here silently dropped the last columns whenever the renderer
+       laid the page out narrower than --page-width. */
   }
   .chart-svg{display:block;margin:0 auto;font-family:"MiSansEmbedded","Noto Sans CJK SC","Noto Sans SC","Microsoft YaHei",sans-serif}
   .chart-svg .bar-num{font-size:13.5px;fill:#434e5c}

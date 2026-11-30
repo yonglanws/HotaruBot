@@ -58,9 +58,13 @@
     -webkit-font-smoothing:antialiased;
     background:var(--bg);
   }
-  /* Fixed-width canvas keeps every page consistent and avoids right-side blank bands. */
+  /* Fixed-width canvas keeps every page consistent and avoids right-side blank bands.
+     No max-width:100% here. The screenshot service clamps its CSS viewport
+     (MAX_VIEWPORT_WIDTH, 4096 by default) but still captures the document's full
+     width, so a page that shrinks to the viewport would clip wide content — the
+     chart sheet (1080–6500 px) lost its right-hand columns that way. */
   .page{
-    width:var(--page-width);max-width:100%;margin:0 auto;
+    width:var(--page-width);max-width:none;margin:0 auto;
     padding:18px 20px 14px;
     background:var(--bg);
   }
