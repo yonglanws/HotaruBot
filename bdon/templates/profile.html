@@ -2,7 +2,7 @@
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=1224">
+<meta name="viewport" content="width=1160">
 <title>{{ page_title or '玩家资料 · 汐见萤Bot' }}</title>
 <style>
   :root{
@@ -19,7 +19,7 @@
     -webkit-font-smoothing:antialiased;
   }
   .tabular{font-variant-numeric:tabular-nums}
-  .canvas{position:relative;width:1224px;height:688px;overflow:hidden;background:#0d1118}
+  .canvas{position:relative;width:1160px;height:688px;overflow:hidden;background:#0d1118}
   .bg{position:absolute;width:132%;height:132%;left:-28%;top:-16%;object-fit:cover;object-position:center;filter:saturate(.92) brightness(.92)}
   .bg-empty{position:absolute;inset:0;background:
     radial-gradient(ellipse 780px 520px at 12% 18%, #2a3d55 0%, #121923 62%, #0b0f16 100%)}
@@ -29,20 +29,18 @@
     linear-gradient(90deg,rgba(7,11,18,.78) 0%,rgba(7,11,18,.34) 42%,rgba(7,11,18,.06) 64%,rgba(7,11,18,.02) 100%)}
 
   /* ---------------- left: identity + favorite + deck ---------------- */
-  .left{position:absolute;left:0;top:0;width:476px;height:100%;z-index:2;padding:26px 20px 26px 32px;display:flex;flex-direction:column;color:#fff}
-  .brand{display:inline-flex;align-items:center;gap:8px;font-size:10.5px;font-weight:800;letter-spacing:.20em;color:rgba(255,255,255,.68)}
-  .brand .dot{width:7px;height:7px;border-radius:50%;background:#7ec8ff;box-shadow:0 0 0 4px rgba(126,200,255,.16)}
-  .identity{display:flex;align-items:center;gap:15px;margin-top:22px}
+  .left{position:absolute;left:0;top:0;width:440px;height:100%;z-index:2;padding:26px 18px 26px 28px;display:flex;flex-direction:column;color:#fff}
+  .identity{display:flex;align-items:center;gap:15px;margin-top:2px}
   .avatar{width:84px;height:84px;border-radius:19px;overflow:hidden;border:2px solid rgba(255,255,255,.85);box-shadow:0 10px 24px -10px rgba(0,0,0,.55);flex:0 0 84px;background:#223}
   .avatar img{width:100%;height:100%;object-fit:cover;display:block}
-  .name{font-size:38px;line-height:1.04;font-weight:800;letter-spacing:-.02em;text-shadow:0 2px 16px rgba(0,0,0,.30);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:326px}
-  .sub{margin-top:7px;font-size:12.5px;font-weight:600;color:rgba(255,255,255,.78);letter-spacing:.01em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:326px}
+  .name{font-size:38px;line-height:1.04;font-weight:800;letter-spacing:-.02em;text-shadow:0 2px 16px rgba(0,0,0,.30);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:295px}
+  .sub{margin-top:7px;font-size:12.5px;font-weight:600;color:rgba(255,255,255,.78);letter-spacing:.01em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:295px}
   .sub .sep{margin:0 7px;opacity:.45}
-  .level-row{display:flex;align-items:flex-end;gap:14px;margin-top:16px}
-  .level-badge{display:flex;align-items:baseline;gap:7px;padding:7px 13px 8px;border-radius:11px;background:rgba(255,255,255,.14);border:1px solid rgba(255,255,255,.24);backdrop-filter:blur(10px)}
-  .level-badge .k{font-size:9.5px;font-weight:800;letter-spacing:.14em;color:rgba(255,255,255,.62)}
-  .level-badge .v{font-size:25px;font-weight:800;line-height:1}
-  .exp{font-size:12px;font-weight:600;color:rgba(255,255,255,.70);padding-bottom:4px}
+  .level-row{display:flex;align-items:flex-end;gap:16px;margin-top:18px}
+  .level-badge{display:flex;align-items:baseline;gap:8px;padding:10px 16px 11px;border-radius:13px;background:rgba(255,255,255,.14);border:1px solid rgba(255,255,255,.24);backdrop-filter:blur(10px)}
+  .level-badge .k{font-size:11px;font-weight:800;letter-spacing:.14em;color:rgba(255,255,255,.62)}
+  .level-badge .v{font-size:40px;font-weight:800;line-height:1}
+  .exp{font-size:13px;font-weight:600;color:rgba(255,255,255,.70);padding-bottom:6px}
   .exp b{color:#fff;font-weight:800}
 
   .fav{display:flex;gap:11px;align-items:center;margin-top:17px;padding:9px 10px;border-radius:13px;background:rgba(10,14,21,.42);border:1px solid rgba(255,255,255,.14);backdrop-filter:blur(8px);min-height:95px}
@@ -77,39 +75,44 @@
   .deck-empty{font-size:11px;color:rgba(255,255,255,.55);font-weight:600;padding:10px 2px}
 
   /* ---------------- right: frosted data panel ---------------- */
-  .right{position:absolute;right:0;top:0;width:748px;height:100%;z-index:3;padding:18px 20px 16px;background:rgba(247,248,249,.88);backdrop-filter:blur(30px) saturate(1.12);border-left:1px solid rgba(255,255,255,.55);box-shadow:-24px 0 60px -30px rgba(7,11,18,.45);display:flex;flex-direction:column;gap:10px}
+  .right{position:absolute;right:0;top:0;width:720px;height:100%;z-index:3;padding:16px 18px 16px;background:rgba(247,248,249,.88);backdrop-filter:blur(30px) saturate(1.12);border-left:1px solid rgba(255,255,255,.55);box-shadow:-24px 0 60px -30px rgba(7,11,18,.45);display:flex;flex-direction:column;gap:7px}
 
-  .stats{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:6px}
-  .stat{background:rgba(255,255,255,.86);border:1px solid rgba(221,223,226,.85);border-radius:10px;padding:6px 8px;box-shadow:0 1px 2px rgba(20,26,38,.04);min-width:0}
-  .stat .k{font-size:8.5px;font-weight:800;letter-spacing:.06em;color:var(--faint);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-  .stat .v{margin-top:1px;font-size:16px;font-weight:800;line-height:1.16;letter-spacing:-.01em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-variant-numeric:tabular-nums}
-  .stat .v small{font-size:9px;font-weight:700;color:var(--faint);margin-left:1px}
-
-  .panel{background:rgba(255,255,255,.90);border:1px solid rgba(221,223,226,.85);border-radius:12px;padding:8px 10px;box-shadow:0 1px 2px rgba(20,26,38,.04)}
-  .panel-head{display:flex;align-items:center;gap:8px;margin-bottom:6px}
+  .panel{background:rgba(255,255,255,.90);border:1px solid rgba(221,223,226,.85);border-radius:12px;padding:7px 10px;box-shadow:0 1px 2px rgba(20,26,38,.04)}
+  .panel-head{display:flex;align-items:center;gap:8px;margin-bottom:5px}
   .panel-head .kicker{font-size:9px;font-weight:800;letter-spacing:.16em;color:var(--primary)}
   .panel-head h2{margin:0;font-size:12.5px;font-weight:800}
   .panel-head .spacer{flex:1}
   .panel-head .head-stats{font-size:9.5px;color:var(--muted);font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-  .panel-head .head-stats b{color:var(--text);font-weight:800;font-variant-numeric:tabular-nums}
   .panel-head .head-stats.muted{color:var(--faint)}
 
-  .rank-row{display:grid;grid-template-columns:98px minmax(0,1fr) 50px;gap:7px;align-items:center;padding:4px 0}
-  .rank-row+.rank-row{border-top:1px dashed rgba(221,223,226,.9)}
-  .band-tag{display:flex;align-items:center;gap:5px;min-width:0;font-size:8.8px;font-weight:700;color:var(--muted);letter-spacing:-.01em}
-  .band-tag .band-dot{width:7px;height:7px;border-radius:2px;background:var(--band);flex:0 0 7px}
-  .band-tag span:last-child{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-  .rank-tiles{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:5px}
-  .rank-tile{display:flex;align-items:center;gap:5px;padding:4px 5px;border-radius:8px;background:rgba(248,249,249,.9);border:1px solid rgba(221,223,226,.8);min-width:0}
-  .rank-tile img{width:30px;height:30px;border-radius:50%;object-fit:cover;flex:0 0 30px;background:var(--surface-2)}
-  .rank-main{display:flex;flex-direction:column;min-width:0;line-height:1.08}
-  .rank-name{font-size:9.5px;font-weight:600;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-  .rank-num{font-size:14px;font-weight:800;letter-spacing:-.02em;color:var(--text);font-variant-numeric:tabular-nums}
-  .band-stats{display:flex;flex-direction:column;align-items:flex-end;gap:1px;line-height:1.1;white-space:nowrap}
-  .band-stats span{font-size:8px;font-weight:600;color:var(--faint)}
-  .band-stats b{font-size:10px;font-weight:800;color:var(--muted);font-variant-numeric:tabular-nums}
+  /* per-band: rating / best score / Gekisou Arena */
+  .band-table{display:flex;flex-direction:column}
+  .band-thead,.band-row{display:grid;grid-template-columns:150px repeat(3,minmax(0,1fr));gap:8px;align-items:center}
+  .band-thead{padding:1px 6px 2px;font-size:8.5px;font-weight:800;letter-spacing:.08em;color:var(--faint)}
+  .band-thead span:not(:first-child){text-align:center}
+  .band-row{padding:3px 6px;border-top:1px dashed rgba(221,223,226,.9);min-height:26px}
+  .band-name{display:flex;align-items:center;gap:6px;font-size:10.5px;font-weight:800;color:var(--text);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .band-name i{width:7px;height:7px;border-radius:2px;background:var(--band);flex:0 0 7px}
+  .band-rating{display:flex;align-items:baseline;justify-content:center;gap:5px;font-variant-numeric:tabular-nums}
+  .band-rating b{font-size:17px;font-weight:800;line-height:1;color:var(--text)}
+  .band-rating small{font-size:8.5px;font-weight:700;color:var(--faint)}
+  .band-grade{justify-self:center;display:inline-flex;align-items:center;justify-content:center;min-width:34px;padding:2px 7px;border-radius:5px;font-size:10.5px;font-weight:800;letter-spacing:.02em;background:#eef0f3;color:var(--faint)}
+  .grade-SS{background:#fff4d6;color:#9a6a00}
+  .grade-S{background:#ffe3e7;color:#b31632}
+  .grade-A{background:#fff0d9;color:#a35a00}
+  .grade-B{background:#e2f6ec;color:#087a4b}
+  .grade-C{background:#e0f4f8;color:#0b6b7d}
+  .band-arena{justify-self:center;font-size:10.5px;font-weight:700;color:var(--muted);white-space:nowrap}
 
-  .song-table{display:flex;flex-direction:column;gap:4px}
+  .rank-row{display:flex;align-items:center;gap:8px;padding:3px 0}
+  .rank-row+.rank-row{border-top:1px dashed rgba(221,223,226,.9)}
+  .band-strip{width:3px;height:38px;border-radius:2px;background:var(--band);flex:0 0 3px}
+  .rank-tiles{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:5px;flex:1}
+  .rank-tile{display:flex;align-items:center;justify-content:center;gap:7px;padding:3px 6px;border-radius:8px;background:rgba(248,249,249,.9);border:1px solid rgba(221,223,226,.8);min-width:0;height:44px}
+  .rank-tile img{width:36px;height:36px;border-radius:50%;object-fit:cover;flex:0 0 36px;background:var(--surface-2)}
+  .rank-num{font-size:18px;font-weight:800;letter-spacing:-.02em;color:var(--text);font-variant-numeric:tabular-nums}
+
+  .song-table{display:flex;flex-direction:column;gap:3px}
   .song-thead,.song-trow{display:grid;grid-template-columns:44px repeat(5,minmax(0,1fr));gap:5px;align-items:center}
   .song-thead span{font-size:8.5px;font-weight:800;letter-spacing:.05em;color:var(--faint);text-align:center}
   .song-thead .diff-easy{color:#0e7490}
@@ -118,12 +121,12 @@
   .song-thead .diff-expert{color:#be123c}
   .song-thead .total{color:var(--primary-deep)}
   .song-trow .row-k{font-size:9.5px;font-weight:800;color:var(--muted)}
-  .song-cell{display:flex;align-items:baseline;gap:2px;min-width:0;padding:4px 7px;border-radius:7px;background:
+  .song-cell{display:flex;align-items:baseline;gap:2px;min-width:0;padding:3px 6px;border-radius:7px;background:
     linear-gradient(90deg,color-mix(in srgb,var(--diff) 20%,#ffffff) var(--pct),rgba(248,249,249,.92) var(--pct));
     border:1px solid rgba(221,223,226,.8);font-variant-numeric:tabular-nums;line-height:1.1}
-  .song-cell b{font-size:13.5px;font-weight:800;color:var(--text)}
-  .song-cell i{font-size:9px;font-style:normal;font-weight:600;color:var(--faint)}
-  .song-cell em{margin-left:auto;font-size:8px;font-style:normal;font-weight:700;color:var(--diff-text);white-space:nowrap}
+  .song-cell b{font-size:12.5px;font-weight:800;color:var(--text)}
+  .song-cell i{font-size:8.5px;font-style:normal;font-weight:600;color:var(--faint)}
+  .song-cell em{margin-left:auto;font-size:7.5px;font-style:normal;font-weight:700;color:var(--diff-text);white-space:nowrap}
   .song-cell.total{--diff:#4c9df0;--diff-text:#00528e;background:
     linear-gradient(90deg,color-mix(in srgb,#4c9df0 18%,#ffffff) var(--pct),rgba(248,249,249,.92) var(--pct))}
 
@@ -132,29 +135,6 @@
   .diff-hard{--diff:#f59e0b;--diff-text:#b45309}
   .diff-expert{--diff:#f43f5e;--diff-text:#be123c}
 
-  .level-bands{margin-top:8px;padding-top:7px;border-top:1px dashed rgba(221,223,226,.9)}
-  .level-head{display:flex;align-items:baseline;gap:8px}
-  .level-head .kicker{font-size:8.5px;font-weight:800;letter-spacing:.16em;color:var(--primary)}
-  .level-head .spacer{flex:1}
-  .level-head .high{font-size:9px;color:var(--faint);font-weight:600}
-  .level-head .high b{font-size:11px;color:var(--text);font-weight:800}
-  .level-grid{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:6px;margin-top:5px}
-  .level-band{background:rgba(248,249,249,.9);border:1px solid rgba(221,223,226,.8);border-radius:7px;padding:4px 7px;min-width:0}
-  .level-top{display:flex;align-items:baseline;gap:4px}
-  .level-top .lv{font-size:10.5px;font-weight:800;color:var(--text)}
-  .level-top .lv-count{margin-left:auto;font-size:10px;font-weight:800;color:var(--primary-deep);font-variant-numeric:tabular-nums}
-  .level-track{height:3px;border-radius:2px;background:#e6e8ec;margin-top:3px;overflow:hidden}
-  .level-track span{display:block;height:100%;border-radius:2px;background:var(--primary-container,#4c9df0)}
-  .level-meta{margin-top:2px;font-size:8px;color:var(--faint);font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-
-  .event-strip{margin-top:auto;display:flex;align-items:center;gap:8px;padding:7px 12px;border-radius:9px;
-    background:rgba(255,255,255,.72);border:1px solid rgba(221,223,226,.85);font-size:10px;color:var(--muted);min-width:0}
-  .event-strip .kicker{font-size:8.5px;font-weight:800;letter-spacing:.14em;color:var(--primary);flex:none}
-  .event-strip b{font-size:11px;font-weight:800;color:var(--text);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-  .event-strip .period{font-size:9px;color:var(--faint);white-space:nowrap;flex:none}
-  .event-strip .spacer{flex:1}
-  .event-strip .event-deck{font-size:9.5px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;flex:none;max-width:240px}
-  .event-strip .event-deck b{font-size:10px}
 </style>
 </head>
 <body>
@@ -168,8 +148,6 @@
 
   <!-- LEFT: identity, favorite card, deck -->
   <div class="left">
-    <div class="brand"><span class="dot"></span>OUR NOTES · PLAYER PROFILE</div>
-
     <div class="identity">
       <div class="avatar">
         {% if avatar_face %}<img src="{{ avatar_face }}" alt="" onerror="this.style.display='none'">{% endif %}
@@ -234,15 +212,26 @@
     </div>
   </div>
 
-  <!-- RIGHT: stats, character ranks, song progress -->
+  <!-- RIGHT: band progression, character ranks, song progress -->
   <div class="right">
-    <div class="stats">
-      <div class="stat"><div class="k">收藏</div><div class="v">{{ favorites if favorites is not none else '—' }}</div></div>
-      <div class="stat"><div class="k">资料卡</div><div class="v">{% if profile_card_pages %}{{ profile_card_pages }}<small>页</small>{% else %}—{% endif %}</div></div>
-      <div class="stat"><div class="k">编队综合力</div><div class="v">{{ deck_power | num if deck_power else '—' }}</div></div>
-      <div class="stat"><div class="k">角色均 Rank</div><div class="v">{{ rank_stats.avg if rank_stats.avg is not none else '—' }}</div></div>
-      <div class="stat"><div class="k">角色最高 Rank</div><div class="v">{{ rank_stats.max if rank_stats.max is not none else '—' }}</div></div>
-      <div class="stat"><div class="k">歌曲通关</div><div class="v">{% if song_totals.total %}{{ song_totals.cleared }}<small>/{{ song_totals.total }}</small>{% else %}—{% endif %}</div></div>
+    <div class="panel">
+      <div class="panel-head">
+        <span class="kicker">BAND</span>
+        <h2>乐队评级</h2>
+      </div>
+      <div class="band-table">
+        <div class="band-thead"><span>乐队</span><span>评级</span><span>最高分</span><span>激奏舞台</span></div>
+        {% for band in band_rows %}
+        <div class="band-row" style="--band:{{ band.color }}">
+          <span class="band-name"><i></i>{{ band.name }}</span>
+          <span class="band-rating">
+            {% if band.rating_rank %}<b>{{ band.rating_rank }}</b><small>{{ band.rating | num }}</small>{% else %}<small>—</small>{% endif %}
+          </span>
+          <span class="band-grade{% if band.grade %} grade-{{ band.grade }}{% endif %}">{{ band.grade or '—' }}</span>
+          <span class="band-arena">{{ band.arena or '—' }}</span>
+        </div>
+        {% endfor %}
+      </div>
     </div>
 
     <div class="panel">
@@ -250,23 +239,18 @@
         <span class="kicker">CHARACTER RANK</span>
         <h2>角色 Rank</h2>
         <span class="spacer"></span>
-        <span class="head-stats{% if not has_save %} muted{% endif %}">
-          {% if has_save %}<b>{{ character_count }}</b> 人 · 最高 <b>{{ rank_stats.max if rank_stats.max is not none else '—' }}</b>{% else %}{{ save_note or '绑定存档后显示' }}{% endif %}
-        </span>
+        {% if not has_save %}<span class="head-stats muted">{{ save_note or '绑定存档后显示' }}</span>{% endif %}
       </div>
       {% for band in bands %}
-      <div class="rank-row">
-        <div class="band-tag" style="--band:{{ band.color }}"><span class="band-dot"></span><span>{{ band.name }}</span></div>
+      <div class="rank-row" style="--band:{{ band.color }}">
+        <span class="band-strip"></span>
         <div class="rank-tiles">
           {% for character in band.characters %}
-          <div class="rank-tile">
+          <div class="rank-tile" title="{{ character.full_name }}">
             <img src="{{ character.face }}" alt="{{ character.full_name }}" {% if character.face_fallback %}onerror="this.onerror=null;this.src='{{ character.face_fallback }}'"{% endif %}>
-            <div class="rank-main"><span class="rank-name">{{ character.name }}</span><span class="rank-num">{% if character.rank %}{{ character.rank }}{% else %}—{% endif %}</span></div>
+            <span class="rank-num">{% if character.rank %}{{ character.rank }}{% else %}—{% endif %}</span>
           </div>
           {% endfor %}
-        </div>
-        <div class="band-stats">
-          {% if band.avg is not none %}<span>均 <b>{{ band.avg }}</b></span><span>最高 <b>{{ band.max }}</b></span>{% else %}<span>—</span>{% endif %}
         </div>
       </div>
       {% endfor %}
@@ -277,9 +261,7 @@
         <span class="kicker">SONG PROGRESS</span>
         <h2>歌曲达成</h2>
         <span class="spacer"></span>
-        <span class="head-stats{% if not has_save %} muted{% endif %}">
-          {% if has_save %}通关 <b>{{ song_totals.cleared }}</b>/{{ song_totals.total }} · FC <b>{{ song_totals.fc }}</b> · AP <b>{{ song_totals.ap }}</b>{% else %}{{ save_note or '绑定存档后显示' }}{% endif %}
-        </span>
+        {% if not has_save %}<span class="head-stats muted">{{ save_note or '绑定存档后显示' }}</span>{% endif %}
       </div>
       {% if has_save %}
       <div class="song-table">
@@ -310,36 +292,9 @@
           <span class="song-cell total" style="--pct:{{ song_totals.ap_pct }}%"><b>{{ song_totals.ap }}</b><i>/{{ song_totals.total }}</i><em>{{ song_totals.ap_pct }}%</em></span>
         </div>
       </div>
-      {% if song_level_bands %}
-      <div class="level-bands">
-        <div class="level-head">
-          <span class="kicker">LEVEL RANGE</span>
-          <span class="spacer"></span>
-          <span class="high">最高通关 <b>{{ highest_cleared or '—' }}</b></span>
-        </div>
-        <div class="level-grid" style="grid-template-columns:repeat({{ song_level_bands | length }},minmax(0,1fr))">
-          {% for band in song_level_bands %}
-          <div class="level-band">
-            <div class="level-top"><span class="lv">{{ band.label }}</span><span class="lv-count">{{ band.cleared }}/{{ band.total }}</span></div>
-            <div class="level-track"><span style="width:{{ band.cleared_pct }}%"></span></div>
-            <div class="level-meta">FC {{ band.fc }} · AP {{ band.ap }}</div>
-          </div>
-          {% endfor %}
-        </div>
-      </div>
-      {% endif %}
       {% endif %}
     </div>
 
-    {% if event_name %}
-    <div class="event-strip">
-      <span class="kicker">CURRENT EVENT</span>
-      <b>{{ event_name }}</b>
-      {% if event_period %}<span class="period">{{ event_period }}</span>{% endif %}
-      <span class="spacer"></span>
-      {% if deck %}<span class="event-deck">编队 <b>{{ deck.name }}</b></span>{% endif %}
-    </div>
-    {% endif %}
   </div>
 </div>
 </body>

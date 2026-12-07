@@ -255,6 +255,166 @@ def extract_song_progress(player: dict[str, Any]) -> dict[tuple[int, str], int]:
     return result
 
 
+@dataclass(frozen=True)
+class OwnedCard:
+    """One member/support card as the save describes it (no raw rows kept)."""
+
+    master_id: int
+    exp: int
+    awake: int = 0
+    rank: int = 0
+
+
+HIGH_SCORE_KEYS: dict[str, tuple[str, ...]] = {
+    "easy": ("_highScoreOnEasy", "_highScoreEasy"),
+    "normal": ("_highScoreOnNormal", "_highScoreNormal"),
+    "hard": ("_highScoreOnHard", "_highScoreHard"),
+    "expert": ("_highScoreOnExpert", "_highScoreExpert"),
+}
+
+
+def extract_high_scores(player: dict[str, Any]) -> dict[int, int]:
+    """``music master id`` -> the best score across its difficulties."""
+    result: dict[int, int] = {}
+    for list_key in SONG_LIST_KEYS:
+        entries = player.get(list_key)
+        if not isinstance(entries, list):
+            continue
+        for entry in entries:
+            if not isinstance(entry, dict):
+                continue
+            song_id = _int(_first_present(entry, *SONG_ID_KEYS))
+            if song_id <= 0:
+                continue
+            score = _int(_first_present(entry, "_highScore", "highScore"))
+            for keys in HIGH_SCORE_KEYS.values():
+                score = max(score, _int(_first_present(entry, *keys)))
+            if score > 0:
+                result[song_id] = max(result.get(song_id, 0), score)
+    return result
+
+
+def extract_top_high_score_ratings(player: dict[str, Any]) -> dict[int, int]:
+    """``_topHighScoreRatings`` -> ``music master id`` -> its rating value."""
+    entries = player.get("_topHighScoreRatings")
+    result: dict[int, int] = {}
+    if not isinstance(entries, list):
+        return result
+    for entry in entries:
+        if not isinstance(entry, dict):
+            continue
+        song_id = _int(
+            _first_present(
+                entry,
+                "_mstLiveMusicId",
+                "_liveMusicId",
+                "_musicId",
+                "_masterId",
+            )
+        )
+        rating = _int(_first_present(entry, "_highScoreRating", "_rating"))
+        if song_id > 0 and rating > 0:
+            result[song_id] = max(result.get(song_id, 0), rating)
+    return result
+
+
+def extract_owned_cards(
+    player: dict[str, Any], key: str, with_awake: bool
+) -> list[OwnedCard]:
+    """Current member/support cards, de-duplicated by master id."""
+    entries = player.get(key)
+    result: dict[int, OwnedCard] = {}
+    if not isinstance(entries, list):
+        return []
+    for entry in entries:
+        if not isinstance(entry, dict):
+            continue
+        master_id = _int(_first_present(entry, "_masterId", "_id"))
+        if master_id <= 0:
+            continue
+        exp = _int(entry.get("_exp"))
+        awake = _int(entry.get("_awakeCount")) if with_awake else 0
+        rank = _int(entry.get("_rank"))
+        previous = result.get(master_id)
+        if previous is None:
+            result[master_id] = OwnedCard(master_id, exp, awake, rank)
+        else:
+            result[master_id] = OwnedCard(
+                master_id,
+                max(previous.exp, exp),
+                max(previous.awake, awake),
+                max(previous.rank, rank),
+            )
+    return [result[key] for key in sorted(result)]
+
+
+def extract_arena_progress(
+    player: dict[str, Any],
+) -> tuple[dict[int, int], dict[int, int]]:
+    """Per-band arena rank / LP when the save happens to carry an arena block.
+
+    Arena progress is normally server-side; the public profile API and the
+    saves seen so far do not include it.  Read any ``*arena*`` list/dict
+    defensively so a future export starts working without a schema change.
+    """
+    ranks: dict[int, int] = {}
+    points: dict[int, int] = {}
+
+    def take(row: dict[str, Any], band_hint: Any = None) -> None:
+        band_id = _int(
+            _first_present(
+                row,
+                "_bandId",
+                "_bandID",
+                "_leagueId",
+                "_arenaLeagueId",
+                "_masterId",
+            )
+        )
+        if band_id <= 0:
+            band_id = _int(band_hint)
+        if band_id <= 0:
+            return
+        rank = _int(
+            _first_present(row, "_rank", "_rankId", "_arenaRank", "_leagueRank")
+        )
+        value = _int(
+            _first_present(row, "_lp", "_point", "_arenaPoint", "_leaguePoint")
+        )
+        if rank > 0:
+            ranks[band_id] = max(ranks.get(band_id, 0), rank)
+        if value > 0:
+            points[band_id] = max(points.get(band_id, 0), value)
+
+    for key, value in player.items():
+        if "arena" not in str(key).lower():
+            continue
+        if isinstance(value, list):
+            for row in value:
+                if isinstance(row, dict):
+                    take(row)
+        elif isinstance(value, dict):
+            take(value)
+            for band_key, row in value.items():
+                if isinstance(row, dict):
+                    take(row, band_key)
+    return ranks, points
+
+
+def extract_mission_stage_counts(player: dict[str, Any]) -> dict[int, int]:
+    """``_missionLiveStages`` rows per band (0 = rows without a band id)."""
+    entries = player.get("_missionLiveStages")
+    counts: dict[int, int] = {}
+    if not isinstance(entries, list):
+        return counts
+    for entry in entries:
+        if not isinstance(entry, dict):
+            continue
+        band_id = _int(_first_present(entry, "_bandId", "_bandID"))
+        counts[band_id or 0] = counts.get(band_id or 0, 0) + 1
+    return counts
+
+
 @dataclass
 class SaveSummary:
     """The small, cacheable answer; the raw player object is not part of it."""
@@ -262,6 +422,13 @@ class SaveSummary:
     character_exps: dict[int, int]
     character_ranks: dict[int, int]
     song_progress: dict[tuple[int, str], int]
+    high_scores: dict[int, int] = field(default_factory=dict)
+    top_high_score_ratings: dict[int, int] = field(default_factory=dict)
+    member_cards: list[OwnedCard] = field(default_factory=list)
+    support_cards: list[OwnedCard] = field(default_factory=list)
+    arena_ranks: dict[int, int] = field(default_factory=dict)
+    arena_lp: dict[int, int] = field(default_factory=dict)
+    mission_stage_counts: dict[int, int] = field(default_factory=dict)
     fetched_at: float = 0.0
     issues: list[str] = field(default_factory=list)
 
@@ -284,10 +451,18 @@ def build_summary(
             rank = rank_for_exp(rows, exps.get(character_id, 0))
             if rank is not None:
                 ranks[character_id] = rank
+    arena_ranks, arena_lp = extract_arena_progress(player)
     return SaveSummary(
         character_exps=exps,
         character_ranks=ranks,
         song_progress=extract_song_progress(player),
+        high_scores=extract_high_scores(player),
+        top_high_score_ratings=extract_top_high_score_ratings(player),
+        member_cards=extract_owned_cards(player, "_memberCards", True),
+        support_cards=extract_owned_cards(player, "_supportCards", False),
+        arena_ranks=arena_ranks,
+        arena_lp=arena_lp,
+        mission_stage_counts=extract_mission_stage_counts(player),
     )
 
 
