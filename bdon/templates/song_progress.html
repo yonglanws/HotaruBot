@@ -1,0 +1,122 @@
+{% extends "base.html" %}
+{% from "_macros.html" import section_title %}
+
+{% block styles %}
+  .progress-hero{
+    margin-top:2px;padding:22px 26px;border-radius:var(--radius-xl);position:relative;overflow:hidden;
+    background:var(--surface);border:1px solid var(--outline);box-shadow:var(--shadow);
+  }
+  .progress-hero-bar{position:relative;padding-left:18px}
+  .progress-hero-bar::before{
+    content:"";position:absolute;top:2px;bottom:2px;left:0;width:6px;border-radius:3px;
+    background:linear-gradient(to bottom,var(--accent) 0 64%,#4c9df0 64% 100%);
+  }
+  .progress-kicker{font-size:13px;letter-spacing:.08em;color:var(--primary);font-weight:600}
+  .progress-title{font-size:32px;font-weight:600;line-height:1.2;margin-top:4px}
+  .progress-sub{font-size:16px;color:var(--muted);margin-top:6px}
+  .progress-sub b{color:var(--text);font-weight:600}
+  .progress-summary{display:flex;flex-wrap:wrap;gap:8px;margin-top:14px}
+  .progress-summary span{
+    padding:5px 12px;border-radius:999px;background:var(--primary-soft);
+    color:var(--primary-deep);font-size:14px;font-weight:500;font-variant-numeric:tabular-nums;
+  }
+  .progress-summary b{font-weight:600;font-size:15px;margin-left:3px}
+  .progress-grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;margin-top:14px}
+  .progress-card{
+    border-radius:var(--radius-md);padding:12px 14px 13px;min-width:0;
+    background:var(--diff-bg,var(--surface-low));border:1px solid var(--diff-border,var(--outline));
+  }
+  .progress-card .head{display:flex;align-items:center;gap:6px;font-size:15px;font-weight:600;color:var(--diff-text,var(--text))}
+  .progress-card .head .diff-dot{width:8px;height:8px;border-radius:50%;background:var(--diff);flex:0 0 8px}
+  .progress-card .head span:last-child{margin-left:auto;font-size:13px;color:var(--muted);font-weight:500}
+  .progress-card .total{font-size:27px;font-weight:600;line-height:1.15;color:var(--diff-text,var(--text));font-variant-numeric:tabular-nums;margin-top:3px}
+  .progress-card .total small{font-size:13px;color:var(--faint);font-weight:500;margin-left:3px}
+  .progress-card .rows{margin-top:8px}
+  .progress-line{display:grid;grid-template-columns:38px minmax(0,1fr) 66px;gap:7px;align-items:center;margin-top:5px}
+  .progress-line .k{font-size:13px;font-weight:600;color:var(--muted)}
+  .progress-line .v{font-size:14px;font-weight:600;text-align:right;font-variant-numeric:tabular-nums;color:var(--text)}
+  .progress-line .v small{font-size:12px;color:var(--faint);font-weight:500}
+  .progress-line .track{height:6px;border-radius:999px;background:color-mix(in srgb,var(--diff) 14%, #ffffff);overflow:hidden}
+  .progress-line .track span{display:block;height:100%;border-radius:999px;background:var(--diff)}
+  .level-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:0 18px;align-items:start}
+  .level-table{background:var(--surface);border:1px solid var(--outline);border-radius:var(--radius-lg);padding:4px 16px 6px;box-shadow:var(--shadow-soft);min-width:0}
+  .level-row{display:grid;grid-template-columns:58px repeat(4,minmax(0,1fr)) 62px;gap:6px;align-items:center;padding:6px 0;border-bottom:1px solid var(--outline-soft);font-size:13.5px}
+  .level-row:last-child{border-bottom:0}
+  .level-head{padding:8px 0 6px;font-size:12.5px;color:var(--faint);border-bottom:1px solid var(--outline)}
+  .level-head>div:nth-child(n+2){text-align:right}
+  .level-badge{display:inline-flex;align-items:center;justify-content:center;height:24px;min-width:48px;padding:0 7px;border-radius:6px;background:var(--surface-2);border:1px solid var(--outline);font-weight:600;font-variant-numeric:tabular-nums;color:var(--text)}
+  .level-count{text-align:right;color:var(--muted);font-variant-numeric:tabular-nums}
+  .level-count b{color:var(--text);font-weight:600}
+  .level-rate{text-align:right;font-weight:600;color:var(--primary-deep);font-variant-numeric:tabular-nums}
+  .progress-note{font-size:14.5px;color:var(--muted);margin-top:11px;line-height:1.6}
+  .progress-note b{color:var(--primary);font-weight:600}
+{% endblock %}
+
+{% block content %}
+<section class="progress-hero">
+  <div class="progress-hero-bar">
+    <div class="progress-kicker">SONG PROGRESS · 存档解析</div>
+    <h1 class="progress-title">歌曲达成</h1>
+    <div class="progress-sub"><b>{{ player_name }}</b> · ID {{ profile_id }} · {{ region.label }}</div>
+  </div>
+  <div class="progress-summary">
+    <span>已通关 <b>{{ summary.cleared }}</b> / {{ summary.total }} 谱面</span>
+    <span>Full Combo <b>{{ summary.full_combo }}</b></span>
+    <span>All Perfect <b>{{ summary.all_perfect }}</b></span>
+    <span>更新 <b>{{ dt }}</b></span>
+  </div>
+  <div class="progress-grid">
+    {% for key, item in summary.by_difficulty.items() %}
+    <div class="progress-card diff-{{ key }}">
+      <div class="head"><span class="diff-dot"></span><b>{{ key | upper }}</b><span>{{ item.total }} 谱面</span></div>
+      <div class="total">{{ item.cleared }}<small>/ {{ item.total }} 通关</small></div>
+      <div class="rows">
+        <div class="progress-line">
+          <span class="k">通关</span>
+          <span class="track"><span style="width:{{ (item.cleared / item.total * 100) | round(1) if item.total else 0 }}%"></span></span>
+          <span class="v">{{ item.cleared }}<small>/{{ item.total }}</small></span>
+        </div>
+        <div class="progress-line">
+          <span class="k">FC</span>
+          <span class="track"><span style="width:{{ (item.full_combo / item.total * 100) | round(1) if item.total else 0 }}%"></span></span>
+          <span class="v">{{ item.full_combo }}<small>/{{ item.total }}</small></span>
+        </div>
+        <div class="progress-line">
+          <span class="k">AP</span>
+          <span class="track"><span style="width:{{ (item.all_perfect / item.total * 100) | round(1) if item.total else 0 }}%"></span></span>
+          <span class="v">{{ item.all_perfect }}<small>/{{ item.total }}</small></span>
+        </div>
+      </div>
+    </div>
+    {% endfor %}
+  </div>
+</section>
+
+{{ section_title('按等级统计', '仅统计已发布谱面') }}
+{% set half = (summary.levels | length + 1) // 2 %}
+<div class="level-grid">
+  {% for column in [summary.levels[:half], summary.levels[half:]] %}
+  <div class="level-table">
+    <div class="level-row level-head">
+      <div>等级</div><div>谱面</div><div>通关</div><div>FC</div><div>AP</div><div>通关率</div>
+    </div>
+    {% for level in column %}
+    <div class="level-row">
+      <div><span class="level-badge">Lv.{{ level.level }}</span></div>
+      <div class="level-count"><b>{{ level.total }}</b></div>
+      <div class="level-count"><b>{{ level.cleared }}</b></div>
+      <div class="level-count"><b>{{ level.full_combo }}</b></div>
+      <div class="level-count"><b>{{ level.all_perfect }}</b></div>
+      <div class="level-rate">{{ (level.cleared / level.total * 100) | round(1) if level.total else 0 }}%</div>
+    </div>
+    {% endfor %}
+  </div>
+  {% endfor %}
+</div>
+<p class="progress-note">数据来自你授权的存档，只解析角色 Rank 与歌曲达成，原始存档不会落盘或写入日志。歌曲数量以当前 MasterData 中已发布的谱面为准。</p>
+{% endblock %}
+
+{% block footer %}
+<span><b>汐见萤Bot</b> · {{ region.label }} · 歌曲进度 · 数据来自授权存档</span>
+<span class="right">Designed by 慵懒午睡</span>
+{% endblock %}

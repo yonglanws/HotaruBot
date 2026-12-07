@@ -11,6 +11,8 @@
 {% set has_gekisou_2 = support.skills | selectattr('label', 'equalto', '激奏支援技能 2') | list %}
 {% block styles %}
   .mat-pill img{width:32px;height:20px;flex:0 0 32px;object-fit:cover;border-radius:4px}
+  .diary-panel{flex:1;min-height:0;display:flex;flex-direction:column}
+  .diary-text{font-size:12.5px;line-height:1.7;color:var(--muted);white-space:pre-line}
 {% endblock %}
 {% block content %}
 <div class="detail-grid">
@@ -35,6 +37,12 @@
         </span>
         {% endfor %}
       </div>
+    </div>
+    {% endif %}
+    {% if support.diary %}
+    <div class="side-panel diary-panel">
+      <div class="side-title">卡面手帐</div>
+      <div class="diary-text">{{ support.diary }}</div>
     </div>
     {% endif %}
   </div>
@@ -99,11 +107,6 @@
   {% endif %}
   {% endfor %}
 </div>
-{% endif %}
-
-{% if support.diary %}
-{{ section_title('卡面手帐', 'SNAP DIARY') }}
-<div class="story-panel">{{ support.diary }}</div>
 {% endif %}
 
 {% if support.skills %}

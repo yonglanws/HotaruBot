@@ -197,6 +197,8 @@ class Character:
     face_fallback: str
     search_names: str = ""
     sub_color: str = "#FFFFFF"
+    display_order: int = 0
+    is_non_playable: bool = False
 
 
 @dataclass
@@ -1663,7 +1665,9 @@ class DatasetBuilder:
                 continue
             band_id = int(row.get("_bandID") or 0)
             band = self.bands.get(band_id)
-            face, face_fb = self.assets.character_face(character_id)
+            face, face_fb = self.assets.derivative(
+                f"Character/Image/{character_id}/character_face_icon"
+            )
             name_text_id = str(row.get("_nameTextID") or "")
             short_text_id = str(row.get("_shortNameTextID") or "")
             result[character_id] = Character(
@@ -1676,6 +1680,8 @@ class DatasetBuilder:
                 sub_color=(row.get("_subColorCode") or "#FFFFFF").strip(),
                 face_url=face,
                 face_fallback=face_fb,
+                display_order=int(row.get("_displayOrder") or 0),
+                is_non_playable=bool(row.get("_isNonPlayable")),
                 search_names=(
                     f"{self.all_text(name_text_id)} {self.all_text(short_text_id)}"
                     f" {' '.join(character_aliases(character_id))}"

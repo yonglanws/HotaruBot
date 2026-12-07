@@ -27,13 +27,14 @@ logger = logging.getLogger("astrbot")
 # background. See AstrBotRenderService._options.
 MIN_VIEWPORT_HEIGHT = 200
 
-# The bundled MiSans face, embedded into every page. The t2i service renders a
-# detached document, so a font file on disk is unreachable from the page; the
-# face has to travel inside it. ``tests/build_font.py`` regenerates the subset
-# (only the glyphs the templates and masterdata can display) and writes the
-# base64 payload next to it.
-FONT_FAMILY = "MiSansEmbedded"
-FONT_B64_FILE = "misans-subset.b64.txt"
+# The bundled Noto Sans SC variable face, embedded into every page. The t2i
+# service renders a detached document, so a font file on disk is unreachable
+# from the page; the face has to travel inside it. ``tests/build_font.py``
+# regenerates the WOFF2 subset (only the glyphs the templates and masterdata can
+# display) and writes the base64 payload next to it. Keeping the variable wght
+# axis means 600-800 headings stay true instead of synthetic bold.
+FONT_FAMILY = "NotoSansSCEmbedded"
+FONT_B64_FILE = "noto-subset.b64.txt"
 
 
 def _load_font_face(package_dir: Path) -> str:
@@ -52,7 +53,7 @@ def _load_font_face(package_dir: Path) -> str:
 
 
 def _inject_font_face(html: str, payload: str) -> str:
-    """Prepends an ``@font-face`` rule so the page renders with MiSans.
+    """Prepends an ``@font-face`` rule so the page renders with Noto Sans SC.
 
     Injected before ``</head>`` (or at the top of the document) so it wins over
     the generic families the stylesheet lists as fallbacks. ``font-display:
@@ -60,8 +61,8 @@ def _inject_font_face(html: str, payload: str) -> str:
     """
     rule = (
         f"<style>@font-face{{font-family:'{FONT_FAMILY}';"
-        f"src:url(data:font/ttf;base64,{payload}) format('truetype');"
-        f"font-weight:400 700;font-style:normal;font-display:block}}</style>"
+        f"src:url(data:font/woff2;base64,{payload}) format('woff2');"
+        f"font-weight:100 900;font-style:normal;font-display:block}}</style>"
     )
     lowered = html.lower()
     index = lowered.find("</head>")
@@ -429,7 +430,7 @@ class PageRenderer:
         self._template_dir = Path(template_dir)
         self._env: Environment | None = None
         self.service = service
-        # Defer reading the ~1.1 MB embedded base64 font until first render so
+        # Defer reading the ~1.5 MB embedded base64 font until first render so
         # plugin initialization/hot-reload does not churn large heap blocks.
         self._font_package_dir = self._template_dir.parent
         self._font_face: str | None = None

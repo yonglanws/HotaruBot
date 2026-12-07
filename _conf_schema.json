@@ -52,6 +52,58 @@
     "slider": { "min": 10, "max": 300, "step": 5 },
     "hint": "单个 MasterData JSON 表（如 MasterText）较大，网络较慢时可适当调高。"
   },
+  "moenotes_client_id": {
+    "description": "MoeNotes Open Platform Client ID",
+    "type": "string",
+    "default": "",
+    "hint": "在 https://bdon.moe/open-platform 创建应用后获得。用于「绑定存档」回复里的授权邀请链接 https://bdon.moe/account?invite=<CLIENT_ID>；不填只影响邀请链接的自动拼接。"
+  },
+  "moenotes_client_secret": {
+    "description": "MoeNotes Open Platform Secret",
+    "type": "string",
+    "default": "",
+    "hint": "玩家资料 / 存档功能的唯一凭据，只保存在服务端。请勿提交仓库或发到群里；留空时「查资料」「绑定存档」不可用。"
+  },
+  "moenotes_api_base": {
+    "description": "Open Platform 接口地址",
+    "type": "string",
+    "default": "https://passport.bdon.moe/api/open/v1",
+    "hint": "一般无需修改。玩家资料、资料卡图片与存档下载都走这个地址。"
+  },
+  "moenotes_timeout": {
+    "description": "Open Platform 请求超时（秒）",
+    "type": "int",
+    "default": 25,
+    "slider": { "min": 5, "max": 120, "step": 5 },
+    "hint": "单次资料或存档请求的超时；存档最大 8 MiB，网络较慢时可调高。"
+  },
+  "profile_cache_minutes": {
+    "description": "玩家资料缓存时间（分钟）",
+    "type": "int",
+    "default": 10,
+    "slider": { "min": 1, "max": 60, "step": 1 },
+    "hint": "同一资料与资料卡背景在该时间内复用，避免重复调用 Open Platform（限流 100 次/分钟）。"
+  },
+  "save_cache_minutes": {
+    "description": "存档解析缓存时间（分钟）",
+    "type": "int",
+    "default": 10,
+    "slider": { "min": 1, "max": 60, "step": 1 },
+    "hint": "角色 Rank 与歌曲达成只在内存中缓存解析结果，不保存原始存档；重新查询前可等待该时间或重启插件。"
+  },
+  "profile_cooldown_seconds": {
+    "description": "玩家资料指令冷却（秒）",
+    "type": "int",
+    "default": 10,
+    "slider": { "min": 0, "max": 120, "step": 5 },
+    "hint": "同一用户两次「查资料 / 查歌曲进度」之间的最小间隔，0 表示不限制。"
+  },
+  "profile_public_card_fallback": {
+    "description": "资料卡背景使用公开榜线兜底",
+    "type": "bool",
+    "default": true,
+    "hint": "Open Platform 资料卡接口不可用时，尝试用 api.bdon.moe 的公开榜线图片作背景；只影响背景，不影响资料数据。"
+  },
   "asset_base": {
     "description": "游戏素材站点",
     "type": "string",
