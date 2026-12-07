@@ -1,33 +1,51 @@
-"""Rebuilds the MiSans subset embedded into rendered pages.
+"""Rebuilds the Noto Sans SC subset embedded into rendered pages.
 
 The t2i service renders a detached HTML document, so the plugin cannot point it
 at a font file on disk; the font has to travel inside the page. Shipping the
-full 7.8 MB face would bloat every render request, so this script keeps only the
-glyphs the plugin can actually display:
+full 17 MB variable face would bloat every render request, so this script keeps
+only the glyphs the plugin can actually display:
 
 * every literal character in the Jinja2 templates,
 * every string that can reach a page from masterdata (titles, names, skill text),
 * the character alias table,
 * the punctuation, symbols and full-width forms the UI draws itself.
 
+The source is the Noto Sans SC variable font (wght 100-900), which is the face
+the original profile-card mockup rendered with. Keep the ``wght`` axis and the
+``gvar`` table so 600-800 weights stay true instead of synthetic.
+
 Usage (from the plugin directory):
     python tests/build_font.py
 
-Writes res/misans-subset.ttf and res/misans-subset.b64.txt.
+The source is looked up in ``$NOTO_SANS_SC``, ``res/NotoSansSC-VF.ttf``, the
+Windows font directory, and the usual Linux font directories. Download it from
+https://github.com/notofonts/noto-cjk (Sans/Variable/TTF/Subset) if missing.
+
+Writes res/noto-subset.woff2 and res/noto-subset.b64.txt.
 """
 
 from __future__ import annotations
 
 import base64
 import json
+import os
 import re
 import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-SOURCE_FONT = ROOT / "res" / "font.ttf"
-OUTPUT_FONT = ROOT / "res" / "misans-subset.ttf"
-OUTPUT_B64 = ROOT / "res" / "misans-subset.b64.txt"
+OUTPUT_FONT = ROOT / "res" / "noto-subset.woff2"
+OUTPUT_B64 = ROOT / "res" / "noto-subset.b64.txt"
+
+SOURCE_CANDIDATES = [
+    Path(os.environ.get("NOTO_SANS_SC", "")) if os.environ.get("NOTO_SANS_SC") else None,
+    ROOT / "res" / "NotoSansSC-VF.ttf",
+    Path("C:/Windows/Fonts/NotoSansSC-VF.ttf"),
+    Path.home() / ".fonts" / "NotoSansSC-VF.ttf",
+    Path("/usr/share/fonts/truetype/noto/NotoSansSC-VF.ttf"),
+    Path("/usr/share/fonts/opentype/noto/NotoSansSC-VF.ttf"),
+    Path("/usr/local/share/fonts/NotoSansSC-VF.ttf"),
+]
 
 TEMPLATE_DIR = ROOT / "bdon" / "templates"
 ALIAS_FILE = ROOT / "res" / "character_aliases.json"
@@ -93,7 +111,14 @@ def collect_characters() -> set[str]:
     return characters
 
 
-def build() -> tuple[int, int]:
+def find_source_font() -> Path | None:
+    for candidate in SOURCE_CANDIDATES:
+        if candidate is not None and candidate.is_file():
+            return candidate
+    return None
+
+
+def build(source: Path) -> tuple[int, int]:
     from fontTools import subset
     from fontTools.subset import Options, Subsetter
 
@@ -108,11 +133,15 @@ def build() -> tuple[int, int]:
     options.recalc_timestamp = False
     options.drop_tables = ["DSIG"]
 
-    font = subset.load_font(str(SOURCE_FONT), options)
+    font = subset.load_font(str(source), options)
     subsetter = Subsetter(options=options)
     subsetter.populate(text=text)
     subsetter.subset(font)
-    subset.save_font(font, str(OUTPUT_FONT), options)
+    # ``subset.save_font`` ignores the flavor set on the TTFont, so save the
+    # WOFF2 (Brotli) directly: it is ~2.3x smaller than the raw TTF subset and
+    # keeps the variable wght axis.
+    font.flavor = "woff2"
+    font.save(str(OUTPUT_FONT))
 
     encoded = base64.b64encode(OUTPUT_FONT.read_bytes()).decode("ascii")
     OUTPUT_B64.write_text(encoded, encoding="ascii")
@@ -120,10 +149,16 @@ def build() -> tuple[int, int]:
 
 
 def main() -> int:
-    if not SOURCE_FONT.is_file():
-        print(f"missing source font: {SOURCE_FONT}", file=sys.stderr)
+    source = find_source_font()
+    if source is None:
+        print(
+            "missing Noto Sans SC variable font; set NOTO_SANS_SC or put "
+            f"NotoSansSC-VF.ttf in {ROOT / 'res'}",
+            file=sys.stderr,
+        )
         return 1
-    glyphs, encoded = build()
+    glyphs, encoded = build(source)
+    print(f"source: {source}")
     print(f"{glyphs} characters -> {OUTPUT_FONT.name} ({OUTPUT_FONT.stat().st_size:,} bytes)")
     print(f"base64 payload: {encoded:,} chars (~{encoded // 1024} KB per render)")
     return 0

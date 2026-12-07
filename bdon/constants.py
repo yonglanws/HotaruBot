@@ -22,6 +22,11 @@ EVENT_WIDTH = 900
 STAMP_LIST_WIDTH = 900
 LIST_SCALE = "normal"
 LIST_JPEG_QUALITY = 90
+# The player profile is one fixed card, sized exactly like the game's own
+# profile card page so the player's background fills it without cropping.
+PROFILE_WIDTH = 1224
+PROFILE_HEIGHT = 688
+PROFILE_JPEG_QUALITY = 92
 
 # Cards and songs number in the dozens; a no-keyword browse shows only the
 # newest entries instead of a page several screens tall. Searching still covers
@@ -237,6 +242,9 @@ REQUIRED_TABLES: tuple[str, ...] = (
 
 OPTIONAL_TABLES: tuple[str, ...] = (
     "MasterTag",
+    # Character rank thresholds: read on demand by the profile command, not by
+    # the dataset builder.
+    "MasterCharacterRank",
     "MasterLiveMusicCategory",
     "MasterLeaderSkill",
     "MasterLiveSkill",
@@ -409,6 +417,25 @@ COMMAND_ALIASES: dict[str, str] = {
     "清空抽卡": "gacha_reset",
     "清空抽数": "gacha_reset",
     "清空抽數": "gacha_reset",
+    # Player profile: one public profile card. 查名片 is the same page, named
+    # after the card players usually mean.
+    "查资料": "profile",
+    "查資料": "profile",
+    "查名片": "profile",
+    "个人资料": "profile",
+    "個人資料": "profile",
+    "查个人信息": "profile",
+    "查個人信息": "profile",
+    "profile": "profile",
+    # Save authorisation: the profile id doubles as the save's account id.
+    "绑定存档": "bind_save",
+    "綁定存檔": "bind_save",
+    "解绑存档": "unbind_save",
+    "解綁存檔": "unbind_save",
+    "查歌曲进度": "song_progress",
+    "查歌曲進度": "song_progress",
+    "歌曲进度": "song_progress",
+    "歌曲進度": "song_progress",
     "帮助": "help",
     "說明": "help",
     "说明": "help",
@@ -435,6 +462,8 @@ KIND_LABELS: dict[str, str] = {
     "event_list": "活动一览",
     "catalog": "图鉴",
     "gacha": "卡池",
+    "profile": "玩家资料",
+    "song_progress": "歌曲进度",
     "help": "帮助",
 }
 
@@ -449,6 +478,8 @@ KIND_COMMANDS: dict[str, str] = {
     "event_list": "活动一览",
     "catalog": "查图鉴",
     "gacha": "查卡池",
+    "profile": "查资料",
+    "song_progress": "查歌曲进度",
     "help": "帮助",
 }
 

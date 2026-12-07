@@ -1,0 +1,653 @@
+"""Player profile, save parsing and template tests (no network, no AstrBot)."""
+
+from __future__ import annotations
+
+import asyncio
+import gzip
+import json
+import logging
+import sys
+import types
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT.parent) not in sys.path:
+    sys.path.insert(0, str(ROOT.parent))
+
+
+def _ensure_astrbot_stubs() -> None:
+    if "astrbot.api.star" in sys.modules:
+        return
+
+    astrbot = types.ModuleType("astrbot")
+    api = types.ModuleType("astrbot.api")
+    api.logger = logging.getLogger("test.bdon.profile")
+    api.AstrBotConfig = dict
+
+    event_module = types.ModuleType("astrbot.api.event")
+
+    class AstrMessageEvent:
+        pass
+
+    class _Filter:
+        def regex(self, pattern):
+            def decorator(function):
+                function.__regex_pattern__ = pattern
+                return function
+
+            return decorator
+
+    event_module.AstrMessageEvent = AstrMessageEvent
+    event_module.filter = _Filter()
+
+    star_module = types.ModuleType("astrbot.api.star")
+
+    class Star:
+        def __init__(self, context, config=None):
+            self.context = context
+
+        async def initialize(self):
+            return None
+
+        async def terminate(self):
+            return None
+
+        async def html_render(self, tmpl, data, return_url=True, options=None, umo=None):
+            return ""
+
+    class Context:
+        pass
+
+    star_module.Star = Star
+    star_module.Context = Context
+
+    sys.modules.update(
+        {
+            "astrbot": astrbot,
+            "astrbot.api": api,
+            "astrbot.api.event": event_module,
+            "astrbot.api.star": star_module,
+        }
+    )
+
+
+_ensure_astrbot_stubs()
+
+from astrbot_plugin_bdon.bdon.constants import REGIONS  # noqa: E402
+from astrbot_plugin_bdon.bdon.profile import (  # noqa: E402
+    BindingStore,
+    MoeNotesClient,
+    PlayerProfile,
+    SAVE_SERVERS,
+    SaveBinding,
+    infer_profile_region,
+    parse_deck,
+    parse_profile,
+    validate_profile_id,
+)
+from astrbot_plugin_bdon.bdon.render import build_environment  # noqa: E402
+from astrbot_plugin_bdon.bdon.save import (  # noqa: E402
+    DIFFICULTY_ORDER,
+    build_summary,
+    extract_player,
+    extract_song_progress,
+    parse_rank_rows,
+    rank_for_exp,
+    summarize_songs,
+)
+
+
+# -- profile ids ---------------------------------------------------------------
+def test_derivative_asset_urls() -> None:
+    from astrbot_plugin_bdon.bdon.assets import AssetBuilder
+
+    tw = AssetBuilder("https://assets.bdon.moe", REGIONS["tw"], "simplified")
+    face, face_alt = tw.derivative("Character/Image/10/character_face_icon")
+    assert face == (
+        "https://assets.bdon.moe/zh-Hans/Character/Image/10/"
+        "character_face_icon/character_face_icon.webp"
+    )
+    assert face_alt == (
+        "https://assets.bdon.moe/zh-Hant/Character/Image/10/"
+        "character_face_icon/character_face_icon.webp"
+    )
+    jp = AssetBuilder("https://assets.bdon.moe", REGIONS["jp"], "simplified")
+    assert jp.derivative("MemberCard/60/member_thumbnail")[0] == (
+        "https://assets.bdon.moe/jp/ja/MemberCard/60/"
+        "member_thumbnail/member_thumbnail.webp"
+    )
+
+
+def test_profile_id_shapes() -> None:
+    assert validate_profile_id("tw", "21119987976") == "21119987976"
+    assert validate_profile_id("en", "31119987976") == "31119987976"
+    assert validate_profile_id("kr", "41119987976") == "41119987976"
+    assert validate_profile_id("jp", "123456789") == "123456789"
+    assert validate_profile_id("tw", "31119987976") is None
+    assert validate_profile_id("tw", "2111998797") is None
+    assert validate_profile_id("jp", "0") is None
+    assert validate_profile_id("tw", "abc") is None
+    assert validate_profile_id("tw", "#21119987976") == "21119987976"
+
+
+def test_profile_region_inference() -> None:
+    assert infer_profile_region("21119987976") == "tw"
+    assert infer_profile_region("31119987976") == "en"
+    assert infer_profile_region("41119987976") == "kr"
+    assert infer_profile_region("123456789") is None
+    assert SAVE_SERVERS == {"tw": "intl", "en": "intl", "kr": "intl", "jp": "jp"}
+
+
+# -- response parsing ----------------------------------------------------------
+def test_parse_profile_keeps_ids_apart() -> None:
+    payload = {
+        "id": "player-1",
+        "profileId": "21119987976",
+        "name": "慵懒午睡",
+        "rankExp": 21129900,
+        "lastUpdatedAt": "1796632425",
+        "favoriteMemberCard": {
+            "cardId": "60",
+            "awakeCount": 5,
+            "cardRank": 5,
+            "liveSkillLevel": 5,
+            "performanceSkillLevel": 5,
+        },
+        "profileCard": {"name": "Set1", "slot": 1, "thumbnailUrl": ["a", "b", "c"]},
+    }
+    profile = parse_profile(payload, "tw", "21119987976")
+    assert profile.player_id == "player-1"
+    assert profile.profile_id == "21119987976"
+    assert profile.name == "慵懒午睡"
+    assert profile.rank_exp == 21129900
+    assert profile.profile_card_name == "Set1"
+    assert profile.profile_card_pages == 3
+    assert profile.favorite_card_id == 60
+    assert profile.has_favorite
+
+
+def test_parse_profile_without_favorite() -> None:
+    profile = parse_profile({"profileId": "1", "name": "x"}, "jp", "1")
+    assert profile.player_id == "1"
+    assert not profile.has_favorite
+    assert profile.profile_card_pages == 0
+
+
+def test_parse_deck_orders_slots() -> None:
+    payload = {
+        "name": "羁绊2",
+        "totalPower": 1626421,
+        "cards": [
+            {
+                "slotIndex": 1,
+                "memberCard": {"cardId": "52", "awakeCount": 5, "cardRank": 5},
+                "supportCard": {"cardId": "28", "rank": 5},
+            },
+            {
+                "slotIndex": 0,
+                "memberCard": {"cardId": "54", "awakeCount": 5, "cardRank": 5},
+                "supportCard": {"cardId": "51", "rank": 5},
+            },
+        ],
+    }
+    deck = parse_deck(payload)
+    assert deck is not None
+    assert deck.name == "羁绊2"
+    assert deck.total_power == 1626421
+    assert [slot.member_card_id for slot in deck.slots] == [54, 52]
+    assert [slot.support_card_id for slot in deck.slots] == [51, 28]
+
+
+# -- save parsing --------------------------------------------------------------
+def _sample_player() -> dict:
+    return {
+        "_characters": [
+            {"_masterId": 1, "_exp": 120},
+            {"_masterId": 2, "_exp": 0},
+            {"_masterId": 3, "_exp": 999},
+        ],
+        "_liveMusics": [
+            {
+                "_liveMusicId": 100001,
+                "_difficulties": [
+                    {"_difficulty": 3, "_isCleared": True, "_isFullCombo": True},
+                    {"_difficulty": 2, "_highScore": 1000},
+                ],
+            },
+            {
+                "_musicId": 100002,
+                "_difficulty": 4,
+                "_isAllPerfect": True,
+            },
+        ],
+    }
+
+
+def test_extract_player_from_gzip() -> None:
+    player = _sample_player()
+    raw = gzip.compress(json.dumps({"_player": player}).encode("utf-8"))
+    assert extract_player(raw) == player
+    # Some exports store the player object at the root instead of under _player.
+    root = gzip.compress(json.dumps(player).encode("utf-8"))
+    assert extract_player(root) == player
+
+
+def test_extract_player_rejects_non_gzip() -> None:
+    try:
+        extract_player(b"not gzip")
+    except Exception as exc:  # noqa: BLE001
+        assert "gzip" in str(exc)
+    else:
+        raise AssertionError("non-gzip save should fail")
+
+
+def test_character_ranks() -> None:
+    rows = parse_rank_rows(
+        [
+            {"_id": 1, "_rank": 1, "_exp": 0},
+            {"_id": 2, "_rank": 2, "_exp": 10},
+            {"_id": 3, "_rank": 3, "_exp": 100},
+            {"_id": 4, "_rank": 4, "_exp": 200},
+        ]
+    )
+    assert rows == [(1, 0), (2, 10), (3, 100), (4, 200)]
+    assert rank_for_exp(rows, 0) == 1
+    assert rank_for_exp(rows, 120) == 3
+    assert rank_for_exp(rows, 200) == 4
+    assert rank_for_exp(rows, -1) is None
+
+    summary = build_summary(_sample_player(), rows, [1, 2, 3, 4])
+    assert summary.character_ranks == {1: 3, 2: 1, 3: 4, 4: 1}
+
+
+def test_song_progress_shapes() -> None:
+    progress = extract_song_progress(_sample_player())
+    assert progress[(100001, "expert")] == 2
+    assert progress[(100001, "hard")] == 1
+    assert progress[(100002, "expert")] == 3
+    assert (100001, "easy") not in progress
+
+
+def test_song_progress_flat_and_sub_lists() -> None:
+    player = {
+        "_liveResults": [
+            {"_musicId": 100010, "_liveDifficulty": "hard", "_clearCount": 3},
+            {"_musicId": 100011, "_results": [{"_liveDifficulty": 1, "_comboRank": 1}]},
+        ]
+    }
+    progress = extract_song_progress(player)
+    assert progress[(100010, "hard")] == 1
+    # _difficulty 1 is normal in the site's 0-based reading.
+    assert progress[(100011, "normal")] == 2
+
+
+def test_summarize_songs() -> None:
+    charts = [
+        (100001, "expert", "29", 29),
+        (100001, "hard", "25", 25),
+        (100002, "expert", "30", 30),
+    ]
+    summary = summarize_songs(extract_song_progress(_sample_player()), charts)
+    expert = summary.by_difficulty["expert"]
+    assert expert.total == 2
+    assert expert.cleared == 2
+    # FC includes AP, so both expert charts count here.
+    assert expert.full_combo == 2
+    assert expert.all_perfect == 1
+    hard = summary.by_difficulty["hard"]
+    assert (hard.total, hard.cleared, hard.full_combo, hard.all_perfect) == (1, 1, 0, 0)
+    assert summary.total == 3
+    assert summary.cleared == 3
+    assert [level["level"] for level in summary.levels] == ["30", "29", "25"]
+
+
+# -- binding store -------------------------------------------------------------
+def test_binding_store_roundtrip(tmp_path: Path) -> None:
+    store = BindingStore(tmp_path / "bindings.json")
+    binding = SaveBinding("tw", "21119987976", "intl", "2026-12-07T18:00:00")
+
+    async def run() -> None:
+        assert await store.get("user") is None
+        await store.set("user", binding)
+        loaded = await store.get("user")
+        assert loaded == binding
+        assert await store.remove("user") is True
+        assert await store.get("user") is None
+        assert await store.remove("user") is False
+
+    asyncio.run(run())
+
+
+# -- client error mapping ------------------------------------------------------
+def test_client_error_mapping() -> None:
+    assert MoeNotesClient._error(404, b"", {}).not_found
+    assert MoeNotesClient._error(401, b"", {}).status == 401
+    assert MoeNotesClient._error(403, b"", {}).status == 403
+    limited = MoeNotesClient._error(429, b"", {"Retry-After": "30"})
+    assert limited.rate_limited and limited.retry_after == 30
+    body = json.dumps({"error": {"code": "invalid_request", "message": "bad id"}}).encode()
+    error = MoeNotesClient._error(400, body, {})
+    assert error.status == 400
+    assert "bad id" in str(error)
+
+
+# -- commands ------------------------------------------------------------------
+def test_profile_commands_route() -> None:
+    from astrbot_plugin_bdon.main import COMMAND_ALIASES, COMMAND_RE
+
+    cases = {
+        "查资料 21119987976": "profile",
+        "查名片": "profile",
+        "jp 查资料 123456789": "profile",
+        "绑定存档 21119987976": "bind_save",
+        "解绑存档": "unbind_save",
+        "查歌曲进度": "song_progress",
+        "歌曲进度": "song_progress",
+    }
+    for text, expected in cases.items():
+        match = COMMAND_RE.match(text)
+        assert match is not None, text
+        command = match.group("cmd")
+        assert COMMAND_ALIASES[command] == expected, text
+    assert COMMAND_ALIASES["查名片"] == "profile"
+
+
+class _Event:
+    def __init__(self, text: str):
+        self.text = text
+        self.stopped = False
+
+    def get_message_str(self) -> str:
+        return self.text
+
+    def stop_event(self) -> None:
+        self.stopped = True
+
+    def plain_result(self, text: str):
+        return ("plain", text)
+
+    def image_result(self, path: str):
+        return ("image", path)
+
+
+async def _collect(generator):
+    return [item async for item in generator]
+
+
+def test_bind_and_unbind_command(tmp_path: Path) -> None:
+    from astrbot_plugin_bdon.main import BdonPlugin
+
+    plugin = BdonPlugin(None, {})
+    plugin.binding_store = BindingStore(tmp_path / "bindings.json")
+    event = _Event("绑定存档 21119987976")
+    results = asyncio.run(_collect(plugin.on_bdon_message(event)))
+    assert event.stopped
+    assert results and results[0][0] == "plain"
+    assert "已绑定" in results[0][1]
+
+    binding = asyncio.run(plugin.binding_store.get("default"))
+    assert binding is not None
+    assert binding.region == "tw"
+    assert binding.profile_id == "21119987976"
+    assert binding.save_server == "intl"
+
+    event = _Event("解绑存档")
+    results = asyncio.run(_collect(plugin.on_bdon_message(event)))
+    assert results and "已解绑" in results[0][1]
+    assert asyncio.run(plugin.binding_store.get("default")) is None
+
+
+def test_profile_command_without_secret() -> None:
+    from astrbot_plugin_bdon.main import BdonPlugin
+
+    plugin = BdonPlugin(None, {})
+    results = asyncio.run(
+        _collect(
+            plugin._handle_profile_command(
+                _Event("查资料 21119987976"),
+                "tw",
+                "simplified",
+                "",
+                object(),
+                "profile",
+                "21119987976",
+            )
+        )
+    )
+    assert results and "Secret" in results[0][1]
+
+
+def test_profile_routes_without_secret_before_masterdata() -> None:
+    from astrbot_plugin_bdon.main import BdonPlugin
+
+    plugin = BdonPlugin(None, {})
+    event = _Event("查资料 21119987976")
+    results = asyncio.run(_collect(plugin.on_bdon_message(event)))
+    assert event.stopped
+    assert results and "Secret" in results[0][1]
+
+
+def test_profile_region_selection() -> None:
+    from astrbot_plugin_bdon.main import BdonPlugin
+
+    assert BdonPlugin._profile_region("tw", False, "21119987976") == "tw"
+    assert BdonPlugin._profile_region("tw", False, "31119987976") == "en"
+    assert BdonPlugin._profile_region("tw", False, "41119987976") == "kr"
+    assert BdonPlugin._profile_region("tw", False, "123456789") == "jp"
+    # An explicit prefix always wins.
+    assert BdonPlugin._profile_region("tw", True, "123456789") == "tw"
+
+
+
+# -- templates -----------------------------------------------------------------
+def _profile_context(has_save: bool = True) -> dict:
+    player = PlayerProfile(
+        region="tw",
+        profile_id="21119987976",
+        player_id="player-1",
+        name="慵懒午睡",
+        rank_exp=21129900,
+        last_updated_at=1796632425,
+        profile_card_name="Set1",
+        profile_card_pages=9,
+        favorite_card_id=60,
+        favorite_awake=5,
+        favorite_card_rank=5,
+        favorite_live_skill=5,
+        favorite_performance_skill=5,
+    )
+    bands = [
+        {
+            "name": "MyGO!!!!!",
+            "color": "#3388BB",
+            "characters": [
+                {
+                    "name": "灯",
+                    "full_name": "高松灯",
+                    "face": "https://example.invalid/1.webp",
+                    "face_fallback": "",
+                    "rank": 50 if has_save else None,
+                }
+            ],
+            "avg": 50.0 if has_save else None,
+            "max": 50 if has_save else None,
+        }
+    ]
+    rows = [
+        {
+            "key": key,
+            "short": key[:2].upper(),
+            "long": key.upper(),
+            "total": 91,
+            "cleared": 90,
+            "fc": 80,
+            "ap": 60,
+            "cleared_pct": 98.9,
+            "fc_pct": 87.9,
+            "ap_pct": 65.9,
+        }
+        for key in DIFFICULTY_ORDER
+    ]
+    return {
+        "page_title": "慵懒午睡 · 玩家资料",
+        "background": "",
+        "player": player,
+        "level": 165,
+        "favorites": 7,
+        "avatar_face": "https://example.invalid/face.webp",
+        "updated": "12-07 16:33",
+        "region_label": "繁中服",
+        "profile_card_name": "Set1",
+        "profile_card_pages": 9,
+        "favorite": {
+            "title": "Oblivionis - 君临乐园的女神",
+            "sub": "Oblivionis · Ave Mujica · 成员卡",
+            "art": "https://example.invalid/card.webp",
+            "art_fallback": "",
+            "rarity": "SSR",
+            "rarity_color": "#B86BD8",
+            "attr": "翡翠",
+            "attr_color": "#2FA46B",
+            "awake": 5,
+            "card_rank": 5,
+            "live_skill": 5,
+            "performance_skill": 5,
+            "power": 101132,
+        },
+        "deck": {
+            "name": "羁绊2",
+            "total_power": 1626421,
+            "slots": [
+                {
+                    "member_art": "https://example.invalid/m.webp",
+                    "member_awake": 5,
+                    "member_rank": 5,
+                    "support_art": "https://example.invalid/s.webp",
+                    "support_rank": 5,
+                }
+            ],
+        },
+        "bands": bands,
+        "band_count": len(bands),
+        "character_count": sum(len(band["characters"]) for band in bands),
+        "rank_stats": {
+            "avg": 50.0 if has_save else None,
+            "max": 50 if has_save else None,
+            "sum": 50 if has_save else 0,
+            "count": 1 if has_save else 0,
+        },
+        "avg_rank": 50.0 if has_save else None,
+        "deck_power": 1626421,
+        "event_name": "光，自指缝间洒落。",
+        "event_period": "2026-11-29 – 2026-12-08",
+        "song_rows": rows,
+        "song_totals": {
+            "total": 364,
+            "cleared": 360,
+            "fc": 320,
+            "ap": 240,
+            "cleared_pct": 98.9,
+            "fc_pct": 87.9,
+            "ap_pct": 65.9,
+        },
+        "song_level_bands": [
+            {
+                "label": "31+",
+                "total": 18,
+                "cleared": 12,
+                "fc": 8,
+                "ap": 3,
+                "cleared_pct": 66.7,
+            },
+            {
+                "label": "29–30",
+                "total": 24,
+                "cleared": 20,
+                "fc": 14,
+                "ap": 6,
+                "cleared_pct": 83.3,
+            },
+        ],
+        "highest_cleared": "31",
+        "has_save": has_save,
+        "save_note": "" if has_save else "绑定存档后可显示角色 Rank 与歌曲达成",
+        "dt": "2026-12-07 16:33 (UTC+8)",
+    }
+
+
+def test_profile_template_renders() -> None:
+    env = build_environment(ROOT / "bdon" / "templates")
+    html = env.get_template("profile.html").render(**_profile_context())
+    assert "慵懒午睡" in html
+    # Rank numbers are plain; the card no longer prints the R prefix.
+    assert ">50<" in html
+    assert "R50" not in html
+    assert "歌曲达成" in html
+    assert "LEVEL RANGE" in html
+    assert "编队综合力" in html
+    # Removed low-value chrome.
+    assert "最近更新" not in html
+    assert "PUBLIC ·" not in html
+    assert "BAND RANK" not in html
+    assert "Designed by" not in html
+    assert "{{" not in html
+    assert "1224px" in html
+
+
+def test_profile_template_without_save() -> None:
+    env = build_environment(ROOT / "bdon" / "templates")
+    html = env.get_template("profile.html").render(
+        **_profile_context(has_save=False)
+    )
+    assert "绑定存档后可显示角色 Rank 与歌曲达成" in html
+    assert "—" in html
+
+
+def test_song_progress_template_renders() -> None:
+    env = build_environment(ROOT / "bdon" / "templates")
+    summary = {
+        "by_difficulty": {
+            key: {
+                "total": 91,
+                "cleared": 90,
+                "full_combo": 80,
+                "all_perfect": 60,
+                "not_cleared": 1,
+            }
+            for key in DIFFICULTY_ORDER
+        },
+        "levels": [
+            {
+                "level": "30",
+                "level_value": 30.0,
+                "total": 4,
+                "cleared": 3,
+                "full_combo": 2,
+                "all_perfect": 1,
+                "not_cleared": 1,
+            }
+        ],
+        "total": 364,
+        "cleared": 360,
+        "full_combo": 320,
+        "all_perfect": 240,
+    }
+    html = env.get_template("song_progress.html").render(
+        region=REGIONS["tw"],
+        script="simplified",
+        script_label="简体",
+        region_prefix="",
+        command_label="歌曲进度",
+        accent="#3E53A8",
+        page_width=1080,
+        page_title="歌曲进度",
+        player_name="慵懒午睡",
+        profile_id="21119987976",
+        summary=summary,
+        difficulty_order=DIFFICULTY_ORDER,
+        dt="2026-12-07 16:33 (UTC+8)",
+    )
+    assert "慵懒午睡" in html
+    assert "Lv.30" in html
+    assert "360" in html
+    assert "{{" not in html

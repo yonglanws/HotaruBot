@@ -217,6 +217,25 @@ class MasterDataManager:
     def has_all_tables(self, region: str) -> bool:
         return all(self.table_path(region, table).is_file() for table in ALL_TABLES)
 
+    def read_table(self, region: str, table: str) -> list[dict[str, Any]]:
+        """Rows of one downloaded table, or ``[]`` when it is absent/unreadable.
+
+        Used for tables that are read on demand instead of by ``DatasetBuilder``
+        (character rank thresholds), so a partial install does not fail the
+        whole dataset.
+        """
+        try:
+            payload = _read_json(self.table_path(region, table))
+        except (OSError, ValueError):
+            return []
+        if isinstance(payload, list):
+            rows = payload
+        elif isinstance(payload, dict):
+            rows = payload.get("_allData")
+        else:
+            rows = None
+        return [row for row in rows or [] if isinstance(row, dict)]
+
     def local_meta(self, region: str) -> dict[str, Any]:
         try:
             data = _read_json(self.meta_path(region))

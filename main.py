@@ -9,10 +9,12 @@ import random
 import re
 import time
 import unicodedata
-from datetime import datetime
+from collections import OrderedDict
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlparse
+from urllib.parse import quote, urlparse
+from zoneinfo import ZoneInfo
 
 import aiohttp
 from astrbot.api import logger
@@ -27,6 +29,7 @@ from astrbot.api.star import Context, Star
 
 from .bdon import aliases as _bdon_aliases
 from .bdon import icons as _bdon_icons
+from .bdon import save as _bdon_save
 from .bdon.assets import AssetBuilder, is_public_http_url
 from .bdon.chart import ChartError, Score, load_score
 from .bdon.chartsheet import build_sheet, song_chart_metrics
@@ -50,6 +53,8 @@ from .bdon.constants import (
     LIST_SCALE,
     LIST_WIDTH,
     PLUGIN_NAME,
+    PROFILE_JPEG_QUALITY,
+    PROFILE_WIDTH,
     REGION_ALIASES,
     REGIONS,
     SCRIPT_LABELS,
@@ -66,7 +71,30 @@ from .bdon.gacha import (
 )
 from .bdon.masterdata import MasterDataManager
 from .bdon.models import catalog_stats
+from .bdon.profile import (
+    DEFAULT_API_BASE,
+    BindingStore,
+    MoeNotesClient,
+    ProfileBundle,
+    ProfileError,
+    SAVE_SERVERS,
+    SaveBinding,
+    card_data_uri,
+    format_timestamp,
+    infer_profile_region,
+    now_label,
+    public_card_url,
+    validate_profile_id,
+)
 from .bdon.render import AstrBotRenderService, PageRenderer, RenderError, RenderService
+from .bdon.save import (
+    DIFFICULTY_ORDER,
+    SaveError,
+    SaveSummary,
+    build_summary,
+    parse_rank_rows,
+    summarize_songs,
+)
 from .bdon.search import Resolved, resolve
 
 KIND_ACCENTS = {
@@ -80,6 +108,8 @@ KIND_ACCENTS = {
     "event_list": "#E05A7A",
     "catalog": "#0072C2",
     "gacha": "#B86BD8",
+    "profile": "#0072C2",
+    "song_progress": "#3E53A8",
     "help": "#4C9DF0",
 }
 
@@ -240,6 +270,16 @@ class BdonPlugin(Star):
         # Simulated pull counters survive a restart; the file is tiny and only
         # written after a draw or a reset.
         self.gacha_store = GachaStateStore(self.data_dir / "gacha_state.json")
+        # Player profile state: bindings are tiny, card pages are cached on
+        # disk, and the parsed save summary stays in memory only.
+        self.profile_card_dir = self.data_dir / "profile_cards"
+        self.profile_card_dir.mkdir(parents=True, exist_ok=True)
+        self.binding_store = BindingStore(self.data_dir / "profile_bindings.json")
+        self._profile_client: MoeNotesClient | None = None
+        self._profile_client_key: tuple[str, str] = ("", "")
+        self._profile_bundles: OrderedDict[tuple[str, str], ProfileBundle] = OrderedDict()
+        self._save_summaries: OrderedDict[tuple[str, str], SaveSummary] = OrderedDict()
+        self._profile_cooldowns: dict[str, float] = {}
 
         sources = self.config.get("data_source_bases") or list(DEFAULT_DATA_SOURCES)
         if not isinstance(sources, list):
@@ -377,6 +417,13 @@ class BdonPlugin(Star):
             result = close_renderer()
             if asyncio.iscoroutine(result):
                 await result
+        if self._profile_client is not None:
+            await self._profile_client.close()
+            self._profile_client = None
+        self._profile_client_key = ("", "")
+        self._profile_bundles.clear()
+        self._save_summaries.clear()
+        self._profile_cooldowns.clear()
         _bdon_aliases.clear_cache()
         _bdon_icons.clear_cache()
         logger.info("[bdon] terminated; tasks cancelled and caches cleared")
@@ -469,6 +516,15 @@ class BdonPlugin(Star):
         region, script = resolve_region(region_prefix)
         event.stop_event()
 
+        # Save bindings only touch the binding file; they must work even when
+        # MasterData has not been synced yet.
+        if kind in {"bind_save", "unbind_save"}:
+            async for result in self._handle_binding(
+                event, region, region_prefix, kind, args
+            ):
+                yield result
+            return
+
         # The help page describes every command and the region prefixes; it
         # needs no MasterData, so it renders even before the first sync.
         if kind == "help":
@@ -492,6 +548,12 @@ class BdonPlugin(Star):
                 yield result
             return
 
+        # Profile commands need the Open Platform Secret, not MasterData; bail
+        # out before a first-run sync if the administrator has not configured it.
+        if kind in {"profile", "song_progress"} and self._get_profile_client() is None:
+            yield event.plain_result(self._missing_secret_text())
+            return
+
         profile = REGIONS[region]
         if not self.manager.has_required_data(region):
             yield event.plain_result(
@@ -504,6 +566,13 @@ class BdonPlugin(Star):
             yield event.plain_result(
                 f"{profile.label} 数据暂不可用：{exc}\n请稍后重试，或让管理员发送「同步数据」。"
             )
+            return
+
+        if kind in {"profile", "song_progress"}:
+            async for result in self._handle_profile_command(
+                event, region, script, region_prefix, dataset, kind, args
+            ):
+                yield result
             return
 
         if kind == "chart":
@@ -1197,6 +1266,950 @@ class BdonPlugin(Star):
             quality=LIST_JPEG_QUALITY,
             scale=LIST_SCALE,
         )
+        yield event.image_result(str(path))
+
+    # -- player profile / save -------------------------------------------------
+    def _get_profile_client(self) -> MoeNotesClient | None:
+        """The Open Platform client, rebuilt when the Secret or base changes."""
+        secret = str(self.config.get("moenotes_client_secret") or "").strip()
+        if not secret:
+            return None
+        base = str(self.config.get("moenotes_api_base") or DEFAULT_API_BASE).strip()
+        key = (secret, base)
+        if self._profile_client is None or self._profile_client_key != key:
+            previous = self._profile_client
+            self._profile_client = MoeNotesClient(
+                secret,
+                base,
+                timeout=_as_int(self.config.get("moenotes_timeout"), 25),
+            )
+            self._profile_client_key = key
+            if previous is not None:
+                try:
+                    asyncio.get_running_loop().create_task(previous.close())
+                except RuntimeError:
+                    pass
+        return self._profile_client
+
+    @staticmethod
+    def _first_arg(args: str) -> str:
+        tokens = [
+            token
+            for token in re.split(
+                r"\s+", unicodedata.normalize("NFKC", args or "").strip()
+            )
+            if token
+        ]
+        return tokens[0].lstrip("#＃") if tokens else ""
+
+    @staticmethod
+    def _profile_region(region: str, explicit: bool, profile_id: str) -> str:
+        """The server a profile id belongs to.
+
+        An explicit prefix always wins.  A bare 11-digit id carries its server
+        in the first digit; any other bare number is a Japanese id.
+        """
+        if explicit:
+            return region
+        inferred = infer_profile_region(profile_id)
+        if inferred:
+            return inferred
+        return "jp" if profile_id.isdigit() else region
+
+    def _profile_cooldown(self, user_key: str) -> int:
+        seconds = max(0, _as_int(self.config.get("profile_cooldown_seconds"), 10))
+        if seconds <= 0:
+            return 0
+        now = time.monotonic()
+        last = self._profile_cooldowns.get(user_key, 0.0)
+        remaining = seconds - (now - last)
+        if remaining > 0:
+            return int(remaining) + 1
+        self._profile_cooldowns[user_key] = now
+        if len(self._profile_cooldowns) > 512:
+            cutoff = now - 3600
+            for key, value in list(self._profile_cooldowns.items()):
+                if value < cutoff:
+                    self._profile_cooldowns.pop(key, None)
+        return 0
+
+    @staticmethod
+    def _missing_secret_text() -> str:
+        return (
+            "管理员尚未配置 MoeNotes Open Platform Secret，玩家资料功能不可用。\n"
+            "请先在 https://bdon.moe/open-platform 创建应用，"
+            "再把 Secret 填入插件配置 moenotes_client_secret。"
+        )
+
+    @staticmethod
+    def _profile_usage_text(prefix: str) -> str:
+        return (
+            f"用法：{prefix}查资料 资料ID，或先发送「{prefix}绑定存档 资料ID」，"
+            f"之后直接「{prefix}查资料」。\n"
+            "繁中服 ID 以 2 开头、国际服以 3 开头、韩服以 4 开头，均为 11 位；"
+            "日服为数字 ID。"
+        )
+
+    @staticmethod
+    def _profile_id_format_text(region: str) -> str:
+        if region == "jp":
+            return "日服资料 ID 应为正整数，例如「jp 查资料 123456789」。"
+        prefix = {"tw": "2", "en": "3", "kr": "4"}.get(region, "2")
+        return (
+            f"{REGIONS[region].label}资料 ID 应为 11 位数字并以 {prefix} 开头，"
+            f"例如「{region} 查资料 {prefix}1119987976」。"
+        )
+
+    @staticmethod
+    def _profile_error_text(exc: ProfileError) -> str:
+        if exc.not_found:
+            return "没有找到该玩家，或对方未公开资料。"
+        if exc.status == 401:
+            return "Open Platform Secret 无效，请管理员检查插件配置。"
+        if exc.status == 403:
+            return "Open Platform Secret 缺少所需权限（scope），请管理员检查应用配置。"
+        if exc.rate_limited:
+            return f"Open Platform 限流，请 {exc.retry_after or 60} 秒后重试。"
+        return f"查询玩家资料失败：{exc}"
+
+    @staticmethod
+    def _save_profile_error_text(exc: ProfileError) -> str:
+        if exc.not_found:
+            return "存档未授权或不存在，请重新打开授权页选择该存档"
+        if exc.status == 403:
+            return "Open Platform Secret 缺少 saves:read 权限"
+        if exc.status == 413:
+            return "存档超过 Open Platform 的大小上限"
+        if exc.rate_limited:
+            return f"存档接口限流，请 {exc.retry_after or 60} 秒后重试"
+        return f"读取存档失败：{exc}"
+
+    async def _handle_binding(
+        self,
+        event: AstrMessageEvent,
+        region: str,
+        region_prefix: str,
+        kind: str,
+        args: str,
+    ):
+        """``绑定存档`` / ``解绑存档``: identifiers only, no save contents."""
+        user_key = self._gacha_user(event)
+        prefix = _display_prefix(region_prefix)
+        if kind == "unbind_save":
+            removed = await self.binding_store.remove(user_key)
+            if removed:
+                yield event.plain_result(
+                    "已解绑存档。角色 Rank 与歌曲达成将不再显示；"
+                    "如需撤销存档授权，请到 bdon.moe 账号页操作。"
+                )
+            else:
+                yield event.plain_result("还没有绑定存档。")
+            return
+
+        raw = self._first_arg(args)
+        if not raw:
+            yield event.plain_result(
+                f"用法：{prefix}绑定存档 资料ID（例如 {prefix}绑定存档 21119987976）。\n"
+                "绑定后发送「查资料」即可显示角色 Rank 与歌曲达成。"
+            )
+            return
+        effective = (
+            region
+            if region_prefix
+            else (infer_profile_region(raw) or "jp")
+        )
+        profile_id = validate_profile_id(effective, raw)
+        if profile_id is None:
+            yield event.plain_result(self._profile_id_format_text(effective))
+            return
+        binding = SaveBinding(
+            region=effective,
+            profile_id=profile_id,
+            save_server=SAVE_SERVERS[effective],
+            bound_at=datetime.now().isoformat(timespec="seconds"),
+        )
+        await self.binding_store.set(user_key, binding)
+        client_id = str(self.config.get("moenotes_client_id") or "").strip()
+        invite = (
+            f"https://bdon.moe/account?invite={quote(client_id, safe='')}"
+            if client_id
+            else "https://bdon.moe/account"
+        )
+        yield event.plain_result(
+            f"已绑定{REGIONS[effective].label}资料 {profile_id}"
+            f"（存档服务器 {SAVE_SERVERS[effective]}）。\n"
+            f"若尚未授权存档，请打开 {invite} 登录后选择并授权该存档；"
+            f"授权后发送「{prefix}查资料」即可显示角色 Rank 与歌曲达成。"
+        )
+
+    async def _handle_profile_command(
+        self,
+        event: AstrMessageEvent,
+        region: str,
+        script: str,
+        region_prefix: str,
+        dataset: Any,
+        kind: str,
+        args: str,
+    ):
+        client = self._get_profile_client()
+        if client is None:
+            yield event.plain_result(self._missing_secret_text())
+            return
+        user_key = self._gacha_user(event)
+        binding = await self.binding_store.get(user_key)
+        query = self._first_arg(args)
+
+        if kind == "song_progress":
+            async for result in self._handle_song_progress(
+                event,
+                client,
+                user_key,
+                binding,
+                region,
+                script,
+                region_prefix,
+                dataset,
+                query,
+            ):
+                yield result
+            return
+
+        profile_id = query or (binding.profile_id if binding else "")
+        if not profile_id:
+            yield event.plain_result(
+                self._profile_usage_text(_display_prefix(region_prefix))
+            )
+            return
+        effective = self._profile_region(region, bool(region_prefix), profile_id)
+        normalised = validate_profile_id(effective, profile_id)
+        if normalised is None:
+            yield event.plain_result(self._profile_id_format_text(effective))
+            return
+        if effective != region:
+            # A bare Japanese id (or another server's 11-digit id) selects a
+            # different MasterData tree than the default region.
+            region = effective
+            script = resolve_region("jp" if region == "jp" else "")[1]
+            try:
+                dataset = await self.manager.get_dataset(region, script)
+            except Exception as exc:  # noqa: BLE001
+                logger.exception("[bdon] masterdata unavailable for %s", region)
+                yield event.plain_result(
+                    f"{REGIONS[region].label} 数据暂不可用：{exc}"
+                )
+                return
+
+        async for result in self._handle_profile(
+            event,
+            client,
+            user_key,
+            binding,
+            region,
+            script,
+            region_prefix,
+            dataset,
+            normalised,
+        ):
+            yield result
+
+    async def _handle_profile(
+        self,
+        event: AstrMessageEvent,
+        client: MoeNotesClient,
+        user_key: str,
+        binding: SaveBinding | None,
+        region: str,
+        script: str,
+        region_prefix: str,
+        dataset: Any,
+        profile_id: str,
+    ):
+        wait = self._profile_cooldown(user_key)
+        if wait:
+            yield event.plain_result(f"查询太频繁，请 {wait} 秒后再试。")
+            return
+        try:
+            bundle = await self._fetch_profile_bundle(
+                client, region, profile_id, dataset
+            )
+        except ProfileError as exc:
+            yield event.plain_result(self._profile_error_text(exc))
+            return
+        except Exception as exc:  # noqa: BLE001 - a bad payload must not kill the command
+            logger.exception("[bdon] profile fetch failed")
+            yield event.plain_result(f"读取玩家资料失败：{exc}")
+            return
+
+        summary: SaveSummary | None = None
+        save_note = ""
+        if binding and binding.region == region and binding.profile_id == profile_id:
+            try:
+                summary = await self._get_save_summary(
+                    client, binding, dataset, region, script
+                )
+            except SaveError as exc:
+                save_note = str(exc)
+            except ProfileError as exc:
+                save_note = self._save_profile_error_text(exc)
+            except Exception:  # noqa: BLE001 - keep the profile page renderable
+                logger.exception("[bdon] save parsing failed")
+                save_note = "存档解析失败，角色 Rank 与歌曲达成暂不可用"
+            else:
+                if summary.issues:
+                    save_note = "；".join(summary.issues)
+        else:
+            save_note = (
+                "绑定该资料后可显示角色 Rank 与歌曲达成"
+                if binding is not None
+                else "绑定存档后可显示角色 Rank 与歌曲达成"
+            )
+
+        background = await self._profile_background(client, region, profile_id)
+        context = self._profile_context(
+            region,
+            script,
+            dataset,
+            bundle,
+            summary,
+            background,
+            save_note,
+        )
+        try:
+            path = await self.renderer.render(
+                "profile.html",
+                context,
+                width=PROFILE_WIDTH,
+                image_type="jpeg",
+                quality=PROFILE_JPEG_QUALITY,
+                scale="high",
+            )
+        except RenderError as exc:
+            logger.warning("[bdon] profile render failed: %s", exc)
+            yield event.plain_result(f"图片渲染失败：{exc}")
+            return
+        except Exception as exc:  # noqa: BLE001
+            logger.exception("[bdon] profile render failed")
+            yield event.plain_result(f"玩家资料渲染失败：{exc}")
+            return
+        yield event.image_result(str(path))
+
+    async def _fetch_profile_bundle(
+        self,
+        client: MoeNotesClient,
+        region: str,
+        profile_id: str,
+        dataset: Any,
+    ) -> ProfileBundle:
+        key = (region, profile_id)
+        ttl = max(1, _as_int(self.config.get("profile_cache_minutes"), 10)) * 60
+        cached = self._profile_bundles.get(key)
+        if cached is not None and time.time() - cached.fetched_at < ttl:
+            self._profile_bundles.move_to_end(key)
+            return cached
+
+        profile = await client.profile(region, profile_id)
+        # ``players`` is the authoritative accountId -> playerId mapping; the
+        # profile's own ``id`` is the fallback when the batch row is missing.
+        player_id = profile.player_id
+        level: int | None = None
+        avatar_id: int | None = None
+        try:
+            players = await client.players(region, [profile_id])
+            match = next(
+                (
+                    player
+                    for player in players
+                    if str(player.get("playerId")) == profile.player_id
+                    or str(player.get("accountId")) == profile_id
+                ),
+                None,
+            )
+            if match is not None:
+                level = _as_int(match.get("level"), 0) or None
+                avatar_id = _as_int(match.get("avatarId"), 0) or None
+                player_id = str(match.get("playerId") or player_id)
+        except ProfileError as exc:
+            logger.info("[bdon] level unavailable for %s/%s: %s", region, profile_id, exc)
+        favorites: int | None = None
+        try:
+            favorites = await client.favorites(region, player_id)
+        except ProfileError as exc:
+            logger.info("[bdon] favorites unavailable for %s/%s: %s", region, profile_id, exc)
+        deck = None
+        event = self._current_event(dataset)
+        if event is not None:
+            try:
+                deck = await client.event_deck(region, event.id, player_id)
+            except ProfileError as exc:
+                logger.info("[bdon] deck unavailable for %s/%s: %s", region, profile_id, exc)
+        bundle = ProfileBundle(
+            profile=profile,
+            favorites=favorites,
+            level=level,
+            deck=deck,
+            fetched_at=time.time(),
+            avatar_id=avatar_id,
+        )
+        self._profile_bundles[key] = bundle
+        self._profile_bundles.move_to_end(key)
+        while len(self._profile_bundles) > 128:
+            self._profile_bundles.popitem(last=False)
+        return bundle
+
+    @staticmethod
+    def _current_event(dataset: Any) -> Any | None:
+        ongoing = [event for event in dataset.events if event.status == "ongoing"]
+        if not ongoing:
+            return None
+
+        def sort_key(event: Any) -> float:
+            start = getattr(event, "start_dt", None)
+            return start.timestamp() if start is not None else 0.0
+
+        return max(ongoing, key=sort_key)
+
+    async def _profile_background(
+        self,
+        client: MoeNotesClient,
+        region: str,
+        profile_id: str,
+    ) -> str:
+        page = 1
+        path = self.profile_card_dir / f"{region}-{profile_id}-{page}.png"
+        ttl = max(1, _as_int(self.config.get("profile_cache_minutes"), 10)) * 60
+        try:
+            if path.is_file() and time.time() - path.stat().st_mtime < ttl:
+                raw = await asyncio.to_thread(path.read_bytes)
+                return await asyncio.to_thread(card_data_uri, raw)
+        except OSError:
+            pass
+
+        raw: bytes | None = None
+        try:
+            raw = await client.card(region, profile_id, page)
+        except ProfileError as exc:
+            if not exc.not_found:
+                logger.info(
+                    "[bdon] profile card unavailable for %s/%s: %s",
+                    region,
+                    profile_id,
+                    exc,
+                )
+        if raw is None and bool(self.config.get("profile_public_card_fallback", True)):
+            raw = await self._download_image(public_card_url(region, profile_id, page))
+        if not raw:
+            return ""
+        await asyncio.to_thread(_write_bytes_atomic, path, raw)
+        await asyncio.to_thread(self._cleanup_profile_cards)
+        return await asyncio.to_thread(card_data_uri, raw)
+
+    def _cleanup_profile_cards(self) -> None:
+        try:
+            files = sorted(
+                self.profile_card_dir.glob("*.png"),
+                key=lambda item: item.stat().st_mtime,
+                reverse=True,
+            )
+        except OSError:
+            return
+        cutoff = time.time() - 7 * 24 * 3600
+        for index, path in enumerate(files):
+            try:
+                if index >= 120 or path.stat().st_mtime < cutoff:
+                    path.unlink()
+            except OSError:
+                continue
+
+    async def _character_rank_rows(
+        self, region: str, script: str
+    ) -> list[tuple[int, int]]:
+        rows = self.manager.read_table(region, "MasterCharacterRank")
+        if not rows:
+            # Older installs synced before this table was listed as optional;
+            # one forced sync fills it without another manual 同步数据.
+            try:
+                await self.manager.get_dataset(region, script, force_sync=True)
+                rows = self.manager.read_table(region, "MasterCharacterRank")
+            except Exception as exc:  # noqa: BLE001 - ranks are optional
+                logger.info("[bdon] character rank table unavailable: %s", exc)
+        return parse_rank_rows(rows)
+
+    async def _get_save_summary(
+        self,
+        client: MoeNotesClient,
+        binding: SaveBinding,
+        dataset: Any,
+        region: str,
+        script: str,
+    ) -> SaveSummary:
+        key = (binding.save_server, binding.profile_id)
+        ttl = max(1, _as_int(self.config.get("save_cache_minutes"), 10)) * 60
+        cached = self._save_summaries.get(key)
+        if cached is not None and time.time() - cached.fetched_at < ttl:
+            self._save_summaries.move_to_end(key)
+            return cached
+
+        raw = await client.save(binding.save_server, binding.profile_id)
+        player = await asyncio.to_thread(_bdon_save.extract_player, raw)
+        rank_rows = await self._character_rank_rows(region, script)
+        character_ids = [
+            character.id
+            for character in dataset.characters.values()
+            if not character.is_non_playable
+        ]
+        summary = await asyncio.to_thread(
+            build_summary, player, rank_rows, character_ids
+        )
+        summary.fetched_at = time.time()
+        if not rank_rows:
+            summary.issues.append("MasterCharacterRank 数据表未同步，角色 Rank 暂不可用")
+        # The raw player object is not stored, logged, or written anywhere.
+        del player
+        self._save_summaries[key] = summary
+        self._save_summaries.move_to_end(key)
+        while len(self._save_summaries) > 64:
+            self._save_summaries.popitem(last=False)
+        logger.info(
+            "[bdon] save parsed for %s/%s: %d characters, %d songs",
+            binding.save_server,
+            binding.profile_id,
+            len(summary.character_ranks),
+            len(summary.song_progress),
+        )
+        return summary
+
+    @staticmethod
+    def _song_charts(dataset: Any) -> list[tuple[int, str, str, float]]:
+        charts: list[tuple[int, str, str, float]] = []
+        now = datetime.now(timezone.utc)
+        for song in dataset.songs:
+            start = getattr(song, "start_dt", None)
+            if start is not None:
+                if start.tzinfo is None:
+                    try:
+                        start = start.replace(
+                            tzinfo=ZoneInfo(getattr(song, "timezone", "UTC"))
+                        )
+                    except Exception:  # noqa: BLE001 - missing tzdata
+                        start = start.replace(tzinfo=timezone.utc)
+                if start > now:
+                    # Unreleased songs are spoilers on the site and have no
+                    # achievable clear record yet.
+                    continue
+            for difficulty in song.difficulties:
+                if difficulty.level <= 0:
+                    continue
+                # display_level carries the fractional chart level (26.9);
+                # the integer level alone would merge those buckets.
+                try:
+                    level_value = float(difficulty.display_level)
+                except (TypeError, ValueError):
+                    level_value = float(difficulty.level)
+                charts.append(
+                    (
+                        song.id,
+                        difficulty.key,
+                        difficulty.display_level,
+                        level_value,
+                    )
+                )
+        return charts
+
+    @staticmethod
+    def _profile_bands(dataset: Any, summary: SaveSummary | None) -> list[dict[str, Any]]:
+        bands: list[dict[str, Any]] = []
+        for band_id in sorted(dataset.bands):
+            band = dataset.bands[band_id]
+            characters = sorted(
+                (
+                    character
+                    for character in dataset.characters.values()
+                    if character.band_id == band_id and not character.is_non_playable
+                ),
+                key=lambda character: character.id,
+            )[:5]
+            if not characters:
+                continue
+            rows = [
+                {
+                    "name": character.short_name or character.name,
+                    "full_name": character.name,
+                    "face": character.face_url,
+                    "face_fallback": character.face_fallback,
+                    "rank": (
+                        summary.character_ranks.get(character.id)
+                        if summary is not None
+                        else None
+                    ),
+                }
+                for character in characters
+            ]
+            ranks = [row["rank"] for row in rows if row["rank"] is not None]
+            bands.append(
+                {
+                    "name": band.name,
+                    "color": band.color,
+                    "characters": rows,
+                    "avg": round(sum(ranks) / len(ranks), 1) if ranks else None,
+                    "max": max(ranks) if ranks else None,
+                }
+            )
+        return bands
+
+    @staticmethod
+    def _profile_favorite(
+        dataset: Any, builder: AssetBuilder, profile: Any
+    ) -> dict[str, Any] | None:
+        card = next(
+            (item for item in dataset.cards if item.id == profile.favorite_card_id),
+            None,
+        )
+        if card is None:
+            return None
+        art, fallback = builder.derivative(
+            f"MemberCard/{card.asset_id}/member_thumbnail"
+        )
+        return {
+            "title": card.title,
+            "sub": " · ".join(
+                part
+                for part in (card.character_name, card.band_name, "成员卡")
+                if part
+            ),
+            "art": art,
+            "art_fallback": fallback,
+            "rarity": card.rarity_label,
+            "rarity_color": card.rarity_color,
+            "attr": card.type_label,
+            "attr_color": card.type_color,
+            "awake": profile.favorite_awake,
+            "card_rank": profile.favorite_card_rank,
+            "live_skill": profile.favorite_live_skill,
+            "performance_skill": profile.favorite_performance_skill,
+            "power": card.growth.total_power if card.growth else card.total_power,
+        }
+
+    @staticmethod
+    def _profile_deck(
+        dataset: Any, builder: AssetBuilder, deck: Any
+    ) -> dict[str, Any] | None:
+        if deck is None:
+            return None
+        cards = {card.id: card for card in dataset.cards}
+        supports = {support.id: support for support in dataset.supports}
+        slots: list[dict[str, Any]] = []
+        for slot in deck.slots[:5]:
+            member = cards.get(slot.member_card_id)
+            support = supports.get(slot.support_card_id)
+            slots.append(
+                {
+                    "member_art": (
+                        builder.derivative(
+                            f"MemberCard/{member.asset_id}/member_thumbnail"
+                        )[0]
+                        if member is not None
+                        else ""
+                    ),
+                    "member_awake": slot.member_awake,
+                    "member_rank": slot.member_rank,
+                    "support_art": (
+                        builder.derivative(
+                            f"SupportCard/{support.asset_id}/snap_thumbnail"
+                        )[0]
+                        if support is not None
+                        else ""
+                    ),
+                    "support_rank": slot.support_rank,
+                }
+            )
+        return {
+            "name": deck.name or "活动编队",
+            "total_power": deck.total_power,
+            "slots": slots,
+        }
+
+    def _profile_context(
+        self,
+        region: str,
+        script: str,
+        dataset: Any,
+        bundle: ProfileBundle,
+        summary: SaveSummary | None,
+        background: str,
+        save_note: str,
+    ) -> dict[str, Any]:
+        region_profile = REGIONS[region]
+        builder = AssetBuilder(self.manager.asset_base, region_profile, script)
+        # The profile API exposes an avatar id but no avatar URL.  The id is a
+        # character id, so its face is the same picture the game shows; the
+        # favorite card's character is the fallback.
+        avatar_face = ""
+        if bundle.avatar_id:
+            character = dataset.characters.get(bundle.avatar_id)
+            if character is not None:
+                avatar_face = character.face_url
+        if not avatar_face:
+            favorite_card = next(
+                (
+                    item
+                    for item in dataset.cards
+                    if item.id == bundle.profile.favorite_card_id
+                ),
+                None,
+            )
+            if favorite_card is not None:
+                character = dataset.characters.get(favorite_card.character_id)
+                if character is not None:
+                    avatar_face = character.face_url
+        bands = self._profile_bands(dataset, summary)
+        ranks = [
+            character["rank"]
+            for band in bands
+            for character in band["characters"]
+            if character["rank"] is not None
+        ]
+        songs = summarize_songs(
+            summary.song_progress if summary is not None else {},
+            self._song_charts(dataset),
+        )
+        short_labels = {entry[0]: entry[1] for entry in DIFFICULTIES}
+        song_rows = []
+        for key in DIFFICULTY_ORDER:
+            item = songs.by_difficulty.get(key)
+            if item is None:
+                continue
+            song_rows.append(
+                {
+                    "key": key,
+                    "short": short_labels.get(key, key.upper()),
+                    "long": key.upper(),
+                    "total": item.total,
+                    "cleared": item.cleared,
+                    "fc": item.full_combo,
+                    "ap": item.all_perfect,
+                    "cleared_pct": (
+                        round(item.cleared / item.total * 100, 1)
+                        if item.total
+                        else 0
+                    ),
+                    "fc_pct": (
+                        round(item.full_combo / item.total * 100, 1)
+                        if item.total
+                        else 0
+                    ),
+                    "ap_pct": (
+                        round(item.all_perfect / item.total * 100, 1)
+                        if item.total
+                        else 0
+                    ),
+                }
+            )
+        # Level bands complement the difficulty table: they show how far into
+        # the chart-level range the player is, which is the number rhythm-game
+        # players actually compare.
+        level_bands = []
+        for label, low, high in (
+            ("31+", 31.0, float("inf")),
+            ("29–30", 29.0, 30.999),
+            ("27–28", 27.0, 28.999),
+            ("25–26", 25.0, 26.999),
+            ("≤24", 0.0, 24.999),
+        ):
+            total = cleared = fc = ap = 0
+            for level in songs.levels:
+                value = float(level.get("level_value") or 0)
+                if low <= value <= high:
+                    total += int(level.get("total") or 0)
+                    cleared += int(level.get("cleared") or 0)
+                    fc += int(level.get("full_combo") or 0)
+                    ap += int(level.get("all_perfect") or 0)
+            if total:
+                level_bands.append(
+                    {
+                        "label": label,
+                        "total": total,
+                        "cleared": cleared,
+                        "fc": fc,
+                        "ap": ap,
+                        "cleared_pct": round(cleared / total * 100, 1),
+                    }
+                )
+        highest_cleared = next(
+            (
+                level["level"]
+                for level in songs.levels
+                if int(level.get("cleared") or 0) > 0
+            ),
+            None,
+        )
+        rank_stats = {
+            "avg": round(sum(ranks) / len(ranks), 1) if ranks else None,
+            "max": max(ranks) if ranks else None,
+            "sum": sum(ranks),
+            "count": len(ranks),
+        }
+        favorite = self._profile_favorite(dataset, builder, bundle.profile)
+        deck = self._profile_deck(dataset, builder, bundle.deck)
+        current_event = self._current_event(dataset)
+        return {
+            "page_title": f"{bundle.profile.name} · 玩家资料 · 汐见萤Bot",
+            "background": background,
+            "player": bundle.profile,
+            "level": bundle.level,
+            "favorites": bundle.favorites,
+            "avatar_face": avatar_face,
+            "updated": format_timestamp(
+                bundle.profile.last_updated_at, region_profile.timezone
+            ),
+            "region_label": region_profile.label,
+            "profile_card_name": bundle.profile.profile_card_name or "—",
+            "profile_card_pages": bundle.profile.profile_card_pages,
+            "favorite": favorite,
+            "deck": deck,
+            "deck_power": deck.get("total_power") if deck else None,
+            "event_name": current_event.name if current_event is not None else "",
+            "event_period": (
+                current_event.period_label if current_event is not None else ""
+            ),
+            "bands": bands,
+            "band_count": len(bands),
+            "character_count": sum(len(band["characters"]) for band in bands),
+            "rank_stats": rank_stats,
+            "avg_rank": rank_stats["avg"],
+            "song_rows": song_rows,
+            "song_totals": {
+                "total": songs.total,
+                "cleared": songs.cleared,
+                "fc": songs.full_combo,
+                "ap": songs.all_perfect,
+                "cleared_pct": (
+                    round(songs.cleared / songs.total * 100, 1)
+                    if songs.total
+                    else 0
+                ),
+                "fc_pct": (
+                    round(songs.full_combo / songs.total * 100, 1)
+                    if songs.total
+                    else 0
+                ),
+                "ap_pct": (
+                    round(songs.all_perfect / songs.total * 100, 1)
+                    if songs.total
+                    else 0
+                ),
+            },
+            "song_level_bands": level_bands,
+            "highest_cleared": highest_cleared,
+            "has_save": summary is not None,
+            "save_note": save_note,
+            "dt": now_label(region_profile.timezone),
+        }
+
+    async def _handle_song_progress(
+        self,
+        event: AstrMessageEvent,
+        client: MoeNotesClient,
+        user_key: str,
+        binding: SaveBinding | None,
+        region: str,
+        script: str,
+        region_prefix: str,
+        dataset: Any,
+        query: str,
+    ):
+        prefix = _display_prefix(region_prefix)
+        if binding is None:
+            yield event.plain_result(
+                f"还没有绑定存档。请先发送「{prefix}绑定存档 资料ID」，"
+                "并在授权页选择要授权的存档。"
+            )
+            return
+        if query and query != binding.profile_id:
+            yield event.plain_result(
+                f"当前绑定的是 {binding.profile_id}；"
+                f"如需查询其他玩家，请先发送「{prefix}绑定存档 {query}」。"
+            )
+            return
+        if binding.region != region:
+            if region_prefix:
+                yield event.plain_result(
+                    f"该存档属于{REGIONS[binding.region].label}，"
+                    f"请使用对应区服前缀查询。"
+                )
+                return
+            region = binding.region
+            script = resolve_region("jp" if region == "jp" else "")[1]
+            try:
+                dataset = await self.manager.get_dataset(region, script)
+            except Exception as exc:  # noqa: BLE001
+                logger.exception("[bdon] masterdata unavailable for %s", region)
+                yield event.plain_result(
+                    f"{REGIONS[region].label} 数据暂不可用：{exc}"
+                )
+                return
+
+        wait = self._profile_cooldown(user_key)
+        if wait:
+            yield event.plain_result(f"查询太频繁，请 {wait} 秒后再试。")
+            return
+        try:
+            summary = await self._get_save_summary(
+                client, binding, dataset, region, script
+            )
+        except SaveError as exc:
+            yield event.plain_result(str(exc))
+            return
+        except ProfileError as exc:
+            yield event.plain_result(self._save_profile_error_text(exc))
+            return
+        except Exception as exc:  # noqa: BLE001
+            logger.exception("[bdon] song progress save parsing failed")
+            yield event.plain_result(f"存档解析失败：{exc}")
+            return
+
+        player_name = f"玩家 {binding.profile_id}"
+        try:
+            bundle = await self._fetch_profile_bundle(
+                client, region, binding.profile_id, dataset
+            )
+            player_name = bundle.profile.name
+        except Exception:  # noqa: BLE001 - the name is optional
+            pass
+
+        songs = summarize_songs(summary.song_progress, self._song_charts(dataset))
+        context = self._base_context(
+            region,
+            script,
+            region_prefix,
+            "歌曲进度",
+            KIND_ACCENTS["song_progress"],
+            page_width=LIST_WIDTH,
+        )
+        context.update(
+            player_name=player_name,
+            profile_id=binding.profile_id,
+            summary=songs.as_dict(),
+            difficulty_order=DIFFICULTY_ORDER,
+            dt=now_label(REGIONS[region].timezone),
+        )
+        try:
+            path = await self.renderer.render(
+                "song_progress.html",
+                context,
+                width=LIST_WIDTH,
+                image_type="jpeg",
+                quality=LIST_JPEG_QUALITY,
+                scale=LIST_SCALE,
+            )
+        except RenderError as exc:
+            logger.warning("[bdon] song progress render failed: %s", exc)
+            yield event.plain_result(f"图片渲染失败：{exc}")
+            return
+        except Exception as exc:  # noqa: BLE001
+            logger.exception("[bdon] song progress render failed")
+            yield event.plain_result(f"歌曲进度渲染失败：{exc}")
+            return
         yield event.image_result(str(path))
 
     # -- raw artwork -----------------------------------------------------------

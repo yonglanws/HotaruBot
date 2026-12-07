@@ -1,5 +1,19 @@
 # 更新日志
 
+## v1.9.0
+
+### 玩家资料卡与存档进度
+- 新增 `查资料` / `查名片`：读取 MoeNotes Open Platform 公开资料，渲染 1224×688 单页卡，玩家自制资料卡第 1 页作整张底图；左侧品牌行、身份、等级、Rank Exp、最爱卡与编队，右侧 MD3 浅色玻璃面板展示收藏/资料卡页数/编队综合力/角色均 Rank/最高 Rank/歌曲通关、5 乐队 × 5 人角色 Rank 网格（含每队均值与最高）、EZ/NM/HD/EX × 通关/FC/AP 紧凑矩阵、等级段达成与当前活动条。Rank 数字不带 R 前缀，去掉最近更新、右上角 meta、页脚小字与乐队 Rank 占位说明。
+- 全局字体由 MiSans Medium 切换为 Noto Sans SC 可变字体子集（WOFF2，wght 100–900），恢复原稿的字面宽度与 600–800 真实字重；资料卡左栏按原稿恢复品牌行与间距，收藏卡小标改回 `FAVORITE CARD`。
+- 新增 `绑定存档` / `解绑存档`：按资料 ID 绑定，区服自动映射 `intl` / `jp`；绑定只保存区服、资料 ID、存档服务器与时间，原始 `_player` 只在内存中解析，不落盘、不打日志。
+- 新增 `查歌曲进度`：四难度通关 / FC / AP 统计与按谱面等级的明细页。
+- 新增 `bdon/profile.py`（Open Platform 客户端、资料/编队模型、限流、绑定存储）与 `bdon/save.py`（gzip 解压、角色 Rank 阈值反查、歌曲达成解析），移植站点 `extractSaveSongProgress` 的兼容字段；新增 `MasterCharacterRank` 可选表。
+- 资料卡图片经 Pillow 转 JPEG 后以 data URI 内嵌；角色头像、最爱卡与编队缩略图改用 `assets.bdon.moe` 的 `{key}/{name}/{name}.webp` 派生路径，并修正角色头像 URL。
+- 新增配置项 `moenotes_client_id` / `moenotes_client_secret` / `moenotes_api_base` / `moenotes_timeout` / `profile_cache_minutes` / `save_cache_minutes` / `profile_cooldown_seconds` / `profile_public_card_fallback`。
+- 乐队 Rank 公开资料与存档都不提供，卡片按实际数据留空并标注，不做估算。
+- 提升详情页主体信息密度：卡牌详情养成材料改为 2×2 排列；支援详情把卡面手帐移入左栏，填补立绘下方空白并减少整页高度。
+- `help.html` 增加玩家资料分组，并重建 Noto Sans SC 字体子集。
+
 ## v1.8.1
 
 ### 自动变更检测与增量同步

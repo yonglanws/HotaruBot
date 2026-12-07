@@ -103,6 +103,35 @@ class AssetBuilder:
     def pair(self, path: str, label: str | None = None) -> tuple[str, str]:
         return self.url(path, label), self.alternate(path, label)
 
+    def _assemble(self, segments: list[str]) -> str:
+        return self.base + "/" + "/".join(
+            quote(part, safe="") for part in segments if part
+        )
+
+    def derivative(self, key: str) -> tuple[str, str]:
+        """One published derivative: ``{key}/{name}.webp``.
+
+        The asset service repeats the derivative name as a directory, which is
+        how the site addresses every published file (``member_full``,
+        ``character_face_icon``, ``snap_full`` ...).  ``url`` keeps the older
+        flat shape for callers that still use it; new code should prefer this.
+        """
+        key = key.strip().strip("/")
+        if key.lower().endswith(".png"):
+            key = key[:-4]
+        if not key:
+            return "", ""
+        name = key.rsplit("/", 1)[-1]
+        parts = key.split("/")
+        primary = self._assemble(
+            [self.region.asset_prefix, self.language, *parts, f"{name}.webp"]
+        )
+        alternate = ""
+        if self.region.key == "tw":
+            other = "zh-Hant" if self.language == "zh-Hans" else "zh-Hans"
+            alternate = self._assemble([other, *parts, f"{name}.webp"])
+        return primary, alternate
+
     # -- helpers named after the MasterData paths ---------------------------------
     def jacket(self, asset_name: str) -> tuple[str, str]:
         return self.pair(f"Image/Jacket/{asset_name}.png")
