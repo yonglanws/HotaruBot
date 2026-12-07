@@ -528,6 +528,18 @@ def _profile_context(has_save: bool = True) -> dict:
             ],
         },
         "bands": bands,
+        "band_rows": [
+            {
+                "id": 1,
+                "name": "MyGO!!!!!",
+                "color": "#3388BB",
+                "rating": 512345 if has_save else None,
+                "rating_rank": 5 if has_save else None,
+                "grade": "SS" if has_save else None,
+                "score": 8905492 if has_save else 0,
+                "arena": "白金1" if has_save else None,
+            }
+        ],
         "band_count": len(bands),
         "character_count": sum(len(band["characters"]) for band in bands),
         "rank_stats": {
@@ -583,15 +595,20 @@ def test_profile_template_renders() -> None:
     assert ">50<" in html
     assert "R50" not in html
     assert "歌曲达成" in html
-    assert "LEVEL RANGE" in html
-    assert "编队综合力" in html
+    assert "乐队评级" in html
+    assert "最高分" in html
+    assert "激奏舞台" in html
+    assert "LEVEL RANGE" not in html
+    assert "编队综合力" not in html
     # Removed low-value chrome.
     assert "最近更新" not in html
     assert "PUBLIC ·" not in html
     assert "BAND RANK" not in html
     assert "Designed by" not in html
+    assert "OUR NOTES · PLAYER PROFILE" not in html
+    assert "CURRENT EVENT" not in html
     assert "{{" not in html
-    assert "1224px" in html
+    assert "1160px" in html
 
 
 def test_profile_template_without_save() -> None:

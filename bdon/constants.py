@@ -22,9 +22,9 @@ EVENT_WIDTH = 900
 STAMP_LIST_WIDTH = 900
 LIST_SCALE = "normal"
 LIST_JPEG_QUALITY = 90
-# The player profile is one fixed card, sized exactly like the game's own
-# profile card page so the player's background fills it without cropping.
-PROFILE_WIDTH = 1224
+# The player profile is one fixed card. 1160×688 keeps the game's 1224×688
+# background cover-cropped and leaves room for the compact right panel.
+PROFILE_WIDTH = 1160
 PROFILE_HEIGHT = 688
 PROFILE_JPEG_QUALITY = 92
 
@@ -311,6 +311,10 @@ OPTIONAL_TABLES: tuple[str, ...] = (
     "MasterGachaViewLabel",
     "MasterGachaStepUp",
     "MasterGachaGimmick",
+    # 玩家资料卡：乐队评级门槛、激奏舞台段位名称与任务舞台（后两张表目前可能为空）。
+    "MasterBandRank",
+    "MasterArenaRank",
+    "MasterMissionLiveStage",
 )
 
 ALL_TABLES: tuple[str, ...] = REQUIRED_TABLES + OPTIONAL_TABLES

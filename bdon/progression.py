@@ -1,0 +1,281 @@
+"""Per-band progression for the player profile card.
+
+The public profile API only exposes level / favorites / profile-card images.
+Band rating, the best score grade and Gekisou Arena progress come from the
+linked save instead:
+
+* band rating: the current power of every owned member and support card of the
+  band, summed and mapped through ``MasterBandRank``;
+* best score grade: the highest ``MasterLiveScoreRank`` grade among the band's
+  songs, using the save's per-song high score;
+* Gekisou Arena: any per-band arena rank / LP the save carries, mapped through
+  ``MasterArenaRank``.  Arena progress is normally server-side, so this column
+  stays empty when the export does not include it.
+"""
+
+from __future__ import annotations
+
+import math
+import struct
+from typing import Any, Callable, Iterable, Mapping
+
+from .models import Dataset
+from .save import OwnedCard, SaveSummary
+
+TableReader = Callable[[str, str], list[dict[str, Any]]]
+GRADE_ORDER = {"D": 0, "C": 1, "B": 2, "A": 3, "S": 4, "SS": 5}
+
+
+def _f32(value: float) -> float:
+    return struct.unpack("f", struct.pack("f", value))[0]
+
+
+def _scale(maximum: int, rate: int) -> int:
+    """The client's FloorToInt((float)(rate * max) / 1e4f)."""
+    return math.floor(_f32(_f32(rate * maximum) / 10000))
+
+
+def _factor(maximum: int, rate: int) -> int:
+    """The client's awake term, which multiplies in the other order."""
+    return math.floor(_f32(_f32(rate / 10000) * _f32(maximum)))
+
+
+def _group_rows(
+    rows: Iterable[Mapping[str, Any]], key: str = "_group"
+) -> dict[int, list[Mapping[str, Any]]]:
+    grouped: dict[int, list[Mapping[str, Any]]] = {}
+    for row in rows:
+        group = int(row.get(key) or 0)
+        grouped.setdefault(group, []).append(row)
+    return grouped
+
+
+def _level_row(
+    rows: list[Mapping[str, Any]], exp: int
+) -> Mapping[str, Any] | None:
+    """The last row whose cumulative experience does not exceed ``exp``."""
+    current: Mapping[str, Any] | None = None
+    for row in sorted(rows, key=lambda item: int(item.get("_level") or 0)):
+        if int(row.get("_exp") or 0) <= exp:
+            current = row
+        else:
+            break
+    return current or (sorted(rows, key=lambda item: int(item.get("_level") or 0))[0] if rows else None)
+
+
+def _current_row(
+    rows: list[Mapping[str, Any]], key: str, value: int
+) -> Mapping[str, Any] | None:
+    """The last row whose step does not exceed ``value``."""
+    current: Mapping[str, Any] | None = None
+    for row in sorted(rows, key=lambda item: int(item.get(key) or 0)):
+        if int(row.get(key) or 0) <= value:
+            current = row
+        else:
+            break
+    return current or (sorted(rows, key=lambda item: int(item.get(key) or 0))[0] if rows else None)
+
+
+def _rates(row: Mapping[str, Any] | None) -> tuple[int, int, int]:
+    if row is None:
+        return (0, 0, 0)
+    return (
+        int(row.get("_performanceRate") or 0),
+        int(row.get("_technicRate") or 0),
+        int(row.get("_visualRate") or 0),
+    )
+
+
+def _base(row: Mapping[str, Any]) -> tuple[int, int, int]:
+    return (
+        int(row.get("_performancePowerMax") or 0),
+        int(row.get("_technicPowerMax") or 0),
+        int(row.get("_visualPowerMax") or 0),
+    )
+
+
+def _member_power(
+    row: Mapping[str, Any],
+    owned: OwnedCard,
+    levels: Mapping[int, list[Mapping[str, Any]]],
+    awakes: Mapping[int, list[Mapping[str, Any]]],
+    ranks: Mapping[int, list[Mapping[str, Any]]],
+) -> int:
+    level = _level_row(levels.get(int(row.get("_memberCardLevelGroup") or 0), []), owned.exp)
+    awake = _current_row(
+        awakes.get(int(row.get("_memberCardAwakeGroup") or 0), []),
+        "_awakeCount",
+        owned.awake,
+    )
+    rank = _current_row(
+        ranks.get(int(row.get("_memberCardRankGroup") or 0), []),
+        "_rank",
+        owned.rank,
+    )
+    base = _base(row)
+    level_rates = _rates(level)
+    awake_rates = _rates(awake)
+    rank_rates = _rates(rank)
+    return sum(
+        _scale(base[index], level_rates[index])
+        + _factor(base[index], awake_rates[index])
+        + _scale(base[index], rank_rates[index])
+        for index in range(3)
+    )
+
+
+def _support_power(
+    row: Mapping[str, Any],
+    owned: OwnedCard,
+    levels: Mapping[int, list[Mapping[str, Any]]],
+) -> int:
+    level = _level_row(
+        levels.get(int(row.get("_supportCardLevelGroup") or 0), []), owned.exp
+    )
+    base = _base(row)
+    rates = _rates(level)
+    return sum(_scale(base[index], rates[index]) for index in range(3))
+
+
+def _band_power(
+    dataset: Dataset,
+    summary: SaveSummary,
+    read_table: TableReader,
+    region: str,
+) -> dict[int, int]:
+    totals: dict[int, int] = {}
+    if summary.member_cards:
+        rows = {int(row.get("_id") or 0): row for row in read_table(region, "MasterMemberCard")}
+        levels = _group_rows(read_table(region, "MasterMemberCardLevel"))
+        awakes = _group_rows(read_table(region, "MasterMemberCardAwake"))
+        ranks = _group_rows(read_table(region, "MasterMemberCardRank"))
+        card_band = {card.id: card.band_id for card in dataset.cards}
+        for owned in summary.member_cards:
+            row = rows.get(owned.master_id)
+            band_id = card_band.get(owned.master_id)
+            if not row or not band_id:
+                continue
+            totals[band_id] = totals.get(band_id, 0) + _member_power(
+                row, owned, levels, awakes, ranks
+            )
+    if summary.support_cards:
+        rows = {int(row.get("_id") or 0): row for row in read_table(region, "MasterSupportCard")}
+        levels = _group_rows(read_table(region, "MasterSupportCardLevel"))
+        support_band = {support.id: support.band_id for support in dataset.supports}
+        for owned in summary.support_cards:
+            row = rows.get(owned.master_id)
+            band_id = support_band.get(owned.master_id)
+            if not row or not band_id:
+                continue
+            totals[band_id] = totals.get(band_id, 0) + _support_power(row, owned, levels)
+    return totals
+
+
+def _rank_for_value(
+    thresholds: Iterable[tuple[int, int]], value: int
+) -> int | None:
+    reached: int | None = None
+    for rank, required in sorted(thresholds, key=lambda item: item[1]):
+        if required <= value:
+            reached = rank
+        else:
+            break
+    return reached
+
+
+def _best_score_grade(
+    dataset: Dataset, summary: SaveSummary, band_id: int
+) -> tuple[str | None, int]:
+    best: str | None = None
+    best_score = 0
+    for song in dataset.songs:
+        if song.band_id != band_id:
+            continue
+        score = summary.high_scores.get(song.id, 0)
+        if score <= 0:
+            continue
+        label: str | None = None
+        for rank in song.score_ranks:
+            if score >= rank.required:
+                label = rank.label
+        if label and GRADE_ORDER.get(label, 0) > GRADE_ORDER.get(best or "D", 0):
+            best = label
+        best_score = max(best_score, score)
+    return best, best_score
+
+
+def _arena_label(
+    dataset: Dataset, summary: SaveSummary, band_id: int
+) -> str | None:
+    rank = summary.arena_ranks.get(band_id)
+    if rank:
+        names = [
+            name
+            for (band, value, _division), name in dataset.arena_rank_names.items()
+            if band == band_id and value == rank
+        ]
+        if names:
+            return names[0]
+        # Some exports store the 1-25 rank index instead of the 1-5 tier.
+        tier = (rank - 1) // 4 + 1
+        division = (rank - 1) % 4 + 1
+        name = dataset.arena_rank_names.get((band_id, tier, division))
+        if name:
+            return name
+    points = summary.arena_lp.get(band_id)
+    if points:
+        candidates = [
+            (threshold, dataset.arena_rank_names[key])
+            for key, threshold in dataset.arena_rank_lp.items()
+            if key[0] == band_id and threshold <= points and key in dataset.arena_rank_names
+        ]
+        if candidates:
+            return max(candidates, key=lambda item: item[0])[1]
+    stages = summary.mission_stage_counts.get(band_id)
+    if stages:
+        return f"{stages} 舞台"
+    return None
+
+
+def build_band_rows(
+    dataset: Dataset,
+    summary: SaveSummary | None,
+    read_table: TableReader,
+    region: str,
+) -> list[dict[str, Any]]:
+    """One row per band for the profile card's band table."""
+    bands = sorted(dataset.bands.values(), key=lambda band: band.id)
+    if summary is None:
+        return [
+            {
+                "id": band.id,
+                "name": band.name,
+                "color": band.color,
+                "rating": None,
+                "rating_rank": None,
+                "grade": None,
+                "score": 0,
+                "arena": None,
+            }
+            for band in bands
+        ]
+    power = _band_power(dataset, summary, read_table, region)
+    rows: list[dict[str, Any]] = []
+    for band in bands:
+        rating = power.get(band.id, 0)
+        grade, score = _best_score_grade(dataset, summary, band.id)
+        rows.append(
+            {
+                "id": band.id,
+                "name": band.name,
+                "color": band.color,
+                "rating": rating or None,
+                "rating_rank": _rank_for_value(dataset.band_ranks, rating)
+                if rating
+                else None,
+                "grade": grade,
+                "score": score,
+                "arena": _arena_label(dataset, summary, band.id),
+            }
+        )
+    return rows

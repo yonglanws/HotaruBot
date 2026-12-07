@@ -71,6 +71,7 @@ from .bdon.gacha import (
 )
 from .bdon.masterdata import MasterDataManager
 from .bdon.models import catalog_stats
+from .bdon.progression import build_band_rows
 from .bdon.profile import (
     DEFAULT_API_BASE,
     BindingStore,
@@ -1963,6 +1964,9 @@ class BdonPlugin(Star):
                 if character is not None:
                     avatar_face = character.face_url
         bands = self._profile_bands(dataset, summary)
+        band_rows = build_band_rows(
+            dataset, summary, self.manager.read_table, region
+        )
         ranks = [
             character["rank"]
             for band in bands
@@ -2073,6 +2077,7 @@ class BdonPlugin(Star):
                 current_event.period_label if current_event is not None else ""
             ),
             "bands": bands,
+            "band_rows": band_rows,
             "band_count": len(bands),
             "character_count": sum(len(band["characters"]) for band in bands),
             "rank_stats": rank_stats,

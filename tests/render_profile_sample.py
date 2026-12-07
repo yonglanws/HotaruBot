@@ -3,10 +3,11 @@
 Usage (from the plugin directory):
     python tests/render_profile_sample.py [region]
 
-The fixture uses the cached masterdata/assets; character ranks and song
-progress are synthetic so the sample stays reproducible offline. Drop a
-1224×688 profile card page at ``tests/output/profile-bg.png`` to use it as the
-background (the sample renders the dark fallback when it is absent).
+The fixture uses the cached masterdata/assets; character ranks, owned cards,
+song progress and band progression are synthetic so the sample stays
+reproducible offline. Drop a 1224×688 profile card page at
+``tests/output/profile-bg.png`` to use it as the background (the sample renders
+the dark fallback when it is absent).
 """
 
 from __future__ import annotations
@@ -89,7 +90,7 @@ from astrbot_plugin_bdon.bdon.profile import (  # noqa: E402
     card_data_uri,
 )
 from astrbot_plugin_bdon.bdon.render import PageRenderer, RenderService  # noqa: E402
-from astrbot_plugin_bdon.bdon.save import SaveSummary  # noqa: E402
+from astrbot_plugin_bdon.bdon.save import OwnedCard, SaveSummary  # noqa: E402
 from astrbot_plugin_bdon.main import BdonPlugin  # noqa: E402
 
 T2I_ENDPOINT = "http://127.0.0.1:8999"
@@ -106,6 +107,19 @@ def _song_progress(charts) -> dict[tuple[int, str], int]:
         if status:
             progress[(song_id, difficulty)] = status
     return progress
+
+
+def _high_scores(dataset) -> dict[int, int]:
+    """A plausible best-score spread: SS for two bands, S for two, A for one."""
+    target = {1: 4, 2: 4, 3: 3, 4: 3, 5: 2}
+    scores: dict[int, int] = {}
+    for song in dataset.songs:
+        ranks = song.score_ranks
+        if not ranks:
+            continue
+        index = min(target.get(song.band_id, 3), len(ranks) - 1)
+        scores[song.id] = ranks[index].required + 60_000
+    return scores
 
 
 async def main(region: str) -> None:
@@ -172,6 +186,14 @@ async def main(region: str) -> None:
         character_exps={},
         character_ranks=character_ranks,
         song_progress=_song_progress(plugin._song_charts(dataset)),
+        high_scores=_high_scores(dataset),
+        member_cards=[
+            OwnedCard(card.id, 10**9, 5, 5) for card in dataset.cards
+        ],
+        support_cards=[
+            OwnedCard(card.id, 10**9, 0, 5) for card in dataset.supports
+        ],
+        arena_ranks={1: 17, 2: 17, 3: 18, 4: 18, 5: 19},
     )
     bundle = ProfileBundle(
         profile=profile,
@@ -200,7 +222,7 @@ async def main(region: str) -> None:
         path = await renderer.render(
             "profile.html",
             context,
-            width=1224,
+            width=1160,
             image_type="jpeg",
             quality=92,
             scale="high",

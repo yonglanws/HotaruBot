@@ -1092,8 +1092,8 @@ def test_moenotes_data_alignment() -> None:
     assert REGION_ALIASES["繁中服"] == "tw"
     assert REGION_ALIASES["港台服"] == "tw"
     assert len(REQUIRED_TABLES) == 10
-    assert len(OPTIONAL_TABLES) == 60
-    assert len(ALL_TABLES) == 70
+    assert len(OPTIONAL_TABLES) == 63
+    assert len(ALL_TABLES) == 73
     assert COMMAND_ALIASES["10连"] == "gacha_sim"
     assert COMMAND_ALIASES["查四格漫画"] == "comic"
     assert GachaResult is DrawResult

@@ -1288,6 +1288,10 @@ class Dataset:
     gachas: list[Gacha] = field(default_factory=list)
     perfect_timings: dict[int, tuple[float, float]] = field(default_factory=dict)
     just_types: set[int] = field(default_factory=set)
+    # 乐队评级门槛 (rank, value) 与激奏舞台段位名称 / LP 门槛，供玩家资料卡使用。
+    band_ranks: list[tuple[int, int]] = field(default_factory=list)
+    arena_rank_names: dict[tuple[int, int, int], str] = field(default_factory=dict)
+    arena_rank_lp: dict[tuple[int, int, int], int] = field(default_factory=dict)
 
     def items_for(self, kind: str) -> list[Any]:
         return {
@@ -1542,6 +1546,23 @@ class DatasetBuilder:
         perfect_timings, just_types = self._build_judgement_timings(
             rows(tables.get("MasterLiveJudgementTiming"))
         )
+        band_ranks = sorted(
+            (int(row.get("_rank") or 0), int(row.get("_value") or 0))
+            for row in rows(tables.get("MasterBandRank"))
+            if int(row.get("_rank") or 0) > 0
+        )
+        arena_rank_names: dict[tuple[int, int, int], str] = {}
+        arena_rank_lp: dict[tuple[int, int, int], int] = {}
+        for row in rows(tables.get("MasterArenaRank")):
+            band_id = int(row.get("_bandId") or 0)
+            rank = int(row.get("_rank") or 0)
+            division = int(row.get("_division") or 0)
+            if band_id <= 0 or rank <= 0 or division <= 0:
+                continue
+            name = self.text(str(row.get("_nameTextId") or ""))
+            if name:
+                arena_rank_names[(band_id, rank, division)] = name
+            arena_rank_lp[(band_id, rank, division)] = int(row.get("_lp") or 0)
 
         return Dataset(
             region=self.region,
@@ -1557,6 +1578,9 @@ class DatasetBuilder:
             gachas=gachas,
             perfect_timings=perfect_timings,
             just_types=just_types,
+            band_ranks=band_ranks,
+            arena_rank_names=arena_rank_names,
+            arena_rank_lp=arena_rank_lp,
         )
 
     # -- text ------------------------------------------------------------------
