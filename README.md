@@ -180,10 +180,12 @@
 - `html_render` 使用 AstrBot 主配置中的 `t2i_endpoint`，插件不再默认直连渲染服务；只有配置了 `render_endpoint` 且内置接口失败时才走直连回退。
 - 界面采用与 [bdon.moe](https://bdon.moe/) 一致的 Material Design 3 浅色冷灰调性舞台（`#f4f5f6` 背景、`#ffffff` 卡片、`#dddfe2` 细边框、`#4C9DF0` 品牌蓝），详情页附带角色主题色左竖条、难度语义色标签（EZ 青 / NM 绿 / HD 琥珀 / EX 玫红）、CJK `letter-spacing: 0` 与 `tabular-nums` 等宽数字排版。
 - 所有列表使用固定画布并自动居中末行：歌曲 / 卡牌 / 支援卡 / 漫画列表为 **1080px 画布、最多 4 列**；贴纸列表为 **900px 画布、5 列**；活动一览与活动搜索为 **900px 画布、最多 2 列**。详情页同样以 1080px（活动详情 900px）排版，保证在聊天窗口缩放后阅读文本依然清晰。
-- 列表页输出高质量 JPEG，详情页与图鉴输出 PNG，兼顾聊天发送体积与文字清晰度。
+- 列表页输出高质量 JPEG，详情页与组卡结果改为 **WebP q90**（实测同图 427 KB → 145 KB），兼顾聊天发送体积与文字清晰度。
 - `LIST_SCALE` 默认为 `"normal"`，`AstrBotRenderService` 会先按请求缩放级别渲染，仅在高于 `normal` 时向下级回退重试（`ultra → high → normal`、`high → normal`），超时不再放大重试倍数。
 - 封面统一为正方形；支援卡原图是 16:9，为免裁掉画面改用原始宽高比。`viewport_height` 固定为 `200` 作为初始视口，`full_page=True` 会扩展到内容真实高度，因此短页面底部不会出现空白背景带。
 - 页面内嵌 Noto Sans SC 可变字体子集（WOFF2，约 1.5 MB base64，wght 100–900），由 `tests/build_font.py` 生成；脚本优先读取 `$NOTO_SANS_SC`、`res/NotoSansSC-VF.ttf` 或系统字体目录。内网传输下每次渲染仅增加数百毫秒。模板或 MasterData 出现新字符时可重新运行该脚本。
+- 可按部署区服生成更小的字体子集：`python tests/build_font.py --region jp`（写入 `res/noto-subset.jp.b64.txt`，运行时该区服页面优先使用；jp 可变子集约 881 KB base64，加 `--static-weight 400` 约 464 KB，但 600–800 字重会变合成粗体）。
+- 渲染结果在插件内按 `模板 + 规范化 context + MasterData resource_version + 字体/图标版本` 缓存：帮助/图鉴 30 分钟、榜线 30 秒、资料卡 10 分钟、详情/列表 10 分钟（MasterData 更新后自动失效）；组卡结果与模拟抽卡不缓存。命中缓存直接复用图片文件，不再调用 t2i。
 - `card` / `scard` / `查曲绘` / `查贴纸` / `查漫画` 的原图会下载到 `data/plugin_data/astrbot_plugin_bdon/images/` 并缓存（最多 300 个、7 天）。素材服务只提供 webp，插件会用 Pillow 转换为 PNG 以兼容更多适配器，转换成功后删除原始 webp；未安装 Pillow 时退回 webp。
 - 直连回退生成的图片保存在 `data/plugin_data/astrbot_plugin_bdon/renders/`；内置接口由 AstrBot 管理临时文件。
 - 素材图片直接引用 `assets.bdon.moe`，并在浏览器端对缺失图片做降级（隐藏或切换简体副本）。因此 **渲染服务所在机器需要能访问 `assets.bdon.moe`**；若素材加载失败，页面仍会显示文字与占位背景。
@@ -228,10 +230,15 @@ astrbot_plugin_bdon/
     ├── test_skills.py          # 技能模板格式化单元测试
     ├── test_params.py          # 榜线名次解析
     ├── test_ranking_command.py # 查榜路由、默认档位与文本输出
+    ├── test_ranking_history.py # 榜线历史、降级矩阵与文本格式化
+    ├── test_ranking_image.py   # 榜线图模板、图优先/文本兜底与隐藏玩家名
+    ├── test_ranking_sync.py    # 活动日历导入与管理员指令
+    ├── test_event_selector.py  # 当期/上期/下期选择器
     ├── test_deck_variants.py   # 挑战组卡 / 长草组卡 默认 goal
     ├── test_difficulty_and_script.py # ma/apd 不支持提示与推断区服脚本
     ├── test_help.py            # 单指令帮助覆盖与帮助图 Haruki 分组
     ├── test_render_budget.py   # 渲染体积、图标去重、列表上限、超时回退、字体告警
+    ├── test_render_cache.py    # 渲染结果缓存、WebP、统一截图选项与按区服字体
     ├── render_samples.py       # 渲染所有页面到 tests/output
     ├── build_font.py           # 从 Noto Sans SC 可变字体重建 WOFF2 子集
     └── build_icons.py          # 从 PNG 重建 res/icons/*.webp

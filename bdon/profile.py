@@ -10,12 +10,14 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import hashlib
 import io
 import json
 import os
 import re
+import threading
 import time
-from collections import deque
+from collections import OrderedDict, deque
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -579,6 +581,15 @@ def now_label(timezone_name: str = "UTC") -> str:
     return f"{current.strftime('%Y-%m-%d %H:%M')} (UTC{sign}{abs(hours)})"
 
 
+# Re-encoding the same card page costs 27-54 ms of PIL work per profile render.
+# Cache the finished data URI by content digest (M2); eight entries are enough
+# for the pages a bot is likely to show back-to-back and cap the retained
+# strings at a few MB.
+_CARD_URI_CACHE: OrderedDict[str, str] = OrderedDict()
+_CARD_URI_CACHE_LIMIT = 8
+_CARD_URI_LOCK = threading.Lock()
+
+
 def card_data_uri(raw: bytes) -> str:
     """Embeds the card page in the page HTML.
 
@@ -587,6 +598,12 @@ def card_data_uri(raw: bytes) -> str:
     PNG as JPEG keeps the payload around a fifth of its size without visible
     loss at chat scale.
     """
+    digest = hashlib.blake2b(raw, digest_size=16).hexdigest()
+    with _CARD_URI_LOCK:
+        cached = _CARD_URI_CACHE.get(digest)
+        if cached is not None:
+            _CARD_URI_CACHE.move_to_end(digest)
+            return cached
     try:
         from PIL import Image
 
@@ -596,8 +613,14 @@ def card_data_uri(raw: bytes) -> str:
                 converted = converted.resize(PROFILE_CARD_SIZE, Image.LANCZOS)
             buffer = io.BytesIO()
             converted.save(buffer, "JPEG", quality=90, optimize=True)
-            return "data:image/jpeg;base64," + base64.b64encode(
+            value = "data:image/jpeg;base64," + base64.b64encode(
                 buffer.getvalue()
             ).decode("ascii")
     except Exception:  # noqa: BLE001 - a heavy PNG still renders
-        return "data:image/png;base64," + base64.b64encode(raw).decode("ascii")
+        value = "data:image/png;base64," + base64.b64encode(raw).decode("ascii")
+    with _CARD_URI_LOCK:
+        _CARD_URI_CACHE[digest] = value
+        _CARD_URI_CACHE.move_to_end(digest)
+        while len(_CARD_URI_CACHE) > _CARD_URI_CACHE_LIMIT:
+            _CARD_URI_CACHE.popitem(last=False)
+    return value

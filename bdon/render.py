@@ -4,12 +4,15 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import hashlib
 import json
 import logging
 import os
 import re
+import threading
 import time
 import uuid
+from collections import OrderedDict
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -43,18 +46,173 @@ FONT_B64_FILE = "noto-subset.b64.txt"
 ICON_CLASS_RE = re.compile(r"\bbdon-ic-[a-z0-9-]+\b")
 
 
-def _load_font_face(package_dir: Path) -> str:
-    """Reads the bundled font's base64 payload; empty when it has not been built."""
-    for candidate in (
-        package_dir.parent / "res" / FONT_B64_FILE,
-        package_dir / "res" / FONT_B64_FILE,
-    ):
-        try:
-            payload = candidate.read_text(encoding="ascii").strip()
-        except OSError:
-            continue
-        if payload:
-            return payload
+def screenshot_options(
+    width: int,
+    image_type: str,
+    quality: int,
+    scale: str,
+    timeout: int,
+    *,
+    full_page: bool = True,
+) -> dict[str, Any]:
+    """One options shape for both render backends (R-09/M5).
+
+    The built-in ``html_render`` and the direct ``RenderService`` used to send
+    different keys, so the same page could animate or keep a caret on one backend
+    and not the other. ``viewport_height`` is a starting viewport, not a cap:
+    with ``full_page`` the capture still grows to the document height.
+    """
+    options: dict[str, Any] = {
+        "type": image_type,
+        "full_page": bool(full_page),
+        "viewport_width": int(width),
+        "viewport_height": MIN_VIEWPORT_HEIGHT,
+        "device_scale_factor_level": scale,
+        "animations": "disabled",
+        "caret": "hide",
+        "omit_background": False,
+        "timeout": max(1, int(timeout)) * 1000,
+    }
+    if image_type.lower() in {"jpeg", "jpg", "webp"}:
+        options["quality"] = int(quality)
+    return options
+
+
+# Render-result TTL by template (M1). Static pages live long; data pages are
+# invalidated by the masterdata version in the cache key, so the TTL only has to
+# bound memory. Ranking lines change every sampling interval, and simulated
+# draws/deck jobs are per-user and must never be reused.
+RENDER_CACHE_TTL: dict[str, float] = {
+    "help.html": 1800.0,
+    "catalog.html": 1800.0,
+    "ranking.html": 30.0,
+    "profile.html": 600.0,
+    "song_progress.html": 300.0,
+    "chart_preview.html": 3600.0,
+    "event_list.html": 600.0,
+    "event_detail.html": 600.0,
+    "song_list.html": 600.0,
+    "song_detail.html": 600.0,
+    "card_list.html": 600.0,
+    "card_detail.html": 600.0,
+    "support_list.html": 600.0,
+    "support_detail.html": 600.0,
+    "stamp_list.html": 600.0,
+    "comic_list.html": 600.0,
+    "gacha_detail.html": 300.0,
+    "gacha_search.html": 300.0,
+    "gacha_result.html": 0.0,
+    "deck_result.html": 0.0,
+}
+
+
+class RenderCache:
+    """Bounded LRU of rendered image paths (M1).
+
+    The value is a path on disk, not the image bytes: AstrBot accepts a file
+    path and the render service already wrote the file. Entries are dropped when
+    the file disappears (``RenderService._cleanup`` keeps 200 files / 3 days) so
+    a cache hit never points at a deleted image.
+    """
+
+    def __init__(self, max_entries: int = 128, max_bytes: int = 96 * 1024 * 1024) -> None:
+        self.max_entries = max(8, int(max_entries))
+        self.max_bytes = max(1 << 20, int(max_bytes))
+        self._items: OrderedDict[str, tuple[float, Path, int]] = OrderedDict()
+        self._bytes = 0
+        self._lock = threading.Lock()
+        self.hits = 0
+        self.misses = 0
+
+    def get(self, key: str) -> Path | None:
+        now = time.time()
+        with self._lock:
+            item = self._items.get(key)
+            if item is None:
+                self.misses += 1
+                return None
+            expires_at, path, size = item
+            if expires_at <= now or not path.exists():
+                self._items.pop(key, None)
+                self._bytes -= size
+                self.misses += 1
+                return None
+            self._items.move_to_end(key)
+            self.hits += 1
+            return path
+
+    def put(self, key: str, path: Path, ttl: float, size: int) -> None:
+        if ttl <= 0 or size <= 0:
+            return
+        expires_at = time.time() + ttl
+        with self._lock:
+            previous = self._items.pop(key, None)
+            if previous is not None:
+                self._bytes -= previous[2]
+            self._items[key] = (expires_at, path, size)
+            self._bytes += size
+            while len(self._items) > self.max_entries or (
+                self._bytes > self.max_bytes and len(self._items) > 1
+            ):
+                _, (_, _, old_size) = self._items.popitem(last=False)
+                self._bytes -= old_size
+
+    def clear(self) -> None:
+        with self._lock:
+            self._items.clear()
+            self._bytes = 0
+            self.hits = 0
+            self.misses = 0
+
+    def __len__(self) -> int:
+        with self._lock:
+            return len(self._items)
+
+
+def _canonical_context(context: dict[str, Any]) -> str:
+    """Stable JSON for cache keys; dataclasses fall back to ``repr``."""
+    try:
+        return json.dumps(
+            context,
+            sort_keys=True,
+            ensure_ascii=False,
+            default=repr,
+            separators=(",", ":"),
+        )
+    except TypeError:
+        # Mixed key types cannot be sorted; insertion order is deterministic for
+        # a given call site, so it is still a usable cache key.
+        return json.dumps(
+            context,
+            sort_keys=False,
+            ensure_ascii=False,
+            default=repr,
+            separators=(",", ":"),
+        )
+
+
+def _load_font_face(package_dir: Path, region: str | None = None) -> str:
+    """Reads the bundled font's base64 payload; empty when it has not been built.
+
+    A deployment can build a smaller per-region subset
+    (``res/noto-subset.<region>.b64.txt`` via ``tests/build_font.py --region``);
+    the all-region default remains the fallback so nothing changes on a stock
+    checkout.
+    """
+    names = [FONT_B64_FILE]
+    if region:
+        names.insert(0, f"noto-subset.{region}.b64.txt")
+    for name in names:
+        for candidate in (
+            package_dir.parent / "res" / name,
+            package_dir / "res" / name,
+        ):
+            try:
+                payload = candidate.read_text(encoding="ascii").strip()
+            except OSError:
+                continue
+            if payload:
+                return payload
     return ""
 
 
@@ -174,20 +332,9 @@ class RenderService:
         quality: int = 90,
         scale: str = "high",
     ) -> Path:
-        options: dict[str, Any] = {
-            "type": image_type,
-            "full_page": True,
-            "viewport_width": int(width),
-            # Not a cap: full_page still grows to the real document height. See
-            # MIN_VIEWPORT_HEIGHT.
-            "viewport_height": MIN_VIEWPORT_HEIGHT,
-            "device_scale_factor_level": scale,
-            "animations": "disabled",
-            "caret": "hide",
-            "timeout": self.timeout * 1000,
-        }
-        if image_type.lower() in {"jpeg", "jpg"}:
-            options["quality"] = int(quality)
+        options = screenshot_options(
+            width, image_type, quality, scale, self.timeout
+        )
         payload = {"html": html, "options": options}
         data, content_type = await self._post(payload)
         if data is None:
@@ -358,23 +505,9 @@ class AstrBotRenderService:
         quality: int,
         scale: str = "high",
     ) -> dict[str, Any]:
-        # ``viewport_height`` is the only height knob the t2i service exposes, and
-        # it is a starting viewport, not a cap: with ``full_page`` the screenshot
-        # still grows to the document's real height. Leaving it at the service
-        # default (720) would pad every short page with a blank band of page
-        # background, so pin it just tall enough to avoid an extra layout pass.
-        options: dict[str, Any] = {
-            "full_page": True,
-            "type": image_type,
-            "device_scale_factor_level": scale,
-            "omit_background": False,
-            "viewport_width": int(width),
-            "viewport_height": MIN_VIEWPORT_HEIGHT,
-            "timeout": self.timeout * 1000,
-        }
-        if image_type.lower() in {"jpeg", "jpg"}:
-            options["quality"] = int(quality)
-        return options
+        return screenshot_options(
+            width, image_type, quality, scale, self.timeout
+        )
 
     async def render(
         self,
@@ -448,12 +581,15 @@ class AstrBotRenderService:
             last_error = RenderError("AstrBot 内置生图没有返回图片")
 
         if self.fallback is not None:
+            # Keep the requested scale: the fallback used to pin "normal", so a
+            # page could change resolution just because the primary backend
+            # failed (R-09).
             return await self.fallback.render(
                 html,
                 width=width,
                 image_type=image_type,
                 quality=quality,
-                scale="normal",
+                scale=requested,
             )
         raise RenderError(f"AstrBot 内置生图失败：{last_error}") from last_error
 
@@ -480,6 +616,13 @@ class PageRenderer:
         # plugin initialization/hot-reload does not churn large heap blocks.
         self._font_package_dir = self._template_dir.parent
         self._font_face: str | None = None
+        self._font_regions: dict[str, str] = {}
+        self.cache = RenderCache()
+        # Set by the plugin: returns a string that changes when the MasterData
+        # snapshot or the deployment's assets change.
+        self.version_provider: Callable[[dict[str, Any]], str] | None = None
+        self._resource_version: str | None = None
+        self._resource_version_at = 0.0
 
     @property
     def env(self) -> Environment:
@@ -491,27 +634,109 @@ class PageRenderer:
     def env(self, value: Environment | None) -> None:
         self._env = value
 
+    def _warn_missing_font(self) -> None:
+        # A missing subset silently turns every CJK glyph into tofu, so this must
+        # be visible in the log. Run tests/build_font.py in the plugin directory
+        # to regenerate res/noto-subset.b64.txt.
+        logger.warning(
+            "[bdon] embedded font payload not found under %s; pages will "
+            "fall back to system fonts and may show missing glyphs",
+            self._font_package_dir,
+        )
+
     @property
     def font_face(self) -> str:
         if self._font_face is None:
             self._font_face = _load_font_face(self._font_package_dir)
             if not self._font_face:
-                # A missing subset silently turns every CJK glyph into tofu, so
-                # this must be visible in the log. Run tests/build_font.py in the
-                # plugin directory to regenerate res/noto-subset.b64.txt.
-                logger.warning(
-                    "[bdon] embedded font payload not found under %s; pages will "
-                    "fall back to system fonts and may show missing glyphs",
-                    self._font_package_dir,
-                )
+                self._warn_missing_font()
         return self._font_face
 
     @font_face.setter
     def font_face(self, value: str | None) -> None:
         self._font_face = value
+        self._font_regions.clear()
+
+    def font_face_for(self, region: str | None) -> str:
+        """Per-region font when the deployment built one, else the default."""
+        if self._font_face is not None:
+            # Explicit override (tests or a manual font swap) wins everywhere.
+            return self._font_face
+        if not region:
+            return self.font_face
+        if region not in self._font_regions:
+            payload = _load_font_face(self._font_package_dir, region)
+            if not payload:
+                payload = self.font_face
+                if not payload:
+                    self._warn_missing_font()
+            self._font_regions[region] = payload
+        return self._font_regions[region]
+
+    def resource_version(self) -> str:
+        """Font/icon fingerprint, refreshed once a minute."""
+        now = time.time()
+        if self._resource_version is not None and now - self._resource_version_at < 60:
+            return self._resource_version
+        parts: list[str] = []
+        for base in (
+            self._font_package_dir.parent / "res",
+            self._font_package_dir / "res",
+        ):
+            for name in (FONT_B64_FILE,):
+                try:
+                    stat = (base / name).stat()
+                except OSError:
+                    continue
+                parts.append(f"{name}:{stat.st_size}:{stat.st_mtime_ns}")
+        icons = self._font_package_dir.parent / "res" / "icons"
+        try:
+            files = list(icons.glob("*.webp"))
+            parts.append(
+                "icons:%d:%d"
+                % (len(files), max((path.stat().st_mtime_ns for path in files), default=0))
+            )
+        except OSError:
+            pass
+        self._resource_version = "|".join(parts)
+        self._resource_version_at = now
+        return self._resource_version
+
+    def _cache_key(
+        self,
+        template_name: str,
+        context: dict[str, Any],
+        width: int,
+        image_type: str,
+        quality: int,
+        scale: str | None,
+    ) -> str:
+        digest = hashlib.blake2b(
+            _canonical_context(context).encode("utf-8"), digest_size=16
+        ).hexdigest()
+        version = ""
+        if self.version_provider is not None:
+            try:
+                version = str(self.version_provider(context) or "")
+            except Exception:  # noqa: BLE001 - a version failure only costs a miss
+                version = ""
+        return "|".join(
+            (
+                template_name,
+                str(int(width)),
+                image_type.lower(),
+                str(int(quality)),
+                str(scale or ""),
+                self.resource_version(),
+                version,
+                digest,
+            )
+        )
 
     async def close(self) -> None:
         self._font_face = None
+        self._font_regions.clear()
+        self.cache.clear()
         if self._env is not None:
             cache = getattr(self._env, "cache", None)
             if cache is not None and hasattr(cache, "clear"):
@@ -537,17 +762,42 @@ class PageRenderer:
         image_type: str = "png",
         quality: int = 90,
         scale: str | None = None,
+        cache_ttl: float | None = None,
     ) -> str | Path:
+        ttl = (
+            RENDER_CACHE_TTL.get(template_name, 0.0)
+            if cache_ttl is None
+            else float(cache_ttl)
+        )
+        key = None
+        if ttl > 0:
+            key = self._cache_key(
+                template_name, context, width, image_type, quality, scale
+            )
+            hit = self.cache.get(key)
+            if hit is not None:
+                return hit
         # Jinja rendering is pure CPU and can take ~190 ms on a large page, so it
         # runs off the event loop; the environment is only read here.
         html = await asyncio.to_thread(self.html, template_name, context)
         html = await asyncio.to_thread(_inject_icons, html)
-        if self.font_face:
-            html = _inject_font_face(html, self.font_face)
-        return await self.service.render(
+        region = getattr(context.get("region"), "key", None)
+        font_face = self.font_face_for(region)
+        if font_face:
+            html = _inject_font_face(html, font_face)
+        result = await self.service.render(
             html,
             width=width,
             image_type=image_type,
             quality=quality,
             scale=scale,
         )
+        if key is not None and isinstance(result, (str, Path)):
+            path = Path(result)
+            try:
+                size = path.stat().st_size
+            except OSError:
+                size = 0
+            if size > 0:
+                self.cache.put(key, path, ttl, size)
+        return result

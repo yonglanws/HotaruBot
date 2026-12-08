@@ -387,6 +387,11 @@ class BdonPlugin(Star):
                 timeout=_as_int(self.config.get("render_timeout"), 120),
             ),
         )
+        # Render cache invalidation: the page key includes the region/script and
+        # the local MasterData resource_version, so a sync makes detail pages
+        # miss instead of serving stale rows (X-07 M1).
+        self.renderer.version_provider = self._render_version
+        self._render_versions: dict[str, tuple[float, str]] = {}
         self._startup_task: asyncio.Task[Any] | None = None
         self._poll_task: asyncio.Task[Any] | None = None
         self._daily_task: asyncio.Task[Any] | None = None
@@ -3304,7 +3309,8 @@ class BdonPlugin(Star):
                     "deck_result.html",
                     view,
                     width=width,
-                    image_type="png",
+                    image_type="webp",
+                    quality=90,
                     scale=scale,
                 )
                 if path:
@@ -3721,6 +3727,33 @@ class BdonPlugin(Star):
                 continue
 
     # -- rendering -------------------------------------------------------------
+    def _render_version(self, context: dict[str, Any]) -> str:
+        """Cache namespace for one page: region + script + MasterData version.
+
+        ``local_meta`` reads a small JSON file, so the result is memoised for 30
+        seconds; a sync changes ``resource_version`` and the next render misses.
+        """
+        profile = context.get("region")
+        region = str(getattr(profile, "key", "") or "")
+        script = str(context.get("script") or "")
+        key = f"{region}:{script}"
+        now = time.monotonic()
+        cached = self._render_versions.get(key)
+        if cached is not None and now - cached[0] < 30:
+            return cached[1]
+        version = ""
+        if region:
+            try:
+                meta = self.manager.local_meta(region)
+            except Exception:  # noqa: BLE001 - a version failure only costs a miss
+                meta = {}
+            version = str(
+                meta.get("resource_version") or meta.get("manifest_sha256") or ""
+            )
+        value = f"{key}:{version}"
+        self._render_versions[key] = (now, value)
+        return value
+
     def _base_context(
         self,
         region: str,
@@ -3945,6 +3978,8 @@ class BdonPlugin(Star):
                 f"{kind}_detail.html",
                 context,
                 width=detail_width,
+                image_type="webp",
+                quality=90,
                 scale=LIST_SCALE,
             )
 
@@ -3974,7 +4009,7 @@ class BdonPlugin(Star):
         if browse is not None:
             context["browse"] = browse
         # Long card grids compress well as high-quality JPEG while keeping text
-        # crisp; detail pages stay PNG.
+        # crisp; detail pages and deck results use WebP q90 (M4).
         return await self.renderer.render(
             f"{kind}_list.html",
             context,
