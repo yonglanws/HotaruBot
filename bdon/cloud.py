@@ -1,0 +1,329 @@
+"""Async HTTP client for ournotes-cloud (Go backend + Haneoka worker)."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+from typing import Any
+from urllib.parse import quote
+
+import aiohttp
+
+from .profile import (
+    EventDeck,
+    PlayerProfile,
+    _number,
+    parse_deck,
+)
+
+
+class CloudError(RuntimeError):
+    """One ournotes-cloud failure with HTTP status and machine code."""
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        status: int = 0,
+        code: str = "",
+        retry_after: int = 0,
+    ) -> None:
+        super().__init__(message)
+        self.status = status
+        self.code = code
+        self.retry_after = retry_after
+
+    @property
+    def not_found(self) -> bool:
+        return self.status == 404
+
+    @property
+    def unauthorized(self) -> bool:
+        return self.status in {401, 403}
+
+    @property
+    def rate_limited(self) -> bool:
+        return self.status == 429
+
+
+def parse_cloud_profile(payload: Any, region: str, profile_id: str) -> PlayerProfile:
+    """Converts ``/v1/profile/{region}/{profileId}`` into ``PlayerProfile``."""
+    if not isinstance(payload, dict):
+        raise CloudError("ournotes-cloud 返回了无法识别的资料格式", code="protocol")
+    card = payload.get("profileCard")
+    card = card if isinstance(card, dict) else {}
+    thumbnails = card.get("thumbnailUrls")
+    pages = _number(card.get("pages"))
+    if pages <= 0 and isinstance(thumbnails, list):
+        pages = len(thumbnails)
+    favorite = payload.get("favoriteMemberCard")
+    favorite = favorite if isinstance(favorite, dict) else {}
+    resolved_id = str(payload.get("profileId") or profile_id)
+    return PlayerProfile(
+        region=str(payload.get("region") or region),
+        profile_id=resolved_id,
+        player_id=str(payload.get("playerId") or resolved_id),
+        name=str(payload.get("name") or "").strip() or f"玩家 {resolved_id}",
+        rank_exp=_number(payload.get("rankExp")),
+        last_updated_at=_number(payload.get("lastUpdatedAt")),
+        profile_card_name=str(card.get("name") or "").strip(),
+        profile_card_pages=pages,
+        favorite_card_id=_number(favorite.get("cardId")),
+        favorite_awake=_number(favorite.get("awakeCount")),
+        favorite_card_rank=_number(favorite.get("cardRank")),
+        favorite_live_skill=_number(favorite.get("liveSkillLevel")),
+        favorite_performance_skill=_number(favorite.get("performanceSkillLevel")),
+    )
+
+
+class CloudClient:
+    """Thin async client for ``ournotes-cloud``."""
+
+    def __init__(
+        self,
+        base: str,
+        api_key: str = "",
+        timeout: int = 20,
+        session: aiohttp.ClientSession | None = None,
+    ) -> None:
+        self.base = (base or "").strip().rstrip("/")
+        self.api_key = (api_key or "").strip()
+        self.timeout = max(3, int(timeout))
+        self._session = session
+        self._owns_session = session is None
+
+    @property
+    def configured(self) -> bool:
+        return bool(self.base)
+
+    def _get_session(self) -> aiohttp.ClientSession:
+        if self._session is None or self._session.closed:
+            headers = {"Accept": "application/json"}
+            if self.api_key:
+                headers["Authorization"] = f"Bearer {self.api_key}"
+            self._session = aiohttp.ClientSession(
+                connector=aiohttp.TCPConnector(limit=16, ttl_dns_cache=300),
+                timeout=aiohttp.ClientTimeout(total=self.timeout),
+                headers=headers,
+            )
+        return self._session
+
+    async def close(self) -> None:
+        if self._owns_session and self._session is not None and not self._session.closed:
+            await self._session.close()
+        self._session = None
+
+    async def request(
+        self,
+        method: str,
+        path: str,
+        *,
+        params: dict[str, Any] | None = None,
+        json_body: dict[str, Any] | None = None,
+        accept: str = "application/json",
+    ) -> Any:
+        if not self.configured:
+            raise CloudError("尚未配置 ournotes-cloud 地址（cloud_base）", code="not_configured")
+        url = f"{self.base}/{path.lstrip('/')}"
+        headers: dict[str, str] = {"Accept": accept}
+        if self.api_key:
+            headers["Authorization"] = f"Bearer {self.api_key}"
+        try:
+            async with self._get_session().request(
+                method, url, params=params, json=json_body, headers=headers
+            ) as response:
+                raw = await response.read()
+                content_type = response.headers.get("content-type", "")
+                if response.status in {200, 201, 202, 204}:
+                    if response.status == 204 or not raw:
+                        return None
+                    if "application/json" in content_type or accept == "application/json":
+                        try:
+                            return json.loads(raw.decode("utf-8"))
+                        except Exception as exc:  # noqa: BLE001
+                            if accept != "application/json":
+                                return raw
+                            raise CloudError(
+                                "ournotes-cloud 返回了无法解析的 JSON",
+                                status=response.status,
+                                code="invalid_json",
+                            ) from exc
+                    return raw
+                raise self._error(response.status, raw, response.headers)
+        except CloudError:
+            raise
+        except (asyncio.TimeoutError, TimeoutError) as exc:
+            raise CloudError("ournotes-cloud 请求超时，请稍后重试", code="timeout") from exc
+        except aiohttp.ClientError as exc:
+            raise CloudError(f"无法连接 ournotes-cloud：{exc}", code="network") from exc
+
+    @staticmethod
+    def _error(status: int, raw: bytes, headers: Any) -> CloudError:
+        text = raw.decode("utf-8", errors="replace")[:300]
+        code = ""
+        message = text
+        try:
+            payload = json.loads(raw.decode("utf-8"))
+            if isinstance(payload, dict):
+                error = payload.get("error")
+                if isinstance(error, dict):
+                    code = str(error.get("code") or "")
+                    message = str(error.get("message") or message)
+                elif isinstance(error, str):
+                    code = error
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            retry_after = int(headers.get("Retry-After") or 0)
+        except (TypeError, ValueError):
+            retry_after = 0
+        return CloudError(
+            message or f"HTTP {status}",
+            status=status,
+            code=code or f"http_{status}",
+            retry_after=retry_after,
+        )
+
+    async def get_json(self, path: str, params: dict[str, Any] | None = None) -> Any:
+        return await self.request("GET", path, params=params)
+
+    async def post_json(self, path: str, body: dict[str, Any]) -> Any:
+        return await self.request("POST", path, json_body=body)
+
+    # -- profile / query endpoints --------------------------------------------
+
+    async def profile(self, region: str, profile_id: str) -> PlayerProfile:
+        payload = await self.get_json(
+            f"/v1/profile/{quote(region, safe='')}/{quote(str(profile_id), safe='')}"
+        )
+        return parse_cloud_profile(payload, region, profile_id)
+
+    async def players(self, region: str, account_ids: list[str]) -> list[dict[str, Any]]:
+        if not account_ids:
+            return []
+        payload = await self.get_json(
+            f"/v1/profiles/{quote(region, safe='')}",
+            params={"accountIds": ",".join(str(item) for item in account_ids[:100])},
+        )
+        players = payload.get("players") if isinstance(payload, dict) else None
+        return [item for item in players if isinstance(item, dict)] if isinstance(players, list) else []
+
+    async def favorites(self, region: str, player_id: str) -> int:
+        payload = await self.get_json(
+            f"/v1/player/{quote(region, safe='')}/{quote(str(player_id), safe='')}/favorites"
+        )
+        return _number(payload.get("totalFavorite") if isinstance(payload, dict) else 0)
+
+    async def card(self, region: str, profile_id: str, page: int = 1) -> bytes:
+        raw = await self.request(
+            "GET",
+            f"/v1/profile/{quote(region, safe='')}/{quote(str(profile_id), safe='')}/card/{int(page)}",
+            accept="image/png",
+        )
+        if not isinstance(raw, (bytes, bytearray)) or not raw:
+            raise CloudError("资料卡图片为空", code="empty")
+        return bytes(raw)
+
+    async def event_deck(self, region: str, event_id: int, player_id: str) -> EventDeck | None:
+        payload = await self.get_json(
+            f"/v1/event/{quote(region, safe='')}/{int(event_id)}/deck/{quote(str(player_id), safe='')}"
+        )
+        if not isinstance(payload, dict):
+            return None
+        return parse_deck(payload.get("deck"))
+
+    async def raw_event_deck(self, region: str, event_id: int, player_id: str) -> dict[str, Any]:
+        payload = await self.get_json(
+            f"/v1/event/{quote(region, safe='')}/{int(event_id)}/deck/{quote(str(player_id), safe='')}"
+        )
+        return payload if isinstance(payload, dict) else {}
+
+    async def event_ranking(self, region: str, event_id: int, ranks: str = "1,10,100") -> dict[str, Any]:
+        payload = await self.get_json(
+            f"/v1/event/{quote(region, safe='')}/{int(event_id)}/ranking",
+            params={"ranks": ranks},
+        )
+        return payload if isinstance(payload, dict) else {}
+
+    async def announcements(self, region: str, tab: str = "ALL") -> dict[str, Any]:
+        payload = await self.get_json(
+            f"/v1/announcements/{quote(region, safe='')}",
+            params={"tab": tab},
+        )
+        return payload if isinstance(payload, dict) else {}
+
+    async def openplatform_invite(self) -> str | None:
+        payload = await self.get_json("/v1/openplatform/invite")
+        if isinstance(payload, dict):
+            invite = str(payload.get("invite") or "").strip()
+            return invite or None
+        return None
+
+    # -- binding / save / deck endpoints --------------------------------------
+
+    async def list_bindings(self, platform: str, user_id: str) -> list[dict[str, Any]]:
+        payload = await self.get_json(
+            f"/v1/bindings/{quote(platform, safe='')}/{quote(user_id, safe='')}"
+        )
+        rows = payload.get("bindings") if isinstance(payload, dict) else None
+        return [row for row in rows if isinstance(row, dict)] if isinstance(rows, list) else []
+
+    async def create_binding(
+        self, platform: str, user_id: str, region: str, profile_id: str
+    ) -> dict[str, Any]:
+        payload = await self.post_json(
+            "/v1/bindings",
+            {
+                "platform": platform,
+                "platformUserId": user_id,
+                "region": region,
+                "profileId": profile_id,
+            },
+        )
+        return payload if isinstance(payload, dict) else {}
+
+    async def delete_binding(self, binding_id: int) -> None:
+        await self.request("DELETE", f"/v1/bindings/{int(binding_id)}")
+
+    async def import_save(self, binding_id: int) -> dict[str, Any]:
+        payload = await self.post_json("/v1/saves/import", {"bindingId": int(binding_id)})
+        return payload if isinstance(payload, dict) else {}
+
+    async def save_progression(
+        self, binding_id: int, *, refresh: bool = False, auto_import: bool = True
+    ) -> dict[str, Any]:
+        params = {
+            "refresh": "1" if refresh else "0",
+            "autoImport": "1" if auto_import else "0",
+        }
+        payload = await self.get_json(f"/v1/saves/progression/{int(binding_id)}", params=params)
+        return payload if isinstance(payload, dict) else {}
+
+    async def deck_catalog(self, region: str) -> dict[str, Any]:
+        payload = await self.get_json(f"/v1/deck/catalog/{quote(region, safe='')}")
+        return payload if isinstance(payload, dict) else {}
+
+    async def create_deck_job(
+        self,
+        *,
+        binding_id: int,
+        event_id: int,
+        song_id: int,
+        difficulty: str,
+        goal: dict[str, Any],
+    ) -> dict[str, Any]:
+        payload = await self.post_json(
+            "/v1/deck/jobs",
+            {
+                "bindingId": int(binding_id),
+                "eventId": int(event_id),
+                "songId": int(song_id),
+                "difficulty": difficulty,
+                "goal": goal,
+            },
+        )
+        return payload if isinstance(payload, dict) else {}
+
+    async def get_deck_job(self, job_id: str) -> dict[str, Any]:
+        payload = await self.get_json(f"/v1/deck/jobs/{quote(str(job_id), safe='')}")
+        return payload if isinstance(payload, dict) else {}

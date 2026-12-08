@@ -13,6 +13,10 @@ DEFAULT_PREFIX = "cn"
 # canvas is fixed so rows line up exactly and no page can grow wider than the
 # viewport (which used to leave a band of blank background on the right).
 LIST_PAGE_SIZE = 10_000
+# Hard cap on the rows one page may draw. The render service rejects bodies
+# over 32 MiB and a 2000-row grid reached 70 MiB, so a broad keyword is
+# truncated here and the page says how many rows were dropped.
+LIST_ITEM_LIMIT = 40
 LIST_WIDTH = 1080
 DETAIL_WIDTH = 1080
 # Event pages are denser than a card detail; a narrower canvas gives the same
@@ -27,6 +31,8 @@ LIST_JPEG_QUALITY = 90
 PROFILE_WIDTH = 1160
 PROFILE_HEIGHT = 688
 PROFILE_JPEG_QUALITY = 92
+DECK_WIDTH = 1200
+DECK_SCALE = "high"
 
 # Cards and songs number in the dozens; a no-keyword browse shows only the
 # newest entries instead of a page several screens tall. Searching still covers
@@ -188,6 +194,19 @@ DIFFICULTIES: tuple[tuple[str, str, str, str], ...] = (
     ("expert", "EX", "_expertID", "#D9536F"),
 )
 
+# Project Sekai difficulties that BanG Dream! Our Notes does not have. Haruki
+# users type them out of habit, so they get an explicit "no such chart" answer
+# instead of silently falling back to expert.
+UNSUPPORTED_DIFFICULTY_WORDS: dict[str, str] = {
+    "ma": "MASTER",
+    "master": "MASTER",
+    "apd": "APPEND",
+    "append": "APPEND",
+}
+UNSUPPORTED_DIFFICULTY_TEXT = (
+    "邦多利只有 EZ / NM / HD / EX 四个难度，没有 MASTER / APPEND。"
+)
+
 # MasterLiveMusicComboReward._comboRateType: the combo share each tier pays on,
 # in display order. A tier's combo count is ceil(chart notes × share).
 COMBO_TIERS: tuple[tuple[int, int], ...] = ((0, 25), (1, 50), (2, 75), (3, 100))
@@ -200,11 +219,16 @@ CHART_DIFFICULTY_WORDS: dict[str, str] = {
     "hd": "hard", "hard": "hard", "困难": "hard", "困難": "hard",
     "ex": "expert", "expert": "expert", "专家": "expert", "專家": "expert",
     "1": "easy", "2": "normal", "3": "hard", "4": "expert",
+    # PJSK-only difficulties resolve to "unsupported", never to expert: a player
+    # asking for MASTER must be told the game has no such chart.
+    **{word: "unsupported" for word in UNSUPPORTED_DIFFICULTY_WORDS},
 }
 DIFFICULTY_NAMES: dict[str, str] = {
     "easy": "简单 EASY", "normal": "普通 NORMAL", "hard": "困难 HARD",
     "expert": "专家 EXPERT",
 }
+# The literal value every unsupported difficulty maps to.
+UNSUPPORTED_DIFFICULTY = "unsupported"
 
 MUSIC_CATEGORY_FALLBACK: dict[int, str] = {
     1: "原创曲",
@@ -331,12 +355,19 @@ COMMAND_ALIASES: dict[str, str] = {
     "music": "song",
     "看歌": "song",
     "看歌曲": "song",
+    # Haruki's /查bpm reads the song detail page, which already shows the BPM.
+    "查bpm": "song",
     "查卡": "card",
     "查牌": "card",
     "查卡牌": "card",
     "查卡面": "card",
     "看卡": "card",
     "看卡面": "card",
+    # Haruki's /卡牌列表: the same card page, opened without a keyword it
+    # browses the newest cards instead of showing one detail.
+    "卡牌列表": "card",
+    "cards": "card",
+    "card-list": "card",
     "查支援卡": "support",
     "查支援": "support",
     "查snap": "support",
@@ -427,21 +458,99 @@ COMMAND_ALIASES: dict[str, str] = {
     # after the card players usually mean.
     "查资料": "profile",
     "查資料": "profile",
+    "查档": "profile",
+    "查檔": "profile",
     "查名片": "profile",
     "个人资料": "profile",
     "個人資料": "profile",
     "查个人信息": "profile",
     "查個人信息": "profile",
+    "查profile": "profile",
     "profile": "profile",
+    # Haruki's /个人信息: the profile card, registered without the 查 prefix too.
+    "个人信息": "profile",
+    "個人信息": "profile",
+    "个人中心": "profile",
+    "個人中心": "profile",
+    # Raw public profile card PNG from Open Platform / Gateway.
+    "名片原图": "profile_card_raw",
+    "名片原圖": "profile_card_raw",
+    "资料卡图": "profile_card_raw",
+    "資料卡圖": "profile_card_raw",
+    "profilecard": "profile_card_raw",
     # Save authorisation: the profile id doubles as the save's account id.
     "绑定存档": "bind_save",
     "綁定存檔": "bind_save",
+    "绑定": "bind_save",
+    "綁定": "bind_save",
+    "bind": "bind_save",
     "解绑存档": "unbind_save",
     "解綁存檔": "unbind_save",
+    "解绑": "unbind_save",
+    "解綁": "unbind_save",
+    "导入存档": "import_save",
+    "導入存檔": "import_save",
+    "导入卡池": "import_save",
+    "導入卡池": "import_save",
+    "import-save": "import_save",
     "查歌曲进度": "song_progress",
     "查歌曲進度": "song_progress",
     "歌曲进度": "song_progress",
     "歌曲進度": "song_progress",
+    # Haruki's /打歌进度: the same per-song progression page.
+    "打歌进度": "song_progress",
+    "打歌進度": "song_progress",
+    "打歌信息": "song_progress",
+    "progress": "song_progress",
+    # Cloud online queries (ranking, announcements, event deck) and Haneoka deck builder.
+    "查榜": "ranking",
+    "榜线": "ranking",
+    "榜線": "ranking",
+    "查线": "ranking",
+    "查線": "ranking",
+    # Haruki's /sk线. Only the full word is registered: a bare "sk" would swallow
+    # ordinary chat, and Haruki itself does not accept it either.
+    "sk线": "ranking",
+    "sk線": "ranking",
+    "ranking": "ranking",
+    "公告": "announcements",
+    "通知": "announcements",
+    "announcements": "announcements",
+    "查卡组": "event_deck",
+    "查卡組": "event_deck",
+    "活动卡组": "event_deck",
+    "活動卡組": "event_deck",
+    "event-deck": "event_deck",
+    "组卡": "deck",
+    "組卡": "deck",
+    "组队": "deck",
+    "組隊": "deck",
+    "deck": "deck",
+    # Haruki's /挑战组卡 and /长草组卡: same handler, different default goal
+    # (bdon/deck.py: DECK_VARIANTS).
+    "挑战组卡": "deck_challenge",
+    "挑戰組卡": "deck_challenge",
+    "挑战组队": "deck_challenge",
+    "挑戰組隊": "deck_challenge",
+    "deck-challenge": "deck_challenge",
+    "长草组卡": "deck_power",
+    "長草組卡": "deck_power",
+    "长草组队": "deck_power",
+    "長草組隊": "deck_power",
+    "综合力组卡": "deck_power",
+    "綜合力組卡": "deck_power",
+    "deck-power": "deck_power",
+    "组卡歌曲": "deck_songs",
+    "組卡歌曲": "deck_songs",
+    "deck-songs": "deck_songs",
+    "组卡活动": "deck_events",
+    "組卡活動": "deck_events",
+    "deck-events": "deck_events",
+    "组卡结果": "deck_result",
+    "組卡結果": "deck_result",
+    "组卡查询": "deck_result",
+    "組卡查詢": "deck_result",
+    "deck-result": "deck_result",
     "帮助": "help",
     "說明": "help",
     "说明": "help",
@@ -469,7 +578,18 @@ KIND_LABELS: dict[str, str] = {
     "catalog": "图鉴",
     "gacha": "卡池",
     "profile": "玩家资料",
+    "profile_card_raw": "名片原图",
+    "import_save": "导入存档",
     "song_progress": "歌曲进度",
+    "ranking": "活动榜线",
+    "announcements": "游戏公告",
+    "event_deck": "活动卡组",
+    "deck": "智能组卡",
+    "deck_challenge": "挑战组卡",
+    "deck_power": "长草组卡",
+    "deck_songs": "组卡歌曲",
+    "deck_events": "组卡活动",
+    "deck_result": "组卡结果",
     "help": "帮助",
 }
 
@@ -485,7 +605,18 @@ KIND_COMMANDS: dict[str, str] = {
     "catalog": "查图鉴",
     "gacha": "查卡池",
     "profile": "查资料",
+    "profile_card_raw": "名片原图",
+    "import_save": "导入存档",
     "song_progress": "查歌曲进度",
+    "ranking": "查榜",
+    "announcements": "公告",
+    "event_deck": "查卡组",
+    "deck": "组卡",
+    "deck_challenge": "挑战组卡",
+    "deck_power": "长草组卡",
+    "deck_songs": "组卡歌曲",
+    "deck_events": "组卡活动",
+    "deck_result": "组卡结果",
     "help": "帮助",
 }
 
