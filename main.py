@@ -33,7 +33,11 @@ from .bdon import save as _bdon_save
 from .bdon.assets import AssetBuilder, is_public_http_url
 from .bdon.chart import ChartError, Score, load_score
 from .bdon.chartsheet import build_sheet, song_chart_metrics
-from .bdon.calendar import build_ranking_events, resolve_event_selector
+from .bdon.calendar import (
+    build_ranking_events,
+    parse_event_selector,
+    resolve_event_selector,
+)
 from .bdon.cloud import CloudClient, CloudError
 from .bdon.constants import (
     ART_COMMANDS,
@@ -2736,6 +2740,28 @@ class BdonPlugin(Star):
         await asyncio.to_thread(_write_bytes_atomic, path, raw)
         yield event.image_result(str(path))
 
+    async def _resolve_event_arg(
+        self, region: str, script: str, token: str, prefix: str
+    ) -> tuple[str | None, str | None]:
+        """Resolves 当期/上期/下期/-1/+1 to an event ID.
+
+        Returns ``(event_id, error)``; a non-selector token is returned as-is so
+        the caller keeps its existing numeric validation and error messages.
+        """
+        if parse_event_selector(token) is None:
+            return token, None
+        try:
+            dataset = await self.manager.get_dataset(region, script)
+        except Exception as exc:  # noqa: BLE001 - reported to the user
+            return None, f"活动数据不可用，无法解析「{token}」：{exc}"
+        event = resolve_event_selector(dataset.items_for("event"), token)
+        if event is None:
+            return None, (
+                f"没有找到「{token}」对应的活动；"
+                f"可以先用「{prefix}查活动」查看活动 ID。"
+            )
+        return str(event.id), None
+
     async def _handle_cloud_query(
         self,
         event: AstrMessageEvent,
@@ -2759,6 +2785,13 @@ class BdonPlugin(Star):
                 return
             event_id_raw = tokens[0].lstrip("#＃")
             player_id = tokens[1]
+            if not event_id_raw.isdigit() or int(event_id_raw) <= 0:
+                event_id_raw, error = await self._resolve_event_arg(
+                    region, script, tokens[0], prefix
+                )
+                if error:
+                    yield event.plain_result(error)
+                    return
             if not event_id_raw.isdigit() or int(event_id_raw) <= 0:
                 yield event.plain_result("活动 ID 必须是正整数。")
                 return
@@ -2807,6 +2840,13 @@ class BdonPlugin(Star):
                     )
                     return
                 event_id_raw = tokens[0].lstrip("#＃")
+                if not event_id_raw.isdigit() or int(event_id_raw) <= 0:
+                    event_id_raw, error = await self._resolve_event_arg(
+                        region, script, tokens[0], prefix
+                    )
+                    if error:
+                        yield event.plain_result(error)
+                        return
                 if not event_id_raw.isdigit() or int(event_id_raw) <= 0:
                     yield event.plain_result("活动 ID 必须是正整数。")
                     return
@@ -2857,6 +2897,13 @@ class BdonPlugin(Star):
                     )
                     return
                 event_id_raw = tokens[0].lstrip("#＃")
+                if not event_id_raw.isdigit() or int(event_id_raw) <= 0:
+                    event_id_raw, error = await self._resolve_event_arg(
+                        region, script, tokens[0], prefix
+                    )
+                    if error:
+                        yield event.plain_result(error)
+                        return
                 if not event_id_raw.isdigit() or int(event_id_raw) <= 0:
                     yield event.plain_result("活动 ID 必须是正整数。")
                     return
@@ -3788,6 +3835,13 @@ class BdonPlugin(Star):
         """Empty query shows what is running now, else the nearest event."""
         query = (args or "").strip()
         if query:
+            # 当期/上期/下期/-1/+1 pick a specific event; anything else is a
+            # normal keyword search.
+            if parse_event_selector(query) is not None:
+                event = resolve_event_selector(events, query)
+                if event is None:
+                    return Resolved(mode="list", total=0)
+                return Resolved(mode="detail", item=event, total=1, exact=True)
             return resolve(events, query, page_size=LIST_PAGE_SIZE, kind="event")
 
         current = [event for event in events if event.status == "ongoing"]
