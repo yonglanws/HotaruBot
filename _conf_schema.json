@@ -122,5 +122,64 @@
     ],
     "items": { "type": "string" },
     "hint": "默认依次尝试 GitHub API、GitHub Raw、jsDelivr 加速；API 配额用尽时自动改用 Raw。可替换为自己搭建的镜像或本地 HTTP 服务。"
+  },
+  "cloud_base": {
+    "description": "ournotes-cloud 后端地址（可选）",
+    "type": "string",
+    "default": "",
+    "hint": "填写 HotaruBot / ournotes-cloud 地址（如 http://127.0.0.1:8081）后，查资料/绑定存档改为走云端网关与加密存档，并解锁查榜、公告、查卡组与 Haneoka 组卡；留空则使用插件直连 Open Platform。"
+  },
+  "cloud_api_key": {
+    "description": "ournotes-cloud API Key",
+    "type": "string",
+    "default": "",
+    "hint": "对应云端的 CLOUD_API_KEY，作为 Authorization: Bearer 发送；只保存在服务端，不要发到群里。"
+  },
+  "cloud_timeout": {
+    "description": "ournotes-cloud 请求超时（秒）",
+    "type": "int",
+    "default": 20,
+    "slider": { "min": 3, "max": 120, "step": 1 },
+    "hint": "单次 ournotes-cloud 请求超时；导入存档与组卡建议不低于 15 秒。"
+  },
+  "invite_base": {
+    "description": "存档授权邀请链接前缀",
+    "type": "string",
+    "default": "https://bdon.moe/open-platform",
+    "hint": "当云端未返回邀请链接时，按 <前缀>?invite=<Client ID> 拼接。"
+  },
+  "deck_vip_rank": {
+    "description": "组卡使用的 VIP Rank",
+    "type": "int",
+    "default": 1,
+    "slider": { "min": 1, "max": 21, "step": 1 },
+    "hint": "存档不含 VIP Rank；Haneoka 组卡需要它计算加成，默认 1。"
+  },
+  "deck_image": {
+    "description": "组卡结果用图片发送",
+    "type": "bool",
+    "default": true,
+    "hint": "开启后「组卡」会在任务完成后直接发送结果图；渲染失败自动降级为纯文本。"
+  },
+  "deck_wait_seconds": {
+    "description": "组卡提交后等待结果秒数",
+    "type": "int",
+    "default": 20,
+    "slider": { "min": 0, "max": 120, "step": 5 },
+    "hint": "提交后最多等待这么久，完成就直接发结果图；0 表示不等待，只返回任务 ID。"
+  },
+  "deck_render_width": {
+    "description": "组卡结果图宽度（像素）",
+    "type": "int",
+    "default": 1200,
+    "slider": { "min": 720, "max": 1440, "step": 40 },
+    "hint": "默认 1200，与 MoeNotes 分享卡一致。"
+  },
+  "deck_render_scale": {
+    "description": "组卡结果图清晰度",
+    "type": "string",
+    "default": "high",
+    "options": ["normal", "high", "ultra"],
+    "hint": "对应 t2i 的 device_scale_factor_level；high 已足够。"
   }
 }

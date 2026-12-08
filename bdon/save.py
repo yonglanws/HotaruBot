@@ -543,6 +543,92 @@ def build_summary(
     )
 
 
+def _int_dict(raw: Any) -> dict[int, int]:
+    result: dict[int, int] = {}
+    if not isinstance(raw, dict):
+        return result
+    for key, value in raw.items():
+        k = _int(key)
+        if k >= 0:
+            result[k] = _int(value)
+    return result
+
+
+def summary_from_progression(
+    payload: dict[str, Any],
+    rank_rows: Iterable[tuple[int, int]],
+    character_ids: Iterable[int],
+) -> SaveSummary:
+    """Builds a ``SaveSummary`` from ``ournotes-cloud`` ``/v1/saves/progression``."""
+    rows = list(rank_rows)
+    exps = {k: v for k, v in _int_dict(payload.get("characterExps")).items() if k > 0}
+    ranks: dict[int, int] = {}
+    if rows:
+        for character_id in character_ids:
+            rank = rank_for_exp(rows, exps.get(character_id, 0))
+            if rank is not None:
+                ranks[character_id] = rank
+
+    song_progress: dict[tuple[int, str], int] = {}
+    for entry in payload.get("songProgress") or []:
+        if not isinstance(entry, dict):
+            continue
+        music_id = _int(entry.get("musicId"))
+        difficulty = str(entry.get("difficulty") or "").strip().lower()
+        status = _int(entry.get("status"))
+        if music_id > 0 and difficulty in DIFFICULTY_ORDER and status > 0:
+            key = (music_id, difficulty)
+            if status > song_progress.get(key, 0):
+                song_progress[key] = status
+
+    member_cards = [
+        OwnedCard(
+            master_id=_int(row.get("masterId")),
+            exp=_int(row.get("exp")),
+            awake=_int(row.get("awake")),
+            rank=_int(row.get("rank")),
+        )
+        for row in payload.get("memberCards") or []
+        if isinstance(row, dict) and _int(row.get("masterId")) > 0
+    ]
+    support_cards = [
+        OwnedCard(
+            master_id=_int(row.get("masterId")),
+            exp=_int(row.get("exp")),
+            awake=0,
+            rank=_int(row.get("rank")),
+        )
+        for row in payload.get("supportCards") or []
+        if isinstance(row, dict) and _int(row.get("masterId")) > 0
+    ]
+    return SaveSummary(
+        character_exps=exps,
+        character_ranks=ranks,
+        song_progress=song_progress,
+        high_scores={
+            k: v for k, v in _int_dict(payload.get("highScores")).items() if k > 0 and v > 0
+        },
+        top_high_score_ratings={
+            k: v
+            for k, v in _int_dict(payload.get("topHighScoreRatings")).items()
+            if k > 0 and v > 0
+        },
+        song_high_score_ratings={
+            k: v
+            for k, v in _int_dict(payload.get("songHighScoreRatings")).items()
+            if k > 0 and v > 0
+        },
+        member_cards=member_cards,
+        support_cards=support_cards,
+        arena_ranks={
+            k: v for k, v in _int_dict(payload.get("arenaRanks")).items() if k > 0 and v > 0
+        },
+        arena_lp={k: v for k, v in _int_dict(payload.get("arenaLp")).items() if k > 0},
+        arena_present=bool(payload.get("arenaPresent")),
+        mission_stage_counts=_int_dict(payload.get("missionStageCounts")),
+    )
+
+
 @dataclass
 class DifficultyProgress:
     total: int = 0
