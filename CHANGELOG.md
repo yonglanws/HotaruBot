@@ -32,6 +32,17 @@
 **测试**
 - 新增 `tests/test_event_selector.py`（9 项）：选择器解析、日历游标、无进行中/全部结束的回退、云查询与卡组参数解析、越界报错。
 
+### 渲染中期优化（X-07，2026-12-09）
+
+**渲染**
+- 新增插件内渲染结果 LRU（`bdon/render.py` 的 `RenderCache`）：键 = 模板 + 规范化 context + MasterData `resource_version` + 字体/图标版本；帮助/图鉴 30 分钟、榜线 30 秒、资料卡 10 分钟、详情/列表 10 分钟，组卡结果与模拟抽卡不缓存。命中缓存直接复用图片文件，第二次静态页请求不再调用 t2i（A6）。
+- 名片底图 data URI 按内容摘要缓存（最多 8 份），重复查资料不再重复 PIL 重编码（M2）。
+- 详情页与组卡结果改为 WebP q90（M4）；两套渲染后端共用 `screenshot_options()`，回退保留请求的 scale，不再固定 `normal`（M5）。
+- `tests/build_font.py` 新增 `--region` / `--static-weight` / `--out-dir`：可按部署区服生成更小子集（jp 可变 881 KB base64；静态 400 约 464 KB），运行时优先读取 `res/noto-subset.<region>.b64.txt`（M3）；默认仍使用全区服可变字体，保留 600–800 真实字重。
+
+**测试**
+- 新增 `tests/test_render_cache.py`（12 项）：A6 缓存命中、版本/字体变化失效、TTL、文件消失回源、LRU 预算、两后端选项一致、WebP、回退 scale、名片 data URI 缓存、按区服字体与构建参数；全套 `197 passed`。
+
 ## v1.11.0
 
 ### 榜线历史与当前线（2026-12-09）

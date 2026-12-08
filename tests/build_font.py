@@ -16,16 +16,27 @@ the original profile-card mockup rendered with. Keep the ``wght`` axis and the
 
 Usage (from the plugin directory):
     python tests/build_font.py
+    python tests/build_font.py --region jp          # deployment-specific subset
+    python tests/build_font.py --region jp --static-weight 400
+    python tests/build_font.py --out-dir /tmp/fonts # measure without committing
+
+``--region`` restricts the masterdata sweep to that server (``tw`` reads
+``hk-tw-mo``) and writes ``noto-subset.<region>.b64.txt``, which
+``PageRenderer.font_face_for`` prefers for pages of that region. ``--static-weight``
+instantiates a single weight (drops ``gvar``); it is smaller but makes 600-800
+headings synthetic, so the shipped default stays variable.
 
 The source is looked up in ``$NOTO_SANS_SC``, ``res/NotoSansSC-VF.ttf``, the
 Windows font directory, and the usual Linux font directories. Download it from
 https://github.com/notofonts/noto-cjk (Sans/Variable/TTF/Subset) if missing.
 
-Writes res/noto-subset.woff2 and res/noto-subset.b64.txt.
+Writes res/noto-subset.woff2 and res/noto-subset.b64.txt (or the regional /
+static variants described above).
 """
 
 from __future__ import annotations
 
+import argparse
 import base64
 import json
 import os
@@ -34,8 +45,7 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-OUTPUT_FONT = ROOT / "res" / "noto-subset.woff2"
-OUTPUT_B64 = ROOT / "res" / "noto-subset.b64.txt"
+DEFAULT_OUT_DIR = ROOT / "res"
 
 SOURCE_CANDIDATES = [
     Path(os.environ.get("NOTO_SANS_SC", "")) if os.environ.get("NOTO_SANS_SC") else None,
@@ -55,6 +65,9 @@ MASTERDATA_DIRS = [
     ROOT / "tests" / ".data" / "masterdata",
     ROOT / "data" / "masterdata",
 ]
+
+# Public region key -> directory name under the masterdata roots.
+REGION_DIRS = {"tw": "hk-tw-mo", "jp": "jp", "kr": "kr", "en": "en"}
 
 # Characters the UI renders itself: digits, latin, ASCII punctuation, the
 # symbol glyphs the templates and CSS use, and the CJK/kana/hangul blocks a
@@ -80,7 +93,7 @@ def _walk(value: object, into: set[str]) -> None:
             _walk(item, into)
 
 
-def collect_characters() -> set[str]:
+def collect_characters(regions: list[str] | None = None) -> set[str]:
     characters: set[str] = set(BASE_CHARACTERS)
 
     for template in TEMPLATE_DIR.glob("*.html"):
@@ -93,10 +106,13 @@ def collect_characters() -> set[str]:
     if ALIAS_FILE.is_file():
         characters.update(ALIAS_FILE.read_text(encoding="utf-8"))
 
+    wanted = {REGION_DIRS.get(region, region) for region in regions or []}
     for directory in MASTERDATA_DIRS:
         if not directory.is_dir():
             continue
         for path in directory.rglob("*.json"):
+            if wanted and path.relative_to(directory).parts[0] not in wanted:
+                continue
             try:
                 payload = json.loads(path.read_text(encoding="utf-8"))
             except (OSError, ValueError):
@@ -118,11 +134,28 @@ def find_source_font() -> Path | None:
     return None
 
 
-def build(source: Path) -> tuple[int, int]:
+def _output_paths(out_dir: Path, regions: list[str] | None, static_weight: int | None) -> tuple[Path, Path]:
+    if regions and len(regions) == 1:
+        stem = f"noto-subset.{regions[0]}"
+    elif regions:
+        stem = "noto-subset." + "-".join(regions)
+    elif static_weight is not None:
+        stem = f"noto-subset.static{static_weight}"
+    else:
+        stem = "noto-subset"
+    return out_dir / f"{stem}.woff2", out_dir / f"{stem}.b64.txt"
+
+
+def build(
+    source: Path,
+    out_dir: Path = DEFAULT_OUT_DIR,
+    regions: list[str] | None = None,
+    static_weight: int | None = None,
+) -> tuple[int, int, Path]:
     from fontTools import subset
     from fontTools.subset import Options, Subsetter
 
-    characters = collect_characters()
+    characters = collect_characters(regions)
     text = "".join(sorted(characters))
 
     options = Options()
@@ -137,18 +170,44 @@ def build(source: Path) -> tuple[int, int]:
     subsetter = Subsetter(options=options)
     subsetter.populate(text=text)
     subsetter.subset(font)
-    # ``subset.save_font`` ignores the flavor set on the TTFont, so save the
-    # WOFF2 (Brotli) directly: it is ~2.3x smaller than the raw TTF subset and
-    # keeps the variable wght axis.
-    font.flavor = "woff2"
-    font.save(str(OUTPUT_FONT))
+    if static_weight is not None:
+        # Drop the variable axis: the browser synthesises bold instead of using
+        # the real 600-800 instances. Smaller, but visually a downgrade.
+        from fontTools.varLib.instancer import instantiateVariableFont
 
-    encoded = base64.b64encode(OUTPUT_FONT.read_bytes()).decode("ascii")
-    OUTPUT_B64.write_text(encoded, encoding="ascii")
-    return len(text), len(encoded)
+        font = instantiateVariableFont(font, {"wght": int(static_weight)})
+    # ``subset.save_font`` ignores the flavor set on the TTFont, so save the
+    # WOFF2 (Brotli) directly: it is ~2.3x smaller than the raw TTF subset.
+    font.flavor = "woff2"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    output_font, output_b64 = _output_paths(out_dir, regions, static_weight)
+    font.save(str(output_font))
+
+    encoded = base64.b64encode(output_font.read_bytes()).decode("ascii")
+    output_b64.write_text(encoded, encoding="ascii")
+    return len(text), len(encoded), output_font
 
 
 def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--region",
+        action="append",
+        choices=sorted(REGION_DIRS),
+        help="restrict masterdata to this server; repeat for several",
+    )
+    parser.add_argument(
+        "--static-weight",
+        type=int,
+        help="instantiate a single weight (drops the variable axis)",
+    )
+    parser.add_argument(
+        "--out-dir",
+        type=Path,
+        default=DEFAULT_OUT_DIR,
+        help="output directory (default: res/)",
+    )
+    args = parser.parse_args()
     source = find_source_font()
     if source is None:
         print(
@@ -157,9 +216,14 @@ def main() -> int:
             file=sys.stderr,
         )
         return 1
-    glyphs, encoded = build(source)
+    glyphs, encoded, output = build(
+        source,
+        out_dir=args.out_dir,
+        regions=args.region,
+        static_weight=args.static_weight,
+    )
     print(f"source: {source}")
-    print(f"{glyphs} characters -> {OUTPUT_FONT.name} ({OUTPUT_FONT.stat().st_size:,} bytes)")
+    print(f"{glyphs} characters -> {output.name} ({output.stat().st_size:,} bytes)")
     print(f"base64 payload: {encoded:,} chars (~{encoded // 1024} KB per render)")
     return 0
 
