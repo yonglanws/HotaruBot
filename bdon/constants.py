@@ -311,8 +311,10 @@ OPTIONAL_TABLES: tuple[str, ...] = (
     "MasterGachaViewLabel",
     "MasterGachaStepUp",
     "MasterGachaGimmick",
-    # 玩家资料卡：乐队评级门槛、激奏舞台段位名称与任务舞台（后两张表目前可能为空）。
+    # 玩家资料卡：乐队评级门槛、高分评级段位、激奏舞台段位名称与任务舞台。
     "MasterBandRank",
+    "MasterLiveBandHighScoreRating",
+    "MasterLiveTotalHighScoreRating",
     "MasterArenaRank",
     "MasterMissionLiveStage",
 )
