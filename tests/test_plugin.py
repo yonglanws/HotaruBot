@@ -1071,6 +1071,13 @@ def test_moenotes_data_alignment() -> None:
     from datetime import datetime
     import json
 
+    # The sample MasterData is downloaded into tests/.data (gitignored), so this
+    # alignment check can only run where the fixture is present.
+    if not (ROOT / "tests" / ".data" / "masterdata" / "hk-tw-mo" / "MasterLiveMusic.json").is_file():
+        import pytest
+
+        pytest.skip("sample MasterData is not downloaded (tests/.data is gitignored)")
+
     from astrbot_plugin_bdon.bdon.constants import (
         ALL_TABLES,
         COMMAND_ALIASES,

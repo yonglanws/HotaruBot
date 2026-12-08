@@ -4,6 +4,13 @@
      {%- if fb %} data-fb="{{ fb }}" onerror="if(this.dataset.fb){this.src=this.dataset.fb;this.removeAttribute('data-fb')}else{this.style.display='none'}"{% else %} onerror="this.style.display='none'"{% endif %}>
 {%- endmacro %}
 
+{# Bundled icons are referenced by CSS class so their base64 payload appears
+   once per page instead of once per row; PageRenderer injects the rules.
+   An icon URI that is not one of the bundled files falls back to a plain img. #}
+{% macro icon_el(src, cls, alt='') -%}
+{% if src %}{% set ic = src|icon_class %}{% if ic %}<i class="{{ cls }} {{ ic }}" role="img" aria-label="{{ alt }}"></i>{% else %}<img class="{{ cls }}" src="{{ src }}" alt="{{ alt }}" loading="eager" onerror="this.style.display='none'">{% endif %}{% endif %}
+{%- endmacro %}
+
 {% macro picture(src, fb='', alt='', cls='', fallback='♪') -%}
 <div class="pic {{ cls }}">
   <div class="pic-fallback"><span>{{ fallback }}</span></div>
@@ -12,7 +19,7 @@
 {%- endmacro %}
 
 {% macro attr_chip(label, color, icon='', show_text=true) -%}
-{% if label %}<span class="chip attr-chip" style="--attr:{{ color }}" title="{{ label }}">{% if icon %}<img class="attr-icon" src="{{ icon }}" alt="{{ label }}" loading="eager" onerror="this.style.display='none'">{% else %}<i class="dot"></i>{% endif %}{% if show_text or not icon %}{{ label }}{% endif %}</span>{% endif %}
+{% if label %}<span class="chip attr-chip" style="--attr:{{ color }}" title="{{ label }}">{% if icon %}{{ icon_el(icon, 'attr-icon', label) }}{% else %}<i class="dot"></i>{% endif %}{% if show_text or not icon %}{{ label }}{% endif %}</span>{% endif %}
 {%- endmacro %}
 
 {% macro rarity_badge(label, color) -%}
@@ -21,7 +28,7 @@
 
 {# Neon rarity mark bdon.moe overlays on the thumbnail's lower-right corner. #}
 {% macro rarity_mark(icon, alt='') -%}
-{% if icon %}<img class="rarity-mark" src="{{ icon }}" alt="{{ alt }}" loading="eager" onerror="this.style.display='none'">{% endif %}
+{{ icon_el(icon, 'rarity-mark', alt) }}
 {%- endmacro %}
 
 {% macro band_pill(name, color) -%}

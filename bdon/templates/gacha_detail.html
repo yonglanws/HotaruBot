@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% from "_macros.html" import img, picture, section_title, rarity_mark, schedule_badge, limited_chip %}
+{% from "_macros.html" import img, icon_el, picture, section_title, rarity_mark, schedule_badge, limited_chip %}
 {% block styles %}{% include "_gacha_styles.html" %}{% endblock %}
 {% block content %}
 <div class="gacha-page">
@@ -62,7 +62,7 @@
       {% for pool in gacha.pools %}
       <div class="rate-row">
         <div class="rate-kind">
-          {% if pool.rarity_icon %}<img class="rate-icon" src="{{ pool.rarity_icon }}" alt="{{ pool.rarity_label }}" onerror="this.style.display='none'">{% endif %}
+          {{ icon_el(pool.rarity_icon, "rate-icon", pool.rarity_label) }}
           <span class="rate-kind-label">{{ pool.kind_label }}</span>
           {% if pool.rarity_label %}<span class="rate-rarity" style="--rarity:{{ pool.rarity_color }}">{{ pool.rarity_label }}</span>{% endif %}
         </div>

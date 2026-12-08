@@ -1,7 +1,7 @@
 name: astrbot_plugin_bdon
 display_name: 邦多利 Our Notes 查询插件
-desc: 邦多利 Our Notes 查歌 / 查曲绘 / 查谱面 / 查卡 / 查支援卡 / 查贴纸 / 查漫画 / 查活动 / 查卡池(转蛋) / 查图鉴 / 查资料(玩家资料卡) / 查歌曲进度 / 模拟抽卡 / 帮助，支持 card / scard 原图直发，支持繁中、日、韩、国际服，图片由 AstrBot t2i 渲染。
-short_desc: 邦多利 Our Notes 资料查询、玩家资料卡与模拟抽卡
-version: v1.9.0
+desc: 邦多利 Our Notes 查歌 / 查曲绘 / 查谱面 / 查卡 / 查支援卡 / 查贴纸 / 查漫画 / 查活动 / 查卡池(转蛋) / 查图鉴 / 查资料(玩家资料卡) / 查歌曲进度 / 模拟抽卡 / 查榜(sk线) / 公告 / 查卡组 / 智能组卡(Haneoka，含挑战组卡 / 长草组卡) / 帮助，支持 card / scard 原图直发、每指令 help 与 ournotes-cloud 后端接入，支持繁中、日、韩、国际服。
+short_desc: Our Notes 全功能查询、玩家资料卡与 Haneoka 组卡
+version: v1.10.1
 author: 慵懒午睡
 astrbot_version: ">=4.5.0"

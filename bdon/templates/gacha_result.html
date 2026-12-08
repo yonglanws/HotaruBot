@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% from "_macros.html" import img, picture, rarity_mark, avatar_stack %}
+{% from "_macros.html" import img, icon_el, picture, rarity_mark, avatar_stack %}
 {% block styles %}{% include "_gacha_styles.html" %}{% endblock %}
 {% block content %}
 <div class="gacha-page">
@@ -29,7 +29,7 @@
       </div>
       {% if result.attribute_icon %}
       <div class="draw-art-badge right">
-        <span class="chip attr-chip" style="padding:5px 7px">{{ img(result.attribute_icon, '', result.type_label, 'attr-icon') }}</span>
+        <span class="chip attr-chip" style="padding:5px 7px">{{ icon_el(result.attribute_icon, "attr-icon", result.type_label) }}</span>
       </div>
       {% endif %}
     </article>
@@ -88,7 +88,7 @@
       <div class="draw-cover">
         {{ picture(result.image_url, result.image_fallback, result.name, '', '★') }}
         {{ rarity_mark(result.rarity_icon, result.rarity_label) }}
-        {% if result.attribute_icon %}{{ img(result.attribute_icon, '', result.type_label, 'draw-attr-icon') }}{% endif %}
+        {{ icon_el(result.attribute_icon, "draw-attr-icon", result.type_label) }}
         <span class="draw-index">{{ result.index }}</span>
         {% if result.pickup or result.guaranteed %}
         <div class="draw-badges-tr">
@@ -129,7 +129,7 @@
     {% for pool in gacha.pools %}
     <div class="rate-row compact">
       <div class="rate-kind">
-        {% if pool.rarity_icon %}<img class="rate-icon" src="{{ pool.rarity_icon }}" alt="{{ pool.rarity_label }}" onerror="this.style.display='none'">{% endif %}
+        {{ icon_el(pool.rarity_icon, "rate-icon", pool.rarity_label) }}
         <span class="rate-kind-label">{{ pool.kind_label }}</span>
         {% if pool.rarity_label %}<span class="rate-rarity" style="--rarity:{{ pool.rarity_color }}">{{ pool.rarity_label }}</span>{% endif %}
       </div>

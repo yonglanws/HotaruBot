@@ -1,5 +1,40 @@
 # 更新日志
 
+## v1.10.1
+
+### Haruki 兼容第二批、榜线参数与渲染快赢（2026-12-09）
+
+**指令与参数**
+- 新增 `sk线` / `sk線` → 活动榜线；`挑战组卡` / `长草组卡`（含繁体与 `deck-challenge` / `deck-power`）→ 组卡变体。触发词 181 → 195（`COMMAND_ALIASES` 189 + `ART_COMMANDS` 4 + `SYNC_COMMANDS` 2），kind 27 → 29。
+- 新增 `bdon/params.py` 的 `parse_rank_spec()`：支持 `1,10,100` / `1-10` / `1k` / `1w` / `#1` 混用与空格分隔，排序去重，上限 100（与云端校验一致），非法输入明确报错；`查榜` 不填名次时改用 Haruki 的 34 档常用名次，文本输出不再截断到 20 条。
+- 新增 `bdon/deck.py` 的 `DECK_VARIANTS`：`挑战组卡` 默认 `goal.kind=challenge`（不写歌曲时本期唯一挑战曲自动选中，多首才提示），`长草组卡` 默认 `goal.kind=power`（不需要歌曲，不再误报“请提供歌曲”）；显式类型词与多曲对比仍覆盖默认值。
+- `ma` / `master` / `apd` / `append` 显式标记为不支持并返回“邦多利只有 EZ / NM / HD / EX”，不再落回 EX；`查谱面` 与组卡参数都生效。
+- 修复跨区服查询时脚本被强制为简体的问题：`查资料` / `查歌曲进度` 推断到其他区服时改用该区服自己的脚本。
+- 新增 `bdon/help.py`：`<指令> help`（或 `-h` / `--help` / `?`）返回该指令的文字说明，不出图、不需要先同步数据；29 个 kind 全部覆盖。`help.html` 增加“Haruki 兼容写法”分组与“不适用玩法”说明。
+
+**渲染**
+- 图标改为 CSS class + 一次性规则：整页每个图标只内联一次（`bdon/icons.py` 的 `icon_class` / `icon_css_for`，`PageRenderer` 按页面实际用到的 class 注入），并改用 WebP（`tests/build_icons.py` 生成，`res/icons/*.webp` 优先）。实测 20 卡列表页 HTML 约 762 KiB → 128 KiB。
+- 列表硬上限 40 条（`LIST_ITEM_LIMIT`），超出时页面底部提示“结果过多：共匹配 N 条，仅展示前 40 条”，不再把整张表画进一张图（原先 2000 项可达 70 MiB，超过渲染服务 32 MiB 上限）。
+- `PageRenderer.render()` 的 Jinja 渲染与 `build_sheet()` 改为 `asyncio.to_thread`，不再阻塞事件循环。
+- 字体文件缺失时打一条 WARN（原先静默降级成豆腐块）。
+- 内置 `html_render` 超时也会尝试一次回退渲染服务（原先直接报错）。
+
+**测试**
+- 新增 `tests/test_params.py`、`test_ranking_command.py`、`test_deck_variants.py`、`test_difficulty_and_script.py`、`test_help.py`、`test_render_budget.py`，并扩充 `test_commands.py`；全套 144 项通过。
+
+## v1.10.0
+
+### 合并 HotaruBot（ournotes-cloud + Haneoka 组卡）
+- 新增 `bdon/cloud.py`（`CloudClient`）：在配置 `cloud_base` 后，玩家资料/绑定/存档统一通过 `ournotes-cloud` 走网关代理、SQLite 缓存与 AES-256-GCM 加密存档（`GET /v1/saves/progression/{bindingID}`）；留空时仍保持直连 MoeNotes Open Platform 兼容。
+- 新增云端查询指令：`查榜`、`公告`、`查卡组`、`导入存档`、`名片原图`（与 1160×688 综合资料卡 `查名片` 区分，避免冲突）。
+- 新增 `bdon/deck.py` 与 `bdon/templates/deck_result.html`：集成 Haneoka 智能组卡（`组卡`、`组卡歌曲`、`组卡活动`、`组卡结果`），移除原先会与 `查歌`/`活动一览` 冲突的 `歌曲`/`活动列表` 别名；支持 Material 3 1200px 结果图渲染与纯文本自动降级。
+- 更新 `help.html`、`_conf_schema.json` 与 Noto Sans SC 内嵌字体子集。
+
+### Haruki 兼容别名与渲染修复（2026-12-09）
+- 新增 Haruki 风格别名：`查bpm` → 歌曲详情；`卡牌列表`/`cards`/`card-list` → 卡牌列表；`个人信息`/`个人中心` → 玩家资料；`打歌进度`/`打歌信息`/`progress` → 歌曲进度。只复用现有 handler，不新增数据链路。
+- 修复 `_inject_font_face` 在小写化改变字符串长度时（如 U+0130）切坏 `</head>`；修复 WebP 响应被保存为 `.png`；修复以 `/text2img` 结尾的 endpoint 拼出重复路径。
+- 新增 `tests/test_render_fixes.py` 与 `test_haruki_compat_aliases`，全套 90 项通过。
+
 ## v1.9.0
 
 ### 玩家资料卡与存档进度
