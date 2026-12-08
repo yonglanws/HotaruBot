@@ -630,6 +630,17 @@ KIND_COMMANDS: dict[str, str] = {
 
 SYNC_COMMANDS: tuple[str, ...] = ("同步数据", "同步masterdata")
 
+# Admin-only calendar import for the ranking service (X-05). Kept out of
+# COMMAND_ALIASES so it does not become a user-facing "kind": it is an
+# operation, not a query, and needs no help page of its own.
+RANKING_SYNC_COMMANDS: tuple[str, ...] = (
+    "同步榜线活动",
+    "同步榜線活動",
+    "榜线同步",
+    "榜線同步",
+    "ranking-sync",
+)
+
 MASTERDATA_REPO = "StarMoe-org/moenotes-masterdata"
 MASTERDATA_REF = "main"
 

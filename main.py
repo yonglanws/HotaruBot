@@ -33,6 +33,7 @@ from .bdon import save as _bdon_save
 from .bdon.assets import AssetBuilder, is_public_http_url
 from .bdon.chart import ChartError, Score, load_score
 from .bdon.chartsheet import build_sheet, song_chart_metrics
+from .bdon.calendar import build_ranking_events, resolve_event_selector
 from .bdon.cloud import CloudClient, CloudError
 from .bdon.constants import (
     ART_COMMANDS,
@@ -59,6 +60,7 @@ from .bdon.constants import (
     PLUGIN_NAME,
     PROFILE_JPEG_QUALITY,
     PROFILE_WIDTH,
+    RANKING_SYNC_COMMANDS,
     REGION_ALIASES,
     REGIONS,
     SCRIPT_LABELS,
@@ -196,7 +198,10 @@ CATALOG_SUBKINDS = {
 
 def _build_command_pattern() -> re.Pattern[str]:
     commands = sorted(
-        list(COMMAND_ALIASES) + list(ART_COMMANDS) + list(SYNC_COMMANDS),
+        list(COMMAND_ALIASES)
+        + list(ART_COMMANDS)
+        + list(SYNC_COMMANDS)
+        + list(RANKING_SYNC_COMMANDS),
         key=len,
         reverse=True,
     )
@@ -574,6 +579,12 @@ class BdonPlugin(Star):
                 yield result
             return
 
+        if raw_command.lower() in {word.lower() for word in RANKING_SYNC_COMMANDS}:
+            event.stop_event()
+            async for result in self._handle_ranking_sync(event, region_prefix):
+                yield result
+            return
+
         kind = COMMAND_ALIASES.get(raw_command) or COMMAND_ALIASES.get(
             raw_command.lower()
         )
@@ -798,6 +809,56 @@ class BdonPlugin(Star):
         for key, (ok, message) in results.items():
             lines.append(f"{'✓' if ok else '✗'} {REGIONS[key].label}：{message}")
         yield event.plain_result("同步完成\n" + "\n".join(lines))
+
+    async def _handle_ranking_sync(self, event: AstrMessageEvent, region_prefix: str):
+        """Imports the MasterEvent calendar into the ranking service (X-05).
+
+        Only events with a parsed start and end are sent: the ranking service
+        rejects ``startAt <= 0`` and ``endAt <= startAt`` rather than treating 0
+        as "unknown". ``ranking_score`` (the inverse of ``_isRankingDisabled``)
+        travels as ``rankingEnabled`` so a no-ranking event is never sampled.
+        """
+        if not event.is_admin():
+            yield event.plain_result("只有管理员可以同步榜线活动。")
+            return
+        cloud = self._get_cloud_client()
+        if cloud is None:
+            yield event.plain_result(self._missing_cloud_text())
+            return
+        if region_prefix:
+            regions = [resolve_region(region_prefix)[0]]
+        else:
+            # No prefix means "all servers", matching 同步数据.
+            regions = list(REGIONS)
+        lines: list[str] = []
+        for key in regions:
+            label = REGIONS[key].label
+            _, script = resolve_region(key)
+            try:
+                dataset = await self.manager.get_dataset(key, script)
+            except Exception as exc:  # noqa: BLE001 - report per region
+                lines.append(f"✗ {label}：MasterData 不可用（{exc}）")
+                continue
+            payload, skipped = build_ranking_events(dataset.items_for("event"))
+            if not payload:
+                lines.append(f"✗ {label}：没有带起止时间的活动（跳过 {skipped} 个）")
+                continue
+            try:
+                result = await cloud.sync_ranking_events(key, payload)
+            except CloudError as exc:
+                lines.append(f"✗ {label}：{self._cloud_error_text(exc)}")
+                continue
+            upserted = result.get("upserted")
+            upserted_text = (
+                f"{int(upserted)} 个已写入"
+                if isinstance(upserted, (int, float))
+                else "已提交"
+            )
+            lines.append(
+                f"✓ {label}：{len(payload)} 个活动，{upserted_text}"
+                + (f"，跳过 {skipped} 个无日期活动" if skipped else "")
+            )
+        yield event.plain_result("榜线活动同步完成\n" + "\n".join(lines))
 
     # -- 2D chart preview ------------------------------------------------------
     @staticmethod
