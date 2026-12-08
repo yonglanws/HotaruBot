@@ -1,0 +1,157 @@
+{% extends "base.html" %}
+{% block styles %}
+<style>
+  /* Ranking line page: one row per sampled tier. The page is data-dense but
+     bounded — at most MAX_RANKS (100) rows, and the plugin never asks for more
+     than the ladder the service actually samples. */
+  .ranking-page .page-head{margin-bottom:14px}
+  .ranking-page .rank-summary{
+    display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;
+    margin:0 0 14px;
+  }
+  .ranking-page .sum-cell{
+    background:var(--surface);border:1px solid var(--outline);
+    border-radius:var(--radius-md);padding:10px 14px;box-shadow:var(--shadow-soft);
+    min-width:0;
+  }
+  .ranking-page .sum-cell .k{font-size:13px;color:var(--faint);letter-spacing:0}
+  .ranking-page .sum-cell .v{
+    font-size:17px;font-weight:700;color:var(--text);
+    font-variant-numeric:tabular-nums;white-space:nowrap;
+    overflow:hidden;text-overflow:ellipsis;
+  }
+  .ranking-page .notice{
+    margin:0 0 12px;padding:10px 14px;border-radius:var(--radius-md);
+    font-size:14.5px;line-height:1.5;border:1px solid transparent;
+  }
+  .ranking-page .notice.warn{
+    background:var(--warning-soft);color:var(--warning-deep);
+    border-color:color-mix(in srgb,var(--warning) 24%, #ffffff);
+  }
+  .ranking-page .notice.info{
+    background:var(--primary-soft);color:var(--primary-deep);
+    border-color:color-mix(in srgb,var(--primary) 20%, #ffffff);
+  }
+  .ranking-page .tier-table{
+    background:var(--surface);border:1px solid var(--outline);
+    border-radius:var(--radius-lg);overflow:hidden;box-shadow:var(--shadow-soft);
+  }
+  .ranking-page .tier-head,
+  .ranking-page .tier-row{
+    display:grid;
+    grid-template-columns:84px minmax(0,1.35fr) minmax(0,1fr) minmax(0,1fr) minmax(0,1fr) 150px;
+    align-items:center;gap:8px;padding:9px 16px;
+  }
+  .ranking-page .tier-head{
+    background:var(--surface-2);border-bottom:1px solid var(--outline);
+    font-size:13px;font-weight:600;color:var(--faint);letter-spacing:0;
+  }
+  .ranking-page .tier-row{border-bottom:1px solid var(--outline-soft);font-size:16px}
+  .ranking-page .tier-row:last-child{border-bottom:0}
+  .ranking-page .tier-row:nth-child(even){background:var(--surface-low)}
+  .ranking-page .tier-row.missing{color:var(--faint)}
+  .ranking-page .rank-badge{
+    display:inline-flex;align-items:center;justify-content:center;
+    min-width:58px;padding:3px 8px;border-radius:var(--radius-sm);
+    background:var(--surface-3);color:var(--text);
+    font-weight:700;font-size:15px;font-variant-numeric:tabular-nums;
+  }
+  .ranking-page .tier-row.top .rank-badge{
+    background:var(--primary-soft);color:var(--primary-deep);
+  }
+  .ranking-page .num{
+    font-variant-numeric:tabular-nums;font-weight:600;color:var(--text);
+    white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
+  }
+  .ranking-page .num.muted{font-weight:500;color:var(--faint)}
+  .ranking-page .player-name{
+    display:block;font-size:13px;font-weight:500;color:var(--faint);
+    white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
+  }
+  .ranking-page .delta.up{color:var(--success-deep);font-weight:600}
+  .ranking-page .delta.down{color:var(--error-deep);font-weight:600}
+  .ranking-page .delta.flat{color:var(--faint);font-weight:500}
+  .ranking-page .sample-time{font-size:14px;color:var(--faint);font-variant-numeric:tabular-nums;white-space:nowrap}
+  .ranking-page .tier-note{
+    margin-top:12px;padding:10px 14px;border-radius:var(--radius-md);
+    background:var(--surface-low);border:1px solid var(--outline);
+    color:var(--muted);font-size:14px;line-height:1.55;
+  }
+  .ranking-page .tier-note b{color:var(--text);font-weight:600}
+</style>
+{% endblock %}
+{% block content %}
+<div class="ranking-page">
+<header class="page-head">
+  <div class="head-main">
+    <div class="kicker">榜线 · {{ mode_label }}</div>
+    <h1 class="page-title">活动 {{ event_id }}{% if event_name %} · {{ event_name }}{% endif %}</h1>
+    <div class="page-sub">{{ region.label }}{% if window_label %} · {{ window_label }}{% endif %}</div>
+  </div>
+  <div class="page-side">
+    <div class="count-block"><b>{{ tiers | length }}</b><span>个档位</span></div>
+    <div class="page-hint"><b>{{ region_prefix }}查榜 {{ event_id }}</b> 当前榜线 · <b>{{ region_prefix }}榜线历史 {{ event_id }}</b> 历史曲线</div>
+  </div>
+</header>
+
+<div class="rank-summary">
+  <div class="sum-cell"><div class="k">采样时间</div><div class="v">{{ sampled_label or '暂无' }}</div></div>
+  <div class="sum-cell"><div class="k">数据状态</div><div class="v">{{ '可能过期' if stale else ('实时采样' if mode == 'line' else '实时快照') }}</div></div>
+  <div class="sum-cell"><div class="k">活动窗口</div><div class="v">{{ window_label or '未知' }}</div></div>
+  <div class="sum-cell"><div class="k">展示档位</div><div class="v">{{ tiers | length }} 档</div></div>
+</div>
+
+{% if stale %}
+<div class="notice warn">⚠ 当前线可能已过期{% if stale_seconds %}（{{ stale_seconds }} 秒前成功采样）{% endif %}，请以游戏内为准。</div>
+{% endif %}
+{% if mode == 'snapshot' %}
+<div class="notice info">这是实时快照（榜线服务不可用时的降级结果），没有 1 小时增量与时速；玩家名{{ '已显示' if show_names else '默认隐藏' }}。</div>
+{% endif %}
+
+<div class="tier-table">
+  <div class="tier-head">
+    <span>档位</span>
+    <span>点数</span>
+    <span>1h 增量</span>
+    <span>时速</span>
+    <span>相邻档差</span>
+    <span>采样时间</span>
+  </div>
+  {% for tier in tiers %}
+  <div class="tier-row{% if tier.missing %} missing{% endif %}{% if tier.rank <= 10 %} top{% endif %}">
+    <span><span class="rank-badge">#{{ tier.rank }}</span></span>
+    {% if tier.missing %}
+    <span class="num muted">暂无采样</span>
+    <span class="num muted">—</span>
+    <span class="num muted">—</span>
+    <span class="num muted">—</span>
+    <span class="sample-time">—</span>
+    {% else %}
+    <span class="num">{{ tier.score | num }}{% if mode == 'snapshot' and show_names and tier.name %}<span class="player-name">{{ tier.name }}</span>{% endif %}</span>
+    {% if tier.delta is not none %}
+    <span class="num delta {{ 'up' if tier.delta > 0 else ('down' if tier.delta < 0 else 'flat') }}">{{ tier.delta_label }}</span>
+    {% else %}
+    <span class="num muted">—</span>
+    {% endif %}
+    {% if tier.speed is not none %}
+    <span class="num delta {{ 'up' if tier.speed > 0 else ('down' if tier.speed < 0 else 'flat') }}">{{ tier.speed_label }}</span>
+    {% else %}
+    <span class="num muted">—</span>
+    {% endif %}
+    {% if tier.gap is not none %}
+    <span class="num muted">{{ tier.gap | num }}</span>
+    {% else %}
+    <span class="num muted">—</span>
+    {% endif %}
+    <span class="sample-time">{{ tier.sampled_label or '—' }}</span>
+    {% endif %}
+  </div>
+  {% endfor %}
+</div>
+
+<div class="tier-note">
+  <b>说明</b>：点数与增量来自榜线服务的定时采样；缺失档位显示“暂无采样”，不会用相邻档位顶替。
+  默认不显示玩家名，<b>{{ region_prefix }}查榜</b> 的文本结果仍会显示实时快照。
+</div>
+</div>
+{% endblock %}

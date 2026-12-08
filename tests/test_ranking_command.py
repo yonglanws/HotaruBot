@@ -80,6 +80,16 @@ class _FakeEvent:
     def plain_result(self, text: str):
         return ("plain", text)
 
+    def image_result(self, path: str):
+        return ("image", path)
+
+
+class _FailingRenderer:
+    """Keeps these assertions on the text formatter; X-04 covers images."""
+
+    async def render(self, *args, **kwargs):
+        raise RuntimeError("t2i down")
+
 
 class _FakeCloud:
     def __init__(self) -> None:
@@ -107,6 +117,7 @@ async def _collect(gen):
 
 
 def _run_ranking(plugin, cloud, args: str):
+    plugin.renderer = _FailingRenderer()  # type: ignore[assignment]
     plugin._get_cloud_client = lambda: cloud  # type: ignore[assignment]
     return asyncio.run(
         _collect(plugin._handle_cloud_query(_FakeEvent(), "tw", "", "ranking", args))

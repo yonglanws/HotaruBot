@@ -143,6 +143,8 @@ KIND_ACCENTS = {
     "profile": "#0072C2",
     "song_progress": "#3E53A8",
     "help": "#4C9DF0",
+    "ranking": "#D9A441",
+    "ranking_history": "#D9A441",
 }
 
 CATALOG_SUBKINDS = {
@@ -623,7 +625,7 @@ class BdonPlugin(Star):
 
         if kind in {"ranking", "ranking_history", "announcements", "event_deck"}:
             async for result in self._handle_cloud_query(
-                event, region, region_prefix, kind, args
+                event, region, region_prefix, kind, args, script=script
             ):
                 yield result
             return
@@ -2680,6 +2682,7 @@ class BdonPlugin(Star):
         region_prefix: str,
         kind: str,
         args: str,
+        script: str = "cn",
     ):
         prefix = _display_prefix(region_prefix)
         tokens = tokenize_args(args)
@@ -2756,6 +2759,25 @@ class BdonPlugin(Star):
                 source, data = await _ranking_line_or_snapshot(
                     cloud, region, int(event_id_raw), format_rank_spec(ranks)
                 )
+                # Image first, text fallback: a failed render must never hide
+                # the data the cloud already returned.
+                try:
+                    context = self._ranking_context(
+                        region, script, region_prefix, event_id_raw, data, source
+                    )
+                    path = await self.renderer.render(
+                        "ranking.html",
+                        context,
+                        width=LIST_WIDTH,
+                        image_type="jpeg",
+                        quality=LIST_JPEG_QUALITY,
+                        scale=LIST_SCALE,
+                    )
+                except Exception as exc:  # noqa: BLE001 - text fallback below
+                    logger.warning("[bdon] ranking render failed: %s", exc)
+                else:
+                    yield event.image_result(str(path))
+                    return
                 if source == "line":
                     yield event.plain_result(
                         self._format_ranking_line(region, event_id_raw, data)
@@ -2812,6 +2834,154 @@ class BdonPlugin(Star):
         except Exception as exc:  # noqa: BLE001
             logger.exception("[bdon] cloud query %s failed", kind)
             yield event.plain_result(f"查询失败：{exc}")
+
+    def _ranking_context(
+        self,
+        region: str,
+        script: str,
+        region_prefix: str,
+        event_id: str,
+        data: dict[str, Any],
+        source: str,
+    ) -> dict[str, Any]:
+        """Builds the ranking.html context from a line or snapshot payload.
+
+        Player names never reach the image unless ``ranking_show_names`` is on:
+        the line payload has no names at all, and the snapshot fallback hides
+        them by default so a ranking image cannot leak other players' IDs.
+        """
+        context = self._base_context(
+            region,
+            script,
+            region_prefix,
+            f"查榜 · 活动 {event_id}",
+            KIND_ACCENTS["ranking"],
+            page_width=LIST_WIDTH,
+        )
+        tz = REGIONS[region].timezone if region in REGIONS else "UTC"
+        show_names = bool(self.config.get("ranking_show_names", False))
+        tiers: list[dict[str, Any]] = []
+        sampled_at: int | None = None
+        window_start: int | None = None
+        window_end: int | None = None
+        event_name = ""
+        if isinstance(data, dict):
+            event_name = str(data.get("eventName") or "").strip()
+            raw_sampled = data.get("sampledAt")
+            if isinstance(raw_sampled, (int, float)) and raw_sampled > 0:
+                sampled_at = int(raw_sampled)
+            raw_start = data.get("startAt")
+            raw_end = data.get("endAt")
+            if isinstance(raw_start, (int, float)) and raw_start > 0:
+                window_start = int(raw_start)
+            if isinstance(raw_end, (int, float)) and raw_end > 0:
+                window_end = int(raw_end)
+
+        def _number(value: Any) -> int | None:
+            if isinstance(value, bool):
+                return None
+            if isinstance(value, (int, float)):
+                return int(value)
+            if isinstance(value, str):
+                try:
+                    return int(float(value.strip()))
+                except ValueError:
+                    return None
+            return None
+
+        previous: int | None = None
+
+        def _signed(value: int | None) -> str:
+            return "" if value is None else f"{value:+,}"
+
+        if source == "line":
+            raw_tiers = data.get("tiers") if isinstance(data, dict) else None
+            for tier in raw_tiers if isinstance(raw_tiers, list) else []:
+                if not isinstance(tier, dict):
+                    continue
+                rank = _number(tier.get("rank"))
+                if rank is None:
+                    continue
+                score = _number(tier.get("score"))
+                missing = bool(tier.get("missing")) or score is None
+                gap = None if missing or previous is None else score - previous
+                if not missing:
+                    previous = score
+                tier_sampled = _number(tier.get("sampledAt"))
+                delta = _number(tier.get("delta"))
+                speed = _number(tier.get("speedPerHour"))
+                tiers.append(
+                    {
+                        "rank": rank,
+                        "score": None if missing else score,
+                        "delta": delta,
+                        "speed": speed,
+                        "delta_label": _signed(delta),
+                        "speed_label": _signed(speed),
+                        "gap": gap,
+                        "missing": missing,
+                        "sampled_label": (
+                            format_timestamp(tier_sampled, tz) if tier_sampled else ""
+                        ),
+                        "name": "",
+                    }
+                )
+        else:
+            rows = data.get("ranking") if isinstance(data, dict) else None
+            for row in rows if isinstance(rows, list) else []:
+                if not isinstance(row, dict):
+                    continue
+                rank = _number(row.get("rank"))
+                if rank is None:
+                    continue
+                point = _number(row.get("point"))
+                missing = point is None
+                gap = None if missing or previous is None else point - previous
+                if not missing:
+                    previous = point
+                profile = row.get("profile") if isinstance(row.get("profile"), dict) else {}
+                tiers.append(
+                    {
+                        "rank": rank,
+                        "score": point,
+                        "delta": None,
+                        "speed": None,
+                        "delta_label": "",
+                        "speed_label": "",
+                        "gap": gap,
+                        "missing": missing,
+                        "sampled_label": "",
+                        "name": str(profile.get("name") or profile.get("profileId") or ""),
+                    }
+                )
+
+        window_label = ""
+        if window_start and window_end:
+            window_label = (
+                f"{format_timestamp(window_start, tz)} ~ "
+                f"{format_timestamp(window_end, tz)}"
+            )
+        stale_seconds = None
+        raw_stale = data.get("staleSeconds") if isinstance(data, dict) else None
+        if isinstance(raw_stale, (int, float)) and raw_stale > 0:
+            stale_seconds = int(raw_stale)
+        context.update(
+            {
+                "event_id": event_id,
+                "event_name": event_name,
+                "mode": source,
+                "mode_label": "当前线" if source == "line" else "实时快照",
+                "tiers": tiers,
+                "sampled_label": (
+                    format_timestamp(sampled_at, tz) if sampled_at else ("实时" if source != "line" else "")
+                ),
+                "stale": bool(data.get("stale")) if isinstance(data, dict) else False,
+                "stale_seconds": stale_seconds,
+                "window_label": window_label,
+                "show_names": show_names,
+            }
+        )
+        return context
 
     @staticmethod
     def _format_ranking(region: str, event_id: str, data: dict[str, Any]) -> str:

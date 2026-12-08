@@ -85,6 +85,16 @@ class _FakeEvent:
     def plain_result(self, text: str):
         return ("plain", text)
 
+    def image_result(self, path: str):
+        return ("image", path)
+
+
+class _FailingRenderer:
+    """Forces the text fallback; X-04 image output is covered separately."""
+
+    async def render(self, *args, **kwargs):
+        raise RuntimeError("t2i down")
+
 
 class _FakeCloud:
     def __init__(
@@ -234,6 +244,7 @@ def test_ranking_history_commands_route() -> None:
 
 def test_handler_uses_line_output() -> None:
     plugin = plugin_main.BdonPlugin(None, {"auto_sync": False})
+    plugin.renderer = _FailingRenderer()  # type: ignore[assignment]
     cloud = _FakeCloud(line={"tiers": [{"rank": 1, "score": 1000}]})
     plugin._get_cloud_client = lambda: cloud  # type: ignore[assignment]
     results = asyncio.run(
@@ -246,6 +257,7 @@ def test_handler_uses_line_output() -> None:
 
 def test_handler_falls_back_to_snapshot_text() -> None:
     plugin = plugin_main.BdonPlugin(None, {"auto_sync": False})
+    plugin.renderer = _FailingRenderer()  # type: ignore[assignment]
     cloud = _FakeCloud(
         line_error=CloudError("down", status=503),
         snapshot={"ranking": [{"rank": 1, "point": 100, "profile": {"name": "A"}}]},
