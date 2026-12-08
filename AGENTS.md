@@ -90,11 +90,11 @@ astrbot_plugin_bdon/
 
 ### 3.2 别名表
 
-`COMMAND_ALIASES` 有 189 个触发词、29 个 kind；`ART_COMMANDS` 4 个、`SYNC_COMMANDS` 2 个，
-合计 195 个触发词（`bdon/constants.py` 的 `COMMAND_ALIASES` / `SYNC_COMMANDS`）。第一列是
+`COMMAND_ALIASES` 有 194 个触发词、30 个 kind；`ART_COMMANDS` 4 个、`SYNC_COMMANDS` 2 个，
+合计 200 个触发词（`bdon/constants.py` 的 `COMMAND_ALIASES` / `SYNC_COMMANDS`）。第一列是
 UI/帮助里的规范名（`KIND_COMMANDS`；模拟抽卡/重置/绑定等没有独立条目时用别名表首项）。
 新增 kind 必须同时补 `KIND_LABELS`、`KIND_COMMANDS` 与 `bdon/help.py` 的 `HELP_TEXT`
-（`tests/test_help.py` 会断言 29 个 kind 全覆盖）。
+（`tests/test_help.py` 会断言 30 个 kind 全覆盖）。
 
 | 规范名 | kind | 别名 |
 |---|---|---|
@@ -118,6 +118,7 @@ UI/帮助里的规范名（`KIND_COMMANDS`；模拟抽卡/重置/绑定等没有
 | 导入存档 | `import_save` | 導入存檔、导入卡池、導入卡池、import-save |
 | 查歌曲进度 | `song_progress` | 查歌曲進度、歌曲进度、歌曲進度、打歌进度、打歌進度、打歌信息、progress |
 | 查榜 | `ranking` | 榜线、榜線、查线、查線、sk线、sk線、ranking |
+| 榜线历史 | `ranking_history` | 榜線歷史、查线历史、查線歷史、ranking-history |
 | 公告 | `announcements` | 通知、announcements |
 | 查卡组 | `event_deck` | 查卡組、活动卡组、活動卡組、event-deck |
 | 组卡 | `deck` | 組卡、组队、組隊、deck |
@@ -246,7 +247,7 @@ python -m pytest tests -q
 ```
 
 不需要 AstrBot 运行环境：测试用 `types.ModuleType` 注入 `astrbot.api.*` 桩
-（`tests/test_plugin.py:12-66` 等）。2026-12-09 本机最近一次结果：`144 passed`；测试数随
+（`tests/test_plugin.py:12-66` 等）。2026-12-09 本机最近一次结果：`160 passed`；测试数随
 工作树变化，以实际输出为准。
 
 | 文件 | 覆盖 |
@@ -257,6 +258,7 @@ python -m pytest tests -q
 | `tests/test_skills.py` | 技能模板格式化 |
 | `tests/test_profile.py` | 资料/存档解析与模板（无网络） |
 | `tests/test_cloud_and_deck.py` | cloud 查询、进度同步、Haneoka 组卡 |
+| `tests/test_ranking_history.py` | 榜线当前线/历史、旧端点降级矩阵与文本输出 |
 | `tests/test_render_fixes.py` | 字体注入下标、WebP 扩展名、`/text2img` URL 候选 |
 | `tests/test_params.py` | 榜线名次解析（`1-10` / `1k` / `1w` / `#1` / 上限） |
 | `tests/test_ranking_command.py` | `查榜` 路由、默认档位、文本输出 |
@@ -400,7 +402,7 @@ python tests/build_font.py
 
 在插件仓库根目录：
 
-- [ ] `python -m pytest tests -q` 全绿（本机最近一次 `144 passed`；测试数随工作树变化）
+- [ ] `python -m pytest tests -q` 全绿（本机最近一次 `160 passed`；测试数随工作树变化）
 - [ ] 改了 `res/icons/*.png`：`python tests/build_icons.py` 重新生成 WebP
 - [ ] 改了模板/MasterData 字符集：`python tests/build_font.py`，并确认
       `res/noto-subset.b64.txt` 有预期变化
