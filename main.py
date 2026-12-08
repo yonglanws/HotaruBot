@@ -216,6 +216,37 @@ def _build_command_pattern() -> re.Pattern[str]:
 
 COMMAND_RE = _build_command_pattern()
 
+# 0 covers the plugin's own transport timeout; 502/503/504 are what cloud
+# returns when the ranking history service is down or disabled.
+_RANKING_FALLBACK_STATUS = frozenset({0, 502, 503, 504})
+
+
+async def _ranking_line_or_snapshot(
+    cloud: CloudClient, region: str, event_id: int, ranks: str
+) -> tuple[str, dict[str, Any]]:
+    """Fetch the current line, falling back to the realtime snapshot.
+
+    The history service is optional. 400/404 are definitive (bad parameters or
+    an unknown event) and must not be masked by a fallback; transport errors and
+    502/503/504 mean "history unavailable", so the old snapshot is still shown.
+    """
+    try:
+        line = await cloud.ranking_line(region, event_id, ranks)
+    except CloudError as exc:
+        if exc.status not in _RANKING_FALLBACK_STATUS:
+            raise
+        try:
+            snapshot = await cloud.event_ranking(region, event_id, ranks)
+        except CloudError as fallback_exc:
+            raise CloudError(
+                f"榜线历史服务不可用，实时榜线也失败：{fallback_exc}",
+                status=fallback_exc.status,
+                code=fallback_exc.code,
+                retry_after=fallback_exc.retry_after,
+            ) from fallback_exc
+        return "snapshot", snapshot
+    return "line", line
+
 
 def _data_dir(plugin_name: str) -> Path:
     try:
@@ -590,7 +621,7 @@ class BdonPlugin(Star):
                 yield result
             return
 
-        if kind in {"ranking", "announcements", "event_deck"}:
+        if kind in {"ranking", "ranking_history", "announcements", "event_deck"}:
             async for result in self._handle_cloud_query(
                 event, region, region_prefix, kind, args
             ):
@@ -2722,11 +2753,52 @@ class BdonPlugin(Star):
                 except RankSpecError as exc:
                     yield event.plain_result(f"名次参数有误：{exc}")
                     return
-                data = await cloud.event_ranking(
-                    region, int(event_id_raw), format_rank_spec(ranks)
+                source, data = await _ranking_line_or_snapshot(
+                    cloud, region, int(event_id_raw), format_rank_spec(ranks)
                 )
+                if source == "line":
+                    yield event.plain_result(
+                        self._format_ranking_line(region, event_id_raw, data)
+                    )
+                else:
+                    yield event.plain_result(
+                        self._format_ranking(region, event_id_raw, data)
+                    )
+                return
+
+            if kind == "ranking_history":
+                if not tokens:
+                    yield event.plain_result(
+                        f"用法：{prefix}榜线历史 <活动ID> [名次] [5m|1h|1d]\n"
+                        f"名次写法同查榜；不填名次显示常用档位，不填粒度默认 1h。"
+                    )
+                    return
+                event_id_raw = tokens[0].lstrip("#＃")
+                if not event_id_raw.isdigit() or int(event_id_raw) <= 0:
+                    yield event.plain_result("活动 ID 必须是正整数。")
+                    return
+                rest = list(tokens[1:])
+                step = "1h"
+                if rest and rest[-1].lower() in {"5m", "1h", "1d"}:
+                    step = rest.pop().lower()
+                try:
+                    ranks = parse_rank_spec(" ".join(rest) if rest else None)
+                except RankSpecError as exc:
+                    yield event.plain_result(f"名次参数有误：{exc}")
+                    return
+                try:
+                    data = await cloud.ranking_history(
+                        region, int(event_id_raw), format_rank_spec(ranks), step
+                    )
+                except CloudError as exc:
+                    if exc.status in _RANKING_FALLBACK_STATUS:
+                        yield event.plain_result(
+                            "榜线历史服务暂时不可用，可以先用「查榜」查看实时榜线。"
+                        )
+                        return
+                    raise
                 yield event.plain_result(
-                    self._format_ranking(region, event_id_raw, data)
+                    self._format_ranking_history(region, event_id_raw, data)
                 )
                 return
 
@@ -2758,6 +2830,80 @@ class BdonPlugin(Star):
             lines.append(f"#{row.get('rank')}  {name}  {row.get('point', 0)}")
         if len(rows) > MAX_RANKS:
             lines.append(f"…… 共 {len(rows)} 条")
+        return "\n".join(lines)
+
+    @staticmethod
+    def _format_ranking_line(region: str, event_id: str, data: dict[str, Any]) -> str:
+        label = REGIONS[region].label if region in REGIONS else region
+        tiers = data.get("tiers") if isinstance(data, dict) else None
+        if not isinstance(tiers, list) or not tiers:
+            return f"活动 {event_id}（{label}）暂无榜线采样。"
+        tz = REGIONS[region].timezone if region in REGIONS else "UTC"
+        lines = [f"活动 {event_id} · {label} 当前榜线"]
+        sampled_at = data.get("sampledAt")
+        if isinstance(sampled_at, (int, float)) and sampled_at > 0:
+            lines.append(f"采样：{format_timestamp(int(sampled_at), tz)}")
+        if data.get("stale"):
+            stale_seconds = data.get("staleSeconds")
+            if isinstance(stale_seconds, (int, float)) and stale_seconds > 0:
+                lines.append(f"⚠ 数据可能已过期（{int(stale_seconds)} 秒前）")
+            else:
+                lines.append("⚠ 数据可能已过期")
+        for tier in tiers:
+            if not isinstance(tier, dict):
+                continue
+            rank = tier.get("rank")
+            score = tier.get("score")
+            if tier.get("missing") or not isinstance(score, (int, float)):
+                lines.append(f"#{rank}  暂无采样")
+                continue
+            details: list[str] = []
+            delta = tier.get("delta")
+            speed = tier.get("speedPerHour")
+            if isinstance(delta, (int, float)):
+                details.append(f"1h {delta:+,}")
+            if isinstance(speed, (int, float)):
+                details.append(f"时速 {speed:+,}")
+            suffix = f"（{'，'.join(details)}）" if details else ""
+            lines.append(f"#{rank}  {int(score):,}{suffix}")
+        return "\n".join(lines)
+
+    @staticmethod
+    def _format_ranking_history(region: str, event_id: str, data: dict[str, Any]) -> str:
+        label = REGIONS[region].label if region in REGIONS else region
+        series = data.get("series") if isinstance(data, dict) else None
+        if not isinstance(series, list) or not series:
+            return f"活动 {event_id}（{label}）暂无榜线历史。"
+        step = data.get("step") or "1h"
+        lines = [f"活动 {event_id} · {label} 榜线历史（{step}）"]
+        coverage = data.get("coverage")
+        if isinstance(coverage, (int, float)):
+            lines.append(f"覆盖率 {coverage:.0%}")
+        gaps = data.get("gaps")
+        if isinstance(gaps, list) and gaps:
+            lines.append(f"采样断档 {len(gaps)} 段")
+        elif data.get("gapsAvailable") is False:
+            lines.append("断档信息不可用")
+        if data.get("downsampled"):
+            lines.append("数据点过多，已抽稀")
+        for item in series:
+            if not isinstance(item, dict):
+                continue
+            rank = item.get("rank")
+            points = item.get("points")
+            if not isinstance(points, list) or not points:
+                lines.append(f"#{rank}  暂无数据")
+                continue
+            first = points[0].get("score") if isinstance(points[0], dict) else None
+            last = points[-1].get("score") if isinstance(points[-1], dict) else None
+            if not isinstance(first, (int, float)) or not isinstance(last, (int, float)):
+                lines.append(f"#{rank}  {len(points)} 个数据点")
+                continue
+            change = int(last) - int(first)
+            lines.append(
+                f"#{rank}  {int(first):,} → {int(last):,}"
+                f"（{change:+,}，{len(points)} 点）"
+            )
         return "\n".join(lines)
 
     @staticmethod

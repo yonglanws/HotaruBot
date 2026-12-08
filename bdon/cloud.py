@@ -245,6 +245,24 @@ class CloudClient:
         )
         return payload if isinstance(payload, dict) else {}
 
+    async def ranking_line(self, region: str, event_id: int, ranks: str = "1,10,100") -> dict[str, Any]:
+        """Current line from the optional ranking history service."""
+        payload = await self.get_json(
+            f"/v1/ranking/events/{quote(region, safe='')}/{int(event_id)}/line",
+            params={"ranks": ranks},
+        )
+        return payload if isinstance(payload, dict) else {}
+
+    async def ranking_history(
+        self, region: str, event_id: int, ranks: str = "1,10,100", step: str = "1h"
+    ) -> dict[str, Any]:
+        """History curve from the optional ranking history service."""
+        payload = await self.get_json(
+            f"/v1/ranking/events/{quote(region, safe='')}/{int(event_id)}/history",
+            params={"ranks": ranks, "step": step},
+        )
+        return payload if isinstance(payload, dict) else {}
+
     async def announcements(self, region: str, tab: str = "ALL") -> dict[str, Any]:
         payload = await self.get_json(
             f"/v1/announcements/{quote(region, safe='')}",
