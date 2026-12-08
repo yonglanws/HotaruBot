@@ -9,6 +9,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any
 from urllib.parse import quote
 
+from .calendar import parse_event_selector
 from .constants import (
     REGIONS,
     UNSUPPORTED_DIFFICULTY_TEXT,
@@ -84,7 +85,7 @@ DECK_METRICS = {
 
 DECK_USAGE = (
     "用法：组卡 [活动] [歌曲] [难度] [类型] [条件]\n"
-    "活动：当前 / 活动4 / 4；歌曲：ID 或标题；难度：ez/nm/hd/ex\n"
+    "活动：当前 / 当期 / 上期 / 下期 / 活动4 / 4（-1、+1 也可）；歌曲：ID 或标题；难度：ez/nm/hd/ex\n"
     "类型：pt（默认）/ 徽章 / 得分 / 跳过 / 跳过pt / 综合力 / 撃奏 / 单人 / 挑战 / cp / 挑战跳过\n"
     "条件：加成3 / 30s / 最高 / great5 just95 / #卡ID / -#卡ID / #s支援ID / 无支援 / 名次1 / 房间5人 / 对比 歌1 歌2\n"
     "例：组卡 当前 迷星叫 ex pt 加成3\n"
@@ -251,11 +252,30 @@ def resolve_event(catalog: dict[str, Any], value: Any) -> dict[str, Any]:
         for event in catalog.get("events") or []
         if isinstance(event.get("id"), int)
     }
-    if value in {"当前", "本期", "这期", "current"}:
+    if value in {"当前", "當前", "本期", "这期", "這期", "current"}:
         event = held_event(catalog)
         if event is None:
             raise DeckUsageError("当前没有举办中的活动；请用「组卡活动」查看活动 ID。")
         return event
+    selector = parse_event_selector(str(value)) if isinstance(value, str) else None
+    if selector is not None:
+        # 当期/上期/下期/-1/+1 walk the calendar around the running event.
+        ordered = sorted(
+            events.values(),
+            key=lambda row: event_time(row.get("startAt"))
+            or datetime.min.replace(tzinfo=timezone.utc),
+        )
+        current = held_event(catalog) or latest_event(catalog)
+        if current is None:
+            raise DeckUsageError("当前没有可用活动；请用「组卡活动」查看活动 ID。")
+        index = next(
+            (position for position, row in enumerate(ordered) if row["id"] == current["id"]),
+            None,
+        )
+        target = None if index is None else index + selector
+        if target is None or target < 0 or target >= len(ordered):
+            raise DeckUsageError(f"没有「{value}」对应的活动；用「组卡活动」查看活动 ID。")
+        return ordered[target]
     if isinstance(value, str):
         low = value.strip().lower()
         if low.startswith(("活动", "活動")):
@@ -422,6 +442,13 @@ def parse_deck_args(
             continue
         if low in {"当前", "當前", "本期", "这期", "這期", "current"}:
             event_value = "当前"
+            continue
+        if low in {"当期", "當期", "上期", "前一期", "下期", "下一期"}:
+            event_value = token
+            continue
+        if re.fullmatch(r"[+-]\d{1,2}", token):
+            # Relative event offset ("组卡 -1"), never a song ID.
+            event_value = token
             continue
         if low.startswith(("活动", "活動")) and low[2:].isdigit():
             event_value = int(low[2:])
