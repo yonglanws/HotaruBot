@@ -263,6 +263,25 @@ class CloudClient:
         )
         return payload if isinstance(payload, dict) else {}
 
+    async def sync_ranking_events(
+        self, region: str, events: list[dict[str, Any]]
+    ) -> dict[str, Any]:
+        """Imports the event calendar so the sampler knows when to poll.
+
+        The ranking service validates every event: ``startAt > 0`` and
+        ``endAt > startAt``. Callers must skip undated events instead of
+        sending 0 as a sentinel.
+        """
+        payload = await self.post_json(
+            "/v1/ranking/events/sync",
+            {
+                "region": region,
+                "source": "plugin-masterdata",
+                "events": events,
+            },
+        )
+        return payload if isinstance(payload, dict) else {}
+
     async def announcements(self, region: str, tab: str = "ALL") -> dict[str, Any]:
         payload = await self.get_json(
             f"/v1/announcements/{quote(region, safe='')}",

@@ -12,6 +12,16 @@
 **测试**
 - 新增 `tests/test_ranking_image.py`（7 项）：模板渲染、缺失档位、相邻档差、快照隐藏玩家名、图优先/文本兜底、配置默认值；全套通过。
 
+### 活动日历同步（X-05，2026-12-09）
+
+**指令**
+- 新增管理员指令 `同步榜线活动`（`同步榜線活動` / `榜线同步` / `榜線同步` / `ranking-sync`）：把 MasterEvent 的活动 ID、名称、类型、起止时间、展示结束时间与 `rankingEnabled` 导入榜线服务；带区服前缀只同步该区服，不带前缀同步全部区服。
+- 无起止时间的活动跳过并计数；时间按区服时区转成 Unix 秒；`_isRankingDisabled` 取反映射为 `rankingEnabled=false`，服务不会为无榜活动采样。
+- 新增 `bdon/calendar.py`（活动窗口换算与导入载荷）与 `CloudClient.sync_ranking_events()`。
+
+**测试**
+- 新增 `tests/test_ranking_sync.py`（9 项）：字段映射、无日期跳过、零长度窗口、指令路由、cloud 路径、管理员校验、单区服/全服同步与错误回报。
+
 ## v1.11.0
 
 ### 榜线历史与当前线（2026-12-09）
