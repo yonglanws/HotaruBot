@@ -71,7 +71,7 @@ from .bdon.gacha import (
 )
 from .bdon.masterdata import MasterDataManager
 from .bdon.models import catalog_stats
-from .bdon.progression import build_band_rows
+from .bdon.progression import build_band_rows, build_profile_overview
 from .bdon.profile import (
     DEFAULT_API_BASE,
     BindingStore,
@@ -2055,6 +2055,9 @@ class BdonPlugin(Star):
         }
         favorite = self._profile_favorite(dataset, builder, bundle.profile)
         deck = self._profile_deck(dataset, builder, bundle.deck)
+        overview = build_profile_overview(
+            dataset, summary, deck.get("total_power") if deck else None
+        )
         current_event = self._current_event(dataset)
         return {
             "page_title": f"{bundle.profile.name} · 玩家资料 · 汐见萤Bot",
@@ -2072,6 +2075,7 @@ class BdonPlugin(Star):
             "favorite": favorite,
             "deck": deck,
             "deck_power": deck.get("total_power") if deck else None,
+            "overview": overview,
             "event_name": current_event.name if current_event is not None else "",
             "event_period": (
                 current_event.period_label if current_event is not None else ""

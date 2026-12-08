@@ -294,10 +294,22 @@ def extract_high_scores(player: dict[str, Any]) -> dict[int, int]:
     return result
 
 
+RATING_KEYS: tuple[str, ...] = (
+    "_highScoreRating",
+    "_highScoreRate",
+    "_musicRate",
+    "_songRate",
+)
+
+
 def extract_top_high_score_ratings(player: dict[str, Any]) -> dict[int, int]:
-    """``_topHighScoreRatings`` -> ``music master id`` -> its rating value."""
-    entries = player.get("_topHighScoreRatings")
+    """``_topHighScoreRatings`` -> ``music master id`` -> its rating value.
+
+    The game stores the charts that count towards the overall High Score
+    Rating in this list, so it is kept separate from the per-song ratings.
+    """
     result: dict[int, int] = {}
+    entries = player.get("_topHighScoreRatings")
     if not isinstance(entries, list):
         return result
     for entry in entries:
@@ -312,9 +324,46 @@ def extract_top_high_score_ratings(player: dict[str, Any]) -> dict[int, int]:
                 "_masterId",
             )
         )
-        rating = _int(_first_present(entry, "_highScoreRating", "_rating"))
+        rating = _int(_first_present(entry, *RATING_KEYS, "_rating"))
         if song_id > 0 and rating > 0:
             result[song_id] = max(result.get(song_id, 0), rating)
+    return result
+
+
+def extract_song_high_score_ratings(player: dict[str, Any]) -> dict[int, int]:
+    """``music master id`` -> its best per-song High Score Rating.
+
+    Some exports write the rating on each ``_liveMusics`` row instead of a
+    separate list; read the row and its difficulty sub-rows and keep the best.
+    """
+    result: dict[int, int] = {}
+    for list_key in SONG_LIST_KEYS:
+        entries = player.get(list_key)
+        if not isinstance(entries, list):
+            continue
+        for entry in entries:
+            if not isinstance(entry, dict):
+                continue
+            song_id = _int(_first_present(entry, *SONG_ID_KEYS))
+            if song_id <= 0:
+                continue
+            rating = _int(_first_present(entry, *RATING_KEYS))
+            sub_list = next(
+                (
+                    entry.get(key)
+                    for key in SONG_SUB_LIST_KEYS
+                    if isinstance(entry.get(key), list)
+                ),
+                None,
+            )
+            if isinstance(sub_list, list):
+                for sub_row in sub_list:
+                    if isinstance(sub_row, dict):
+                        rating = max(
+                            rating, _int(_first_present(sub_row, *RATING_KEYS))
+                        )
+            if rating > 0:
+                result[song_id] = max(result.get(song_id, 0), rating)
     return result
 
 
@@ -348,6 +397,11 @@ def extract_owned_cards(
     return [result[key] for key in sorted(result)]
 
 
+def has_arena_block(player: dict[str, Any]) -> bool:
+    """Whether the save carries an arena section at all (even an empty one)."""
+    return any("arena" in str(key).lower() for key in player)
+
+
 def extract_arena_progress(
     player: dict[str, Any],
 ) -> tuple[dict[int, int], dict[int, int]]:
@@ -356,6 +410,7 @@ def extract_arena_progress(
     Arena progress is normally server-side; the public profile API and the
     saves seen so far do not include it.  Read any ``*arena*`` list/dict
     defensively so a future export starts working without a schema change.
+    A row with zero AP is still recorded so the card can show the lowest tier.
     """
     ranks: dict[int, int] = {}
     points: dict[int, int] = {}
@@ -366,6 +421,7 @@ def extract_arena_progress(
                 row,
                 "_bandId",
                 "_bandID",
+                "_band",
                 "_leagueId",
                 "_arenaLeagueId",
                 "_masterId",
@@ -376,15 +432,32 @@ def extract_arena_progress(
         if band_id <= 0:
             return
         rank = _int(
-            _first_present(row, "_rank", "_rankId", "_arenaRank", "_leagueRank")
+            _first_present(
+                row,
+                "_rank",
+                "_rankId",
+                "_arenaRank",
+                "_arenaRankId",
+                "_leagueRank",
+                "_tier",
+                "_grade",
+            )
         )
         value = _int(
-            _first_present(row, "_lp", "_point", "_arenaPoint", "_leaguePoint")
+            _first_present(
+                row,
+                "_lp",
+                "_point",
+                "_arenaPoint",
+                "_leaguePoint",
+                "_ap",
+                "_arenaAp",
+                "_gekisouPoint",
+            )
         )
         if rank > 0:
             ranks[band_id] = max(ranks.get(band_id, 0), rank)
-        if value > 0:
-            points[band_id] = max(points.get(band_id, 0), value)
+        points[band_id] = max(points.get(band_id, 0), value)
 
     for key, value in player.items():
         if "arena" not in str(key).lower():
@@ -424,10 +497,12 @@ class SaveSummary:
     song_progress: dict[tuple[int, str], int]
     high_scores: dict[int, int] = field(default_factory=dict)
     top_high_score_ratings: dict[int, int] = field(default_factory=dict)
+    song_high_score_ratings: dict[int, int] = field(default_factory=dict)
     member_cards: list[OwnedCard] = field(default_factory=list)
     support_cards: list[OwnedCard] = field(default_factory=list)
     arena_ranks: dict[int, int] = field(default_factory=dict)
     arena_lp: dict[int, int] = field(default_factory=dict)
+    arena_present: bool = False
     mission_stage_counts: dict[int, int] = field(default_factory=dict)
     fetched_at: float = 0.0
     issues: list[str] = field(default_factory=list)
@@ -458,10 +533,12 @@ def build_summary(
         song_progress=extract_song_progress(player),
         high_scores=extract_high_scores(player),
         top_high_score_ratings=extract_top_high_score_ratings(player),
+        song_high_score_ratings=extract_song_high_score_ratings(player),
         member_cards=extract_owned_cards(player, "_memberCards", True),
         support_cards=extract_owned_cards(player, "_supportCards", False),
         arena_ranks=arena_ranks,
         arena_lp=arena_lp,
+        arena_present=has_arena_block(player),
         mission_stage_counts=extract_mission_stage_counts(player),
     )
 

@@ -3,14 +3,14 @@
 ## v1.9.0
 
 ### 玩家资料卡与存档进度
-- 新增 `查资料` / `查名片`：读取 MoeNotes Open Platform 公开资料，渲染 1160×688 单页卡，玩家自制资料卡第 1 页作整张底图；左侧身份、放大等级、Rank Exp、最爱卡与编队，右侧 MD3 浅色玻璃面板展示 **5 乐队 × 3 列的乐队评级 / 最高分评级 / 激奏舞台**、5 乐队 × 5 人角色 Rank 网格（只留头像与 Rank 数字）、EZ/NM/HD/EX × 通关/FC/AP 紧凑矩阵。Rank 数字不带 R 前缀，去掉左上品牌行、顶部 6 个统计框、角色 Rank 的队名/角色名/每队均值与最高、歌曲达成头部统计与等级段、当前活动条、最近更新、右上角 meta 与页脚小字。
+- 新增 `查资料` / `查名片`：读取 MoeNotes Open Platform 公开资料，渲染 1160×688 单页卡，玩家自制资料卡第 1 页作整张底图；左侧身份、放大 **RANK**、EXP、最爱卡与带 **LEADER** 标记的编队，右侧 MD3 浅色玻璃面板展示 **综合最高分评级 / 舞台pt / 综合能力** 总览、5 乐队 × 3 列的 **等级+评分 / 最高分评级+段位 / AP+段位** 表、**按乐队分组的 5 乐队 × 5 人角色 Rank 紧凑网格**（色条分组，头像 + RANK 数字）、EZ/NM/HD/EX × 通关/FC/AP 紧凑矩阵。Rank 数字不带 R 前缀，去掉左上品牌行、顶部 6 个统计框、角色 Rank 的队名/角色名/每队均值与最高、歌曲达成头部统计与等级段、当前活动条、最近更新、右上角 meta 与页脚小字；编队总战力只在顶部总览出现一次，最爱卡不再重复显示综合力。
 - 全局字体由 MiSans Medium 切换为 Noto Sans SC 可变字体子集（WOFF2，wght 100–900），恢复原稿的字面宽度与 600–800 真实字重；资料卡左栏按原稿恢复品牌行与间距，收藏卡小标改回 `FAVORITE CARD`。
 - 新增 `绑定存档` / `解绑存档`：按资料 ID 绑定，区服自动映射 `intl` / `jp`；绑定只保存区服、资料 ID、存档服务器与时间，原始 `_player` 只在内存中解析，不落盘、不打日志。
 - 新增 `查歌曲进度`：四难度通关 / FC / AP 统计与按谱面等级的明细页。
-- 新增 `bdon/profile.py`（Open Platform 客户端、资料/编队模型、限流、绑定存储）、`bdon/save.py`（gzip 解压、角色 Rank 阈值反查、歌曲达成/最高分/持有卡解析）与 `bdon/progression.py`（乐队评级 / 最高分评级 / 激奏舞台），移植站点 `extractSaveSongProgress` 的兼容字段；新增 `MasterCharacterRank` / `MasterBandRank` / `MasterArenaRank` / `MasterMissionLiveStage` 可选表。
+- 新增 `bdon/profile.py`（Open Platform 客户端、资料/编队模型、限流、绑定存储）、`bdon/save.py`（gzip 解压、角色 Rank 阈值反查、歌曲达成/最高分/持有卡/高分评级/竞技场 AP 解析）与 `bdon/progression.py`（乐队等级 / 评分、最高分评级段位、激奏舞台段位），移植站点 `extractSaveSongProgress` 的兼容字段；新增 `MasterCharacterRank` / `MasterBandRank` / `MasterLiveBandHighScoreRating` / `MasterLiveTotalHighScoreRating` / `MasterArenaRank` / `MasterMissionLiveStage` 可选表（总计 75 张）。
 - 资料卡图片经 Pillow 转 JPEG 后以 data URI 内嵌；角色头像、最爱卡与编队缩略图改用 `assets.bdon.moe` 的 `{key}/{name}/{name}.webp` 派生路径，并修正角色头像 URL。
 - 新增配置项 `moenotes_client_id` / `moenotes_client_secret` / `moenotes_api_base` / `moenotes_timeout` / `profile_cache_minutes` / `save_cache_minutes` / `profile_cooldown_seconds` / `profile_public_card_fallback`。
-- 乐队评级由存档持有卡（成员 + 支援）当前总战力映射 `MasterBandRank`；最高分评级取存档歌曲最高分对应的 `MasterLiveScoreRank` 等级；激奏舞台读取存档中的段位 / LP 并映射 `MasterArenaRank`，存档未带该字段时留空，不伪造。
+- 乐队等级由存档持有卡（成员 + 支援）当前总战力映射 `MasterBandRank`（24 阶 → D1–D4 / C1–C4 / B1–B4 / A1–A4 / S1–S4 / SS1–SS4）；最高分评级按乐队汇总存档歌曲评级（每种乐曲类型取最高值）并映射 `MasterLiveBandHighScoreRating`，综合值映射 `MasterLiveTotalHighScoreRating`（青铜 / 白银 / 黄金 + I–V）；激奏舞台读取存档 AP / 段位并映射 `MasterArenaRank`，AP 为 0 时显示最低段位，服务端排名不在存档中则留空，不伪造。
 - 提升详情页主体信息密度：卡牌详情养成材料改为 2×2 排列；支援详情把卡面手帐移入左栏，填补立绘下方空白并减少整页高度。
 - `help.html` 增加玩家资料分组，并重建 Noto Sans SC 字体子集。
 

@@ -122,6 +122,15 @@ def _high_scores(dataset) -> dict[int, int]:
     return scores
 
 
+def _high_score_ratings(dataset) -> dict[int, int]:
+    """A per-band rating spread that lands on bronze/silver/gold steps."""
+    base = {1: 3200, 2: 7600, 3: 2400, 4: 2400, 5: 2200}
+    return {
+        song.id: base.get(song.band_id, 2500) + (song.id % 5) * 120
+        for song in dataset.songs
+    }
+
+
 async def main(region: str) -> None:
     OUTPUT.mkdir(parents=True, exist_ok=True)
     manager = MasterDataManager(
@@ -187,6 +196,14 @@ async def main(region: str) -> None:
         character_ranks=character_ranks,
         song_progress=_song_progress(plugin._song_charts(dataset)),
         high_scores=_high_scores(dataset),
+        top_high_score_ratings=dict(
+            sorted(
+                _high_score_ratings(dataset).items(),
+                key=lambda item: item[1],
+                reverse=True,
+            )[:50]
+        ),
+        song_high_score_ratings=_high_score_ratings(dataset),
         member_cards=[
             OwnedCard(card.id, 10**9, 5, 5) for card in dataset.cards
         ],
@@ -194,6 +211,8 @@ async def main(region: str) -> None:
             OwnedCard(card.id, 10**9, 0, 5) for card in dataset.supports
         ],
         arena_ranks={1: 17, 2: 17, 3: 18, 4: 18, 5: 19},
+        arena_lp={1: 400, 2: 400, 3: 800, 4: 800, 5: 1200},
+        arena_present=True,
     )
     bundle = ProfileBundle(
         profile=profile,

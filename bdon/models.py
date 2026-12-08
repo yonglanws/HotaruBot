@@ -1288,8 +1288,15 @@ class Dataset:
     gachas: list[Gacha] = field(default_factory=list)
     perfect_timings: dict[int, tuple[float, float]] = field(default_factory=dict)
     just_types: set[int] = field(default_factory=set)
-    # 乐队评级门槛 (rank, value) 与激奏舞台段位名称 / LP 门槛，供玩家资料卡使用。
+    # 乐队评级门槛 (rank, value)、高分评级段位 (bandId, grade, step, rating)
+    # 与激奏舞台段位名称 / LP 门槛，供玩家资料卡使用。
     band_ranks: list[tuple[int, int]] = field(default_factory=list)
+    band_high_score_ratings: list[tuple[int, int, int, int]] = field(
+        default_factory=list
+    )
+    total_high_score_ratings: list[tuple[int, int, int]] = field(
+        default_factory=list
+    )
     arena_rank_names: dict[tuple[int, int, int], str] = field(default_factory=dict)
     arena_rank_lp: dict[tuple[int, int, int], int] = field(default_factory=dict)
 
@@ -1551,6 +1558,23 @@ class DatasetBuilder:
             for row in rows(tables.get("MasterBandRank"))
             if int(row.get("_rank") or 0) > 0
         )
+        band_high_score_ratings = sorted(
+            (
+                int(row.get("_bandId") or 0),
+                int(row.get("_grade") or 0),
+                int(row.get("_step") or 0),
+                int(row.get("_rating") or 0),
+            )
+            for row in rows(tables.get("MasterLiveBandHighScoreRating"))
+        )
+        total_high_score_ratings = sorted(
+            (
+                int(row.get("_grade") or 0),
+                int(row.get("_step") or 0),
+                int(row.get("_rating") or 0),
+            )
+            for row in rows(tables.get("MasterLiveTotalHighScoreRating"))
+        )
         arena_rank_names: dict[tuple[int, int, int], str] = {}
         arena_rank_lp: dict[tuple[int, int, int], int] = {}
         for row in rows(tables.get("MasterArenaRank")):
@@ -1579,6 +1603,8 @@ class DatasetBuilder:
             perfect_timings=perfect_timings,
             just_types=just_types,
             band_ranks=band_ranks,
+            band_high_score_ratings=band_high_score_ratings,
+            total_high_score_ratings=total_high_score_ratings,
             arena_rank_names=arena_rank_names,
             arena_rank_lp=arena_rank_lp,
         )

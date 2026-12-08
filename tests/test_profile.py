@@ -85,12 +85,22 @@ from astrbot_plugin_bdon.bdon.profile import (  # noqa: E402
     parse_profile,
     validate_profile_id,
 )
+from astrbot_plugin_bdon.bdon.progression import (  # noqa: E402
+    band_rank_label,
+    build_band_rows,
+    build_profile_overview,
+)
 from astrbot_plugin_bdon.bdon.render import build_environment  # noqa: E402
 from astrbot_plugin_bdon.bdon.save import (  # noqa: E402
     DIFFICULTY_ORDER,
+    SaveSummary,
     build_summary,
+    extract_arena_progress,
     extract_player,
+    extract_song_high_score_ratings,
     extract_song_progress,
+    extract_top_high_score_ratings,
+    has_arena_block,
     parse_rank_rows,
     rank_for_exp,
     summarize_songs,
@@ -299,6 +309,117 @@ def test_summarize_songs() -> None:
     assert summary.total == 3
     assert summary.cleared == 3
     assert [level["level"] for level in summary.levels] == ["30", "29", "25"]
+
+
+# -- band progression ----------------------------------------------------------
+def _progression_dataset():
+    return types.SimpleNamespace(
+        bands={1: types.SimpleNamespace(id=1, name="MyGO!!!!!", color="#3388BB")},
+        songs=[
+            types.SimpleNamespace(id=1001, band_id=1, type_id=1, score_ranks=[]),
+            types.SimpleNamespace(id=1002, band_id=1, type_id=2, score_ranks=[]),
+        ],
+        cards=[],
+        supports=[],
+        band_ranks=[(1, 0), (2, 90000), (5, 300000)],
+        band_high_score_ratings=[
+            (0, 0, 0, 0),
+            (0, 0, 1, 3500),
+            (0, 0, 4, 14100),
+            (0, 1, 0, 21100),
+        ],
+        total_high_score_ratings=[
+            (0, 0, 0),
+            (0, 1, 17500),
+            (1, 0, 105500),
+        ],
+        arena_rank_names={
+            (1, 1, 1): "新手1",
+            (1, 2, 1): "青铜1",
+            (1, 2, 2): "青铜2",
+        },
+        arena_rank_lp={(1, 1, 1): 0, (1, 2, 1): 190, (1, 2, 2): 290},
+    )
+
+
+def test_band_rank_label() -> None:
+    assert band_rank_label(1) == "D1"
+    assert band_rank_label(4) == "D4"
+    assert band_rank_label(5) == "C1"
+    assert band_rank_label(8) == "C4"
+    assert band_rank_label(9) == "B1"
+    assert band_rank_label(13) == "A1"
+    assert band_rank_label(17) == "S1"
+    assert band_rank_label(21) == "SS1"
+    assert band_rank_label(24) == "SS4"
+    assert band_rank_label(None) is None
+    assert band_rank_label(0) is None
+
+
+def test_band_rows_and_overview() -> None:
+    dataset = _progression_dataset()
+    summary = SaveSummary(
+        character_exps={},
+        character_ranks={},
+        song_progress={},
+        top_high_score_ratings={1001: 4000, 1002: 12000},
+        arena_lp={1: 300},
+        arena_present=True,
+    )
+    rows = build_band_rows(dataset, summary, lambda _region, _table: [], "tw")
+    row = rows[0]
+    assert row["rating"] == 0
+    assert row["rating_rank"] == 1
+    assert row["rank_label"] == "D1"
+    # One best rating per music type: 4,000 + 12,000.
+    assert row["hsr"] == 16000
+    assert row["hsr_label"] == "青铜 IV"
+    assert row["hsr_grade"] == "bronze"
+    assert row["ap"] == 300
+    assert row["arena"] == "青铜2"
+
+    overview = build_profile_overview(dataset, summary, 1626421)
+    assert overview["hsr"] == 16000
+    assert overview["hsr_label"] == "青铜"
+    assert overview["hsr_grade"] == "bronze"
+    assert overview["stage_points"] == 300
+    assert overview["deck_power"] == 1626421
+
+
+def test_band_rows_without_save() -> None:
+    dataset = _progression_dataset()
+    rows = build_band_rows(dataset, None, lambda _region, _table: [], "tw")
+    assert rows[0]["rating"] is None
+    assert rows[0]["hsr"] is None
+    assert rows[0]["ap"] is None
+    overview = build_profile_overview(dataset, None, 100)
+    assert overview["hsr"] is None
+    assert overview["stage_points"] is None
+
+
+def test_high_score_ratings_and_arena_blocks() -> None:
+    player = {
+        "_topHighScoreRatings": [
+            {"_mstLiveMusicId": 1001, "_highScoreRating": 4000}
+        ],
+        "_liveMusics": [
+            {
+                "_liveMusicId": 1002,
+                "_highScoreRating": 12000,
+                "_difficulties": [{"_difficulty": 3, "_highScoreRating": 15000}],
+            }
+        ],
+        "_arenaData": [
+            {"_bandId": 1, "_arenaRank": 2, "_arenaPoint": 0}
+        ],
+    }
+    assert extract_top_high_score_ratings(player) == {1001: 4000}
+    assert extract_song_high_score_ratings(player) == {1002: 15000}
+    assert has_arena_block(player)
+    ranks, points = extract_arena_progress(player)
+    assert ranks == {1: 2}
+    # AP 0 is still recorded so the card can show the lowest arena tier.
+    assert points == {1: 0}
 
 
 # -- binding store -------------------------------------------------------------
@@ -535,13 +656,25 @@ def _profile_context(has_save: bool = True) -> dict:
                 "color": "#3388BB",
                 "rating": 512345 if has_save else None,
                 "rating_rank": 5 if has_save else None,
+                "rank_label": "C1" if has_save else None,
+                "hsr": 30000 if has_save else None,
+                "hsr_label": "白银 III" if has_save else None,
+                "hsr_grade": "silver" if has_save else None,
                 "grade": "SS" if has_save else None,
                 "score": 8905492 if has_save else 0,
-                "arena": "白金1" if has_save else None,
+                "ap": 0 if has_save else None,
+                "arena": "新手1" if has_save else None,
             }
         ],
         "band_count": len(bands),
         "character_count": sum(len(band["characters"]) for band in bands),
+        "overview": {
+            "hsr": 250000 if has_save else None,
+            "hsr_label": "黄金" if has_save else None,
+            "hsr_grade": "gold" if has_save else None,
+            "stage_points": 0 if has_save else None,
+            "deck_power": 1626421,
+        },
         "rank_stats": {
             "avg": 50.0 if has_save else None,
             "max": 50 if has_save else None,
@@ -598,6 +731,13 @@ def test_profile_template_renders() -> None:
     assert "乐队评级" in html
     assert "最高分" in html
     assert "激奏舞台" in html
+    assert "综合最高分评级" in html
+    assert "舞台pt" in html
+    assert "综合能力" in html
+    assert "C1" in html
+    assert "白银 III" in html
+    assert "新手1" in html
+    assert "AP" in html
     assert "LEVEL RANGE" not in html
     assert "编队综合力" not in html
     # Removed low-value chrome.
