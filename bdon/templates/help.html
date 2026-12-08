@@ -2,7 +2,7 @@
 {% from "_macros.html" import section_title %}
 
 {# Help content lives here so the font subset builder sees every glyph. #}
-{# 字体子集补充字符（含 Jinja 表达式内字符）：帐档梯碑铺 #}
+{# 字体子集补充字符（含 Jinja 表达式内字符）：帐档梯碑铺榜线線公告组組导導图圖池绑綁解原证證优優耗时時候选員队隊无無综合力击撃激奏单單挑战戰冲衝徽章跳过過消期望理论論协協房间間均帧幀覆盖蓋偏差达達限法计算來自 #}
 {% set help_groups = [
   {
     "title": "资料查询",
@@ -114,23 +114,30 @@
   },
   {
     "title": "玩家资料",
-    "sub": "公开资料卡、角色 Rank 与歌曲达成",
+    "sub": "公开资料卡、角色 Rank、存档导入与歌曲达成",
     "accent": "#0072C2",
     "items": [
       {
         "icon": "◉",
         "command": "查资料",
-        "aliases": ["查名片", "个人资料", "個人資料", "查个人信息", "profile"],
+        "aliases": ["查名片", "查档", "个人资料", "個人資料", "查个人信息", "profile"],
         "wide": true,
-        "desc": "按公开资料 ID 查询，渲染单页玩家资料卡：玩家资料卡第 1 页作底图，左侧身份与最爱卡、编队，右侧等级/收藏/资料卡页数、5 乐队 × 5 人角色 Rank 与四难度歌曲达成。不带 ID 时使用已绑定的存档资料。",
+        "desc": "按公开资料 ID 查询，渲染 1160×688 单页玩家资料卡：玩家资料卡第 1 页作底图，左侧身份与最爱卡、编队，右侧综合评级、5 乐队等级/高分/激奏、5 乐队 × 5 人角色 Rank 与四难度歌曲达成。不带 ID 时使用已绑定的存档资料。",
         "examples": ["查资料 21119987976", "查名片", "jp 查资料 123456789"]
       },
       {
         "icon": "▣",
         "command": "绑定存档",
-        "aliases": ["綁定存檔", "解绑存档", "解綁存檔"],
-        "desc": "绑定自己的公开资料 ID（繁中服 2 开头、国际服 3 开头、韩服 4 开头，均 11 位；日服为数字 ID）。绑定后按提示到 bdon.moe 授权存档，查资料才会显示角色 Rank 与歌曲达成；原始存档只在内存中解析，不落盘、不打日志。发送「解绑存档」可移除绑定。",
-        "examples": ["绑定存档 21119987976", "jp 绑定存档 123456789", "解绑存档"]
+        "aliases": ["綁定存檔", "绑定", "bind", "解绑存档", "解绑"],
+        "desc": "绑定自己的公开资料 ID（繁中服 2 开头、国际服 3 开头、韩服 4 开头，均 11 位；日服为数字 ID）。绑定后按提示到 bdon.moe 授权存档；接入 ournotes-cloud 后可发送「导入存档」持久化缓存。",
+        "examples": ["绑定存档 21119987976", "jp 绑定 123456789", "解绑存档"]
+      },
+      {
+        "icon": "⇩",
+        "command": "导入存档",
+        "aliases": ["導入存檔", "导入卡池", "import-save"],
+        "desc": "通过 ournotes-cloud 下载并加密保存已授权存档，返回成员卡与支援卡数量摘要，供「查资料」「查歌曲进度」与「组卡」复用。",
+        "examples": ["导入存档", "jp 导入存档"]
       },
       {
         "icon": "♬",
@@ -138,6 +145,57 @@
         "aliases": ["歌曲进度", "歌曲進度", "查歌曲進度"],
         "desc": "基于已授权存档统计四难度的通关 / Full Combo / All Perfect 数量，并按谱面等级列出通关率；只统计当前 MasterData 中已发布的谱面。",
         "examples": ["查歌曲进度"]
+      },
+      {
+        "icon": "▤",
+        "command": "名片原图",
+        "aliases": ["名片原圖", "资料卡图", "profilecard"],
+        "badge": "原图直发",
+        "desc": "直接发送玩家在游戏内自制的公开资料卡 PNG 原图，支持指定资料 ID 与页码。",
+        "examples": ["名片原图", "名片原图 21119987976 2"]
+      }
+    ]
+  },
+  {
+    "title": "榜线、公告与组卡",
+    "sub": "实时榜线、游戏公告、活动卡组与 Haneoka 组卡",
+    "accent": "#006D38",
+    "items": [
+      {
+        "icon": "♯",
+        "command": "查榜",
+        "aliases": ["榜线", "榜線", "查线", "ranking"],
+        "desc": "通过 ournotes-cloud 查询指定活动 ID 的实时榜线，默认返回 1、10、100 名。",
+        "examples": ["查榜 4", "查榜 4 1,10,50,100"]
+      },
+      {
+        "icon": "!",
+        "command": "公告",
+        "aliases": ["通知", "announcements"],
+        "desc": "查看游戏官方公告，可选筛选 ALL / OPENING_EVENTS / BUG。",
+        "examples": ["公告", "jp 公告 OPENING_EVENTS"]
+      },
+      {
+        "icon": "❖",
+        "command": "查卡组",
+        "aliases": ["查卡組", "活动卡组", "event-deck"],
+        "desc": "查询指定玩家在某一活动中所使用的编成卡组与综合力。",
+        "examples": ["查卡组 4 <玩家ID>"]
+      },
+      {
+        "icon": "★",
+        "command": "组卡",
+        "aliases": ["组队", "deck"],
+        "wide": true,
+        "desc": "基于已导入存档调用 Haneoka 引擎计算最优队伍并生成结果图；支持 pt / 徽章 / 得分 / 跳过 / 跳过pt / 综合力 / 撃奏 / 单人 / 挑战 / cp / 挑战跳过，以及加成、时长、准确率、固定/排除卡、多曲对比等条件。",
+        "examples": ["组卡 当前 迷星叫 ex pt 加成3", "组卡 100109 ex 挑战 60s", "组卡结果 <任务ID>"]
+      },
+      {
+        "icon": "♪",
+        "command": "组卡歌曲 / 组卡活动",
+        "aliases": ["deck-songs", "deck-events", "组卡结果", "组卡查询"],
+        "desc": "搜索 Haneoka 组卡数据集支持的歌曲 ID/难度或当前活动与挑战曲列表，或按任务 ID 查询已提交的组卡结果。",
+        "examples": ["组卡歌曲 迷星叫", "组卡活动", "组卡结果 <任务ID>"]
       }
     ]
   },
@@ -165,12 +223,64 @@
         "command": "帮助",
         "aliases": ["help", "说明", "說明"],
         "wide": true,
-        "desc": "查看本使用指南。",
-        "examples": ["帮助", "help"]
+        "desc": "查看本使用指南。在任意指令后加 help 可单独查看该指令的文字说明，例如「查榜 help」。",
+        "examples": ["帮助", "help", "查榜 help"]
+      }
+    ]
+  },
+  {
+    "title": "Haruki 兼容写法",
+    "sub": "世界计划 bot 用户的常用指令",
+    "accent": "#8F57B6",
+    "items": [
+      {
+        "icon": "◈",
+        "command": "个人信息",
+        "aliases": ["个人中心", "個人信息", "profile"],
+        "desc": "等价于查资料：玩家综合资料卡。",
+        "examples": ["个人信息", "jp 个人信息 123456789"]
+      },
+      {
+        "icon": "♪",
+        "command": "查bpm",
+        "aliases": ["打歌进度", "打歌信息", "progress"],
+        "desc": "查bpm 打开歌曲详情（BPM、时长与难度都在其中）；打歌进度 打开存档打歌统计。",
+        "examples": ["查bpm 迷星叫", "打歌进度"]
+      },
+      {
+        "icon": "▣",
+        "command": "卡牌列表",
+        "aliases": ["cards", "card-list"],
+        "desc": "等价于查卡：不带关键词时浏览最新卡牌。",
+        "examples": ["卡牌列表", "卡牌列表 高松灯"]
+      },
+      {
+        "icon": "★",
+        "command": "sk线",
+        "aliases": ["榜线", "查榜", "查线"],
+        "desc": "活动榜线。名次支持 1-10 区间、1k / 1w 与 #1，也可空格分隔，最多 100 个；不填时显示常用档位。",
+        "examples": ["sk线 4", "sk线 4 1-10,20,1k"]
+      },
+      {
+        "icon": "✦",
+        "command": "挑战组卡",
+        "aliases": ["挑戰組卡", "deck-challenge"],
+        "desc": "默认按挑战曲冲榜；不写歌曲时，本期只有一首挑战曲会自动选中。",
+        "examples": ["挑战组卡 当前", "挑战组卡 100109 ex"]
+      },
+      {
+        "icon": "◆",
+        "command": "长草组卡",
+        "aliases": ["長草組卡", "综合力组卡", "deck-power"],
+        "desc": "默认按综合力最高组卡，不需要歌曲。",
+        "examples": ["长草组卡", "长草组卡 无支援"]
       }
     ]
   }
 ] %}
+
+{# 邦多利不适用：世界计划专属的 MASTER / APPEND 谱面、烤森（MySekai）、5v5、3D 服装、
+   PJSK Rating / B30、箱活 mnr1 等玩法与数据本游戏没有对应物，指令不会提供。 #}
 
 {% block styles %}
   /* ---- MD3 Hero ---- */
@@ -292,6 +402,7 @@
   <div class="tip"><span class="tip-dot"></span><p>列表不分页；<span class="cmd-code">查歌</span> / <span class="cmd-code">查卡</span> 不带关键词只展示最近 20 条，输入关键词即可搜索全部内容。</p></div>
   <div class="tip"><span class="tip-dot"></span><p>单条结果直接出图：<span class="cmd-code">查贴纸</span>、<span class="cmd-code">查漫画</span>、<span class="cmd-code">查曲绘</span>、<span class="cmd-code">card</span> / <span class="cmd-code">scard</span>。</p></div>
   <div class="tip"><span class="tip-dot"></span><p>谱面时间从下往上、从左往右读；列数随歌曲长度自动增加，整首谱面始终在一张图里。</p></div>
+  <div class="tip"><span class="tip-dot"></span><p>世界计划专属玩法在邦多利<b>不适用</b>：MASTER / APPEND 谱面、烤森（MySekai）、5v5、3D 服装、PJSK Rating / B30、箱活 <span class="cmd-code">mnr1</span>。发送 <span class="cmd-code">ma</span> / <span class="cmd-code">apd</span> 会提示不支持，不会静默当成 EX。</p></div>
 </div>
 
 <div class="credit-strip">

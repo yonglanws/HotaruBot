@@ -10,7 +10,7 @@ import difflib
 import re
 import unicodedata
 from collections.abc import Iterable, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 PAGE_RE = re.compile(
@@ -67,6 +67,22 @@ class Resolved:
     pages: int = 1
     suggestions: list[Any] = field(default_factory=list)
     exact: bool = False
+    # Rows dropped by cap_items(); the page prints a "too many results" hint.
+    overflow: int = 0
+
+
+def cap_items(resolved: Resolved, limit: int) -> Resolved:
+    """Returns ``resolved`` with at most ``limit`` rows.
+
+    Every list is one image and the render service rejects bodies over 32 MiB,
+    so a broad keyword must not push the whole table into a single page. The
+    total is left untouched so the page can still say how many matched.
+    """
+    if limit <= 0 or resolved.mode != "list" or len(resolved.items) <= limit:
+        return resolved
+    return replace(
+        resolved, items=list(resolved.items[:limit]), overflow=len(resolved.items) - limit
+    )
 
 
 def _display_id(item: Any) -> str:

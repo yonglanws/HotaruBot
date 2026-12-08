@@ -7,6 +7,7 @@ import base64
 import json
 import logging
 import os
+import re
 import time
 import uuid
 from collections.abc import Callable
@@ -18,6 +19,7 @@ import aiohttp
 from jinja2 import Environment, FileSystemLoader, select_autoescape
 
 from .assets import is_public_http_url
+from .icons import icon_class, icon_css_for
 
 logger = logging.getLogger("astrbot")
 
@@ -36,6 +38,10 @@ MIN_VIEWPORT_HEIGHT = 200
 FONT_FAMILY = "NotoSansSCEmbedded"
 FONT_B64_FILE = "noto-subset.b64.txt"
 
+# Icon classes the markup may reference; the matching rules are injected once
+# per page (see icons.icon_css_for).
+ICON_CLASS_RE = re.compile(r"\bbdon-ic-[a-z0-9-]+\b")
+
 
 def _load_font_face(package_dir: Path) -> str:
     """Reads the bundled font's base64 payload; empty when it has not been built."""
@@ -52,6 +58,22 @@ def _load_font_face(package_dir: Path) -> str:
     return ""
 
 
+def _inject_style(html: str, rule: str) -> str:
+    """Inserts a ``<style>`` rule before ``</head>`` (or at the top of the body).
+
+    Matching runs on the original string: ``html.lower()`` can change the length
+    (e.g. U+0130 lowercases to two code points), so an index taken from the
+    lowered copy would cut ``</head>`` apart.
+    """
+    match = re.search(r"</head\s*>", html, re.IGNORECASE)
+    if match is None:
+        match = re.search(r"<body\b", html, re.IGNORECASE)
+    if match is None:
+        return rule + html
+    index = match.start()
+    return html[:index] + rule + html[index:]
+
+
 def _inject_font_face(html: str, payload: str) -> str:
     """Prepends an ``@font-face`` rule so the page renders with Noto Sans SC.
 
@@ -64,13 +86,23 @@ def _inject_font_face(html: str, payload: str) -> str:
         f"src:url(data:font/woff2;base64,{payload}) format('woff2');"
         f"font-weight:100 900;font-style:normal;font-display:block}}</style>"
     )
-    lowered = html.lower()
-    index = lowered.find("</head>")
-    if index == -1:
-        index = lowered.find("<body")
-    if index == -1:
-        return rule + html
-    return html[:index] + rule + html[index:]
+    return _inject_style(html, rule)
+
+
+def _inject_icons(html: str) -> str:
+    """Adds one CSS rule per icon class the page references.
+
+    The markup only carries class names, so each icon payload appears exactly
+    once no matter how many rows use it — a 20-card list page used to inline
+    the same two icons 40 times.
+    """
+    classes = set(ICON_CLASS_RE.findall(html))
+    if not classes:
+        return html
+    css = icon_css_for(classes)
+    if not css:
+        return html
+    return _inject_style(html, f"<style>{css}</style>")
 
 
 class RenderError(RuntimeError):
@@ -100,6 +132,9 @@ def build_environment(template_dir: Path) -> Environment:
     )
     env.filters["num"] = _num_filter
     env.filters["pct"] = _pct_filter
+    # Maps an icon data URI to its CSS class so the markup can reference an icon
+    # without repeating its payload; PageRenderer injects the rules afterwards.
+    env.filters["icon_class"] = icon_class
     return env
 
 
@@ -165,11 +200,13 @@ class RenderService:
             "Content-Type": "application/json",
             "Accept": "image/png,image/jpeg,application/json",
         }
-        urls = [f"{self.endpoint}/text2img/generate", f"{self.endpoint}/html"]
-        # Also accept an endpoint that already names the t2i route, which is how
-        # AstrBot's own t2i_endpoint is often written.
-        if self.endpoint.rstrip("/").endswith("/text2img"):
-            urls.insert(0, f"{self.endpoint}/generate")
+        # The t2i service serves POST /text2img/generate, but AstrBot's
+        # t2i_endpoint is often written with that suffix already. Appending the
+        # prefix again would only produce dead URLs, so branch on the shape.
+        if self.endpoint.endswith("/text2img"):
+            urls = [f"{self.endpoint}/generate"]
+        else:
+            urls = [f"{self.endpoint}/text2img/generate", f"{self.endpoint}/html"]
         last_error: Exception | None = None
         session = self._get_session()
         for url in urls:
@@ -249,7 +286,13 @@ class RenderService:
         return "image/png"
 
     def _save(self, data: bytes, content_type: str) -> Path:
-        extension = ".jpg" if "jpeg" in content_type or "jpg" in content_type else ".png"
+        lowered = content_type.lower()
+        if "jpeg" in lowered or "jpg" in lowered:
+            extension = ".jpg"
+        elif "webp" in lowered:
+            extension = ".webp"
+        else:
+            extension = ".png"
         name = f"bdon-{time.strftime('%Y%m%d-%H%M%S')}-{uuid.uuid4().hex[:8]}{extension}"
         path = self.output_dir / name
         path.write_bytes(data)
@@ -375,21 +418,24 @@ class AstrBotRenderService:
                     return_url=False,
                     options=self._options(width, image_type, quality, candidate),
                 )
-            except TimeoutError as exc:
-                logger.warning(
-                    "[bdon] AstrBot built-in html_render timed out at scale %s: %s",
-                    candidate,
-                    exc,
+            except Exception as exc:  # noqa: BLE001 - classified below
+                timed_out = isinstance(exc, TimeoutError) or type(exc).__name__.endswith(
+                    "TimeoutError"
                 )
-                raise RenderError(f"AstrBot 内置生图超时：{exc}") from exc
-            except Exception as exc:  # noqa: BLE001 - try the next lower scale
-                if type(exc).__name__.endswith("TimeoutError"):
+                if timed_out:
+                    # A timeout used to raise straight away, so a slow built-in
+                    # backend never reached the configured fallback service. The
+                    # fallback has its own timeout; only if it also fails does the
+                    # user see the timeout error.
                     logger.warning(
                         "[bdon] AstrBot built-in html_render timed out at scale %s: %s",
                         candidate,
                         exc,
                     )
-                    raise RenderError(f"AstrBot 内置生图超时：{exc}") from exc
+                    if self.fallback is None:
+                        raise RenderError(f"AstrBot 内置生图超时：{exc}") from exc
+                    last_error = exc
+                    break
                 last_error = exc
                 logger.warning(
                     "[bdon] AstrBot built-in html_render failed at scale %s: %s",
@@ -449,6 +495,15 @@ class PageRenderer:
     def font_face(self) -> str:
         if self._font_face is None:
             self._font_face = _load_font_face(self._font_package_dir)
+            if not self._font_face:
+                # A missing subset silently turns every CJK glyph into tofu, so
+                # this must be visible in the log. Run tests/build_font.py in the
+                # plugin directory to regenerate res/noto-subset.b64.txt.
+                logger.warning(
+                    "[bdon] embedded font payload not found under %s; pages will "
+                    "fall back to system fonts and may show missing glyphs",
+                    self._font_package_dir,
+                )
         return self._font_face
 
     @font_face.setter
@@ -483,7 +538,10 @@ class PageRenderer:
         quality: int = 90,
         scale: str | None = None,
     ) -> str | Path:
-        html = self.html(template_name, context)
+        # Jinja rendering is pure CPU and can take ~190 ms on a large page, so it
+        # runs off the event loop; the environment is only read here.
+        html = await asyncio.to_thread(self.html, template_name, context)
+        html = await asyncio.to_thread(_inject_icons, html)
         if self.font_face:
             html = _inject_font_face(html, self.font_face)
         return await self.service.render(

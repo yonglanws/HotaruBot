@@ -360,6 +360,10 @@
     font-size:13.5px;font-weight:600;font-variant-numeric:tabular-nums;
   }
   /* ---------- rarity / attribute icons ---------- */
+  /* These render as <i> with a generated class (the base64 payload is injected
+     once per page by PageRenderer), so unlike an <img> they need an explicit
+     box; the generated rule supplies background-image and aspect-ratio. */
+  i.attr-icon,i.rate-icon,i.rarity-mark,i.draw-attr-icon{display:block}
   .rarity-mark{
     position:absolute;right:7px;bottom:7px;z-index:2;
     height:30px;width:auto;display:block;
@@ -576,12 +580,27 @@
   }
   .footer b{color:var(--muted);font-weight:600}
   .footer .right{white-space:nowrap}
+  /* Shown when a list hit more rows than one image may draw. */
+  .overflow-note{
+    margin-top:14px;padding:10px 14px;border-radius:var(--radius-md);
+    background:var(--warning-soft);color:var(--warning-deep);
+    border:1px solid color-mix(in srgb,var(--warning) 24%, #ffffff);
+    font-size:14.5px;line-height:1.5;
+  }
+  .overflow-note b{font-weight:700}
   {% block styles %}{% endblock %}
 </style>
 </head>
 <body>
 <div class="page">
   {% block content %}{% endblock %}
+
+  {% if resolved is defined and resolved.overflow %}
+  <div class="overflow-note">
+    结果过多：共匹配 <b>{{ resolved.total }}</b> 条，仅展示前 <b>{{ resolved.items | length }}</b> 条。
+    请补充关键词缩小范围。
+  </div>
+  {% endif %}
 
   <footer class="footer">
     {% block footer %}

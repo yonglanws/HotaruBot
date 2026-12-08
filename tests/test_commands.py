@@ -147,6 +147,105 @@ def test_command_re_covers_all_aliases() -> None:
         assert res == [] and not ev.stopped, non_cmd
 
 
+def test_haruki_compat_aliases() -> None:
+    """Haruki's alias-only commands route to the pages we already have."""
+    new_aliases = {
+        "查bpm": "song",
+        "卡牌列表": "card",
+        "cards": "card",
+        "card-list": "card",
+        "个人信息": "profile",
+        "個人信息": "profile",
+        "个人中心": "profile",
+        "個人中心": "profile",
+        "打歌进度": "song_progress",
+        "打歌進度": "song_progress",
+        "打歌信息": "song_progress",
+        "progress": "song_progress",
+    }
+    for alias, kind in new_aliases.items():
+        assert constants.COMMAND_ALIASES.get(alias) == kind, alias
+        # Every alias reuses a registered page; no new handler was added.
+        assert kind in constants.KIND_COMMANDS, kind
+
+    cases = {
+        "查bpm 迷星叫": ("查bpm", "迷星叫", "song"),
+        # The handler falls back to the lowercased command for ASCII letters.
+        "查BPM 迷星叫": ("查BPM", "迷星叫", "song"),
+        "卡牌列表": ("卡牌列表", "", "card"),
+        "cards": ("cards", "", "card"),
+        "card-list 64": ("card-list", "64", "card"),
+        "个人信息": ("个人信息", "", "profile"),
+        "jp 个人信息 123456789": ("个人信息", "123456789", "profile"),
+        "个人中心": ("个人中心", "", "profile"),
+        "打歌进度": ("打歌进度", "", "song_progress"),
+        "progress": ("progress", "", "song_progress"),
+    }
+    for raw, expected in cases.items():
+        match = plugin_main.COMMAND_RE.match(raw)
+        assert match is not None, raw
+        cmd = match.group("cmd") or ""
+        kind = constants.COMMAND_ALIASES.get(cmd) or constants.COMMAND_ALIASES.get(
+            cmd.lower()
+        )
+        actual = (cmd, (match.group("args") or "").strip(), kind)
+        assert actual == expected, (raw, actual, expected)
+
+    # Longer existing commands still win over the new prefixes.
+    for raw, expected in {
+        "查个人信息 21119987976": "查个人信息",
+        "查卡牌 64": "查卡牌",
+        "查歌曲进度": "查歌曲进度",
+    }.items():
+        match = plugin_main.COMMAND_RE.match(raw)
+        assert match is not None, raw
+        assert match.group("cmd") == expected, raw
+
+
+def test_haruki_aliases_round_two() -> None:
+    """sk线 plus the two deck variants that needed a default goal."""
+    new_aliases = {
+        "sk线": "ranking",
+        "sk線": "ranking",
+        "挑战组卡": "deck_challenge",
+        "挑戰組卡": "deck_challenge",
+        "deck-challenge": "deck_challenge",
+        "长草组卡": "deck_power",
+        "長草組卡": "deck_power",
+        "综合力组卡": "deck_power",
+        "deck-power": "deck_power",
+    }
+    for alias, kind in new_aliases.items():
+        assert constants.COMMAND_ALIASES.get(alias) == kind, alias
+        assert kind in constants.KIND_LABELS, kind
+        assert kind in constants.KIND_COMMANDS, kind
+
+    cases = {
+        "sk线 4": ("sk线", "4", "ranking"),
+        "SK线 4 1-10": ("SK线", "4 1-10", "ranking"),
+        "挑战组卡": ("挑战组卡", "", "deck_challenge"),
+        "挑战组卡 当前 100109 ex": ("挑战组卡", "当前 100109 ex", "deck_challenge"),
+        "长草组卡": ("长草组卡", "", "deck_power"),
+        "jp 长草组卡 无支援": ("长草组卡", "无支援", "deck_power"),
+    }
+    for raw, expected in cases.items():
+        match = plugin_main.COMMAND_RE.match(raw)
+        assert match is not None, raw
+        cmd = match.group("cmd") or ""
+        kind = constants.COMMAND_ALIASES.get(cmd) or constants.COMMAND_ALIASES.get(
+            cmd.lower()
+        )
+        actual = (cmd, (match.group("args") or "").strip(), kind)
+        assert actual == expected, (raw, actual, expected)
+
+    # The shorter 组卡 must not steal the longer variant, and a bare "sk" must
+    # not match at all.
+    match = plugin_main.COMMAND_RE.match("组卡 当前 迷星叫 ex")
+    assert match is not None and match.group("cmd") == "组卡"
+    for non_cmd in ("sk", "skl", "sk 4", "今天sk线真不错".replace("sk线", "sk")):
+        assert plugin_main.COMMAND_RE.match(non_cmd) is None, non_cmd
+
+
 def test_catalog_subkinds() -> None:
     expected = {
         "歌": "song",
