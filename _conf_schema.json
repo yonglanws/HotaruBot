@@ -142,6 +142,12 @@
     "slider": { "min": 3, "max": 120, "step": 1 },
     "hint": "单次 ournotes-cloud 请求超时；导入存档与组卡建议不低于 15 秒。"
   },
+  "ranking_show_names": {
+    "description": "榜线图显示玩家名",
+    "type": "bool",
+    "default": false,
+    "hint": "默认关闭：榜线图只显示档位与点数。开启后，榜线服务不可用时的实时快照才会在点数下方显示玩家名；当前线采样本身不含玩家名。"
+  },
   "invite_base": {
     "description": "存档授权邀请链接前缀",
     "type": "string",

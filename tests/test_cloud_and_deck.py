@@ -369,7 +369,8 @@ def test_plugin_cloud_handlers(tmp_path):
         assert res[0][0] == "plain" and "27 张" in res[0][1]
 
         _, res = await run_cmd("查榜 4")
-        assert res[0][0] == "plain" and "123,456" in res[0][1]
+        # X-04: 查榜 renders ranking.html; the stubbed html_render returns a path.
+        assert res[0][0] == "image"
 
         _, res = await run_cmd("公告")
         assert res[0][0] == "plain" and "维护通知" in res[0][1]
