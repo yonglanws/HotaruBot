@@ -136,6 +136,14 @@ HELP_TEXT: dict[str, str] = {
         "例：{prefix}查榜 4\n"
         "例：{prefix}查榜 4 1-10,20,1k"
     ),
+    "ranking_history": (
+        "【榜线历史】活动榜线曲线摘要\n"
+        "用法：{prefix}榜线历史 <活动ID> [名次] [5m|1h|1d]\n"
+        "名次写法同查榜；不填名次显示常用档位，不填粒度默认 1h。\n"
+        "输出覆盖率、采样断档、首末点数与变化；没有历史服务时会提示改用查榜。\n"
+        "例：{prefix}榜线历史 42 100 1h\n"
+        "例：{prefix}榜线历史 42 1-10 5m"
+    ),
     "announcements": (
         "【公告】游戏公告\n"
         "用法：{prefix}公告 [ALL|OPENING_EVENTS|BUG]\n"

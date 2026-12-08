@@ -294,6 +294,9 @@ def test_plugin_cloud_handlers(tmp_path):
         async def import_save(self, binding_id: int):
             return {"name": "Tomori", "accountId": "21111111111", "memberCardCount": 27, "supportCardCount": 4, "sha256": "abcdef1234567890"}
 
+        async def ranking_line(self, region: str, event_id: int, ranks: str = "1,10,100"):
+            return {"tiers": [{"rank": 1, "score": 123456}]}
+
         async def event_ranking(self, region: str, event_id: int, ranks: str = "1,10,100"):
             return {"ranking": [{"rank": 1, "point": 123456, "profile": {"name": "Tomori"}}]}
 
@@ -366,7 +369,7 @@ def test_plugin_cloud_handlers(tmp_path):
         assert res[0][0] == "plain" and "27 张" in res[0][1]
 
         _, res = await run_cmd("查榜 4")
-        assert res[0][0] == "plain" and "123456" in res[0][1]
+        assert res[0][0] == "plain" and "123,456" in res[0][1]
 
         _, res = await run_cmd("公告")
         assert res[0][0] == "plain" and "维护通知" in res[0][1]

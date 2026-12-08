@@ -84,9 +84,15 @@ class _FakeEvent:
 class _FakeCloud:
     def __init__(self) -> None:
         self.calls: list[tuple[str, int, str]] = []
+        self.snapshot_calls: list[tuple[str, int, str]] = []
+
+    async def ranking_line(self, region: str, event_id: int, ranks: str = "1,10,100"):
+        self.calls.append((region, event_id, ranks))
+        wanted = [int(v) for v in ranks.split(",") if v]
+        return {"tiers": [{"rank": rank, "score": 1000 - rank} for rank in wanted]}
 
     async def event_ranking(self, region: str, event_id: int, ranks: str = "1,10,100"):
-        self.calls.append((region, event_id, ranks))
+        self.snapshot_calls.append((region, event_id, ranks))
         wanted = [int(v) for v in ranks.split(",") if v]
         return {
             "ranking": [
