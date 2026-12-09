@@ -38,6 +38,18 @@
     "slider": { "min": 20, "max": 300, "step": 5 },
     "hint": "长列表或 2D 谱面大图渲染耗时较长，如频繁超时可适当调高。"
   },
+  "render_metrics_enabled": {
+    "description": "启用本机渲染指标（Prometheus）",
+    "type": "bool",
+    "default": false,
+    "hint": "默认关闭。仅在 IPv4 回环地址提供 GET /metrics，导出渲染结果计数、耗时与缓存统计；不包含用户或请求内容。重载插件后生效。"
+  },
+  "render_metrics_port": {
+    "description": "本机渲染指标端口",
+    "type": "int",
+    "default": 9469,
+    "hint": "开启 render_metrics_enabled 后，抓取 http://127.0.0.1:<端口>/metrics（1–65535，默认 9469）。Prometheus 需在同一主机的同一网络命名空间；不要映射到公网。"
+  },
   "image_timeout": {
     "description": "原图与谱面 JSON 下载超时（秒）",
     "type": "int",

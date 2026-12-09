@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import asyncio
 import importlib
+import io
 import json
 import logging
 import sys
+import threading
 import types
 from pathlib import Path
 from typing import Any
@@ -139,6 +141,9 @@ def test_bdon_pools_sessions_across_plugin_masterdata_render_and_closes_on_termi
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _FakeSession.created.clear()
+    with PILImage.new("RGB", (12, 8)) as image, io.BytesIO() as output:
+        image.save(output, "PNG")
+        png = output.getvalue()
 
     def make_session(*args, **kwargs):
         sess = _FakeSession(**kwargs)
@@ -152,7 +157,7 @@ def test_bdon_pools_sessions_across_plugin_masterdata_render_and_closes_on_termi
                 )
             if url == "https://cdn.example.com/out.png":
                 return _FakeResponse(
-                    status=200, body=b"\x89PNG\r\n\x1a\n", headers={"Content-Type": "image/png"}
+                    status=200, body=png, headers={"Content-Type": "image/png"}
                 )
             return _FakeResponse(status=200, body=b'{"ok":true}')
 
@@ -297,7 +302,7 @@ def test_bdon_lazy_font_cycle_break_and_tracked_close_tasks(tmp_path: Path):
     from astrbot_plugin_bdon.bdon import aliases as bdon_aliases
     from astrbot_plugin_bdon.bdon import icons as bdon_icons
     from astrbot_plugin_bdon.bdon.masterdata import MasterDataManager
-    from astrbot_plugin_bdon.bdon.render import AstrBotRenderService, PageRenderer
+    from astrbot_plugin_bdon.bdon.render import AstrBotRenderService
 
     async def scenario() -> None:
         plugin = plugin_main.BdonPlugin(
@@ -305,7 +310,7 @@ def test_bdon_lazy_font_cycle_break_and_tracked_close_tasks(tmp_path: Path):
             config={"auto_sync": False, "sync_on_startup": False},
         )
         # Lazy initialization must NOT read the ~1.1 MB font or build Jinja env during __init__.
-        assert plugin.renderer._font_face is None
+        assert not plugin.renderer._font_files
         assert plugin.renderer._env is None
         assert plugin.renderer.service.render_func is not None
 
@@ -313,7 +318,7 @@ def test_bdon_lazy_font_cycle_break_and_tracked_close_tasks(tmp_path: Path):
         _ = plugin.renderer.env
         _ = plugin.renderer.font_face
         assert plugin.renderer._env is not None
-        assert plugin.renderer._font_face is not None
+        assert plugin.renderer._font_files
 
         # Exercise module caches so we verify terminate() clears them.
         _ = bdon_aliases.all_aliases()
@@ -333,11 +338,93 @@ def test_bdon_lazy_font_cycle_break_and_tracked_close_tasks(tmp_path: Path):
         service_ref = plugin.renderer.service
         assert isinstance(service_ref, AstrBotRenderService)
         await plugin.terminate()
-        assert plugin.renderer._font_face is None
+        assert plugin.renderer._font_face is None and not plugin.renderer._font_files
         assert plugin.renderer._env is None
         assert plugin.renderer.service is None
         assert service_ref.render_func is None
         assert bdon_aliases._cache is None
-        assert bdon_icons._data_uri.cache_info().currsize == 0
+        assert bdon_icons._read_icon.cache_info().currsize == 0
+
+    asyncio.run(scenario())
+
+
+def test_profile_render_never_writes_a_non_image_response(tmp_path, monkeypatch):
+    monkeypatch.setattr(plugin_main, "_data_dir", lambda _name: tmp_path)
+    plugin = plugin_main.BdonPlugin(None, {"auto_sync": False, "profile_public_card_fallback": False})
+
+    class _Client:
+        async def card(self, *_args):
+            return b'{"_player":{"synthetic":true}}'
+
+    async def run():
+        try:
+            assert await plugin._profile_background(_Client(), "tw", "20000000000") == ""
+            assert not list(plugin.profile_card_dir.iterdir())
+        finally:
+            await plugin.terminate()
+
+    asyncio.run(run())
+
+
+def test_detail_render_misses_immediately_after_masterdata_promotion(tmp_path, monkeypatch):
+    from astrbot_plugin_bdon.bdon import masterdata
+
+    monkeypatch.setattr(plugin_main, "_data_dir", lambda _name: tmp_path / "plugin")
+    monkeypatch.setattr(masterdata, "ALL_TABLES", ("MasterLiveMusic",))
+    monkeypatch.setattr(masterdata, "REQUIRED_TABLES", ("MasterLiveMusic",))
+    plugin = plugin_main.BdonPlugin(None, {"auto_sync": False, "data_source_bases": ["https://fixture.invalid"]})
+    templates = tmp_path / "templates"
+    templates.mkdir()
+    (templates / "song_detail.html").write_text("<p>{{ item }}</p>", encoding="utf-8")
+    plugin.renderer._template_dir = templates
+    plugin.renderer.font_face = ""
+    output = tmp_path / "rendered.png"
+    with PILImage.new("RGB", (12, 8)) as image:
+        image.save(output, "PNG")
+    calls: list[str] = []
+    dataset_table = {"_allData": [{"_id": 1, "name": "old"}]}
+    metadata_read_threads: list[int] = []
+    event_loop_thread = threading.get_ident()
+    manager = plugin.manager
+    local_meta = manager.local_meta
+
+    async def fake_version(_region, **_kwargs):
+        return {"resource_version": "same", "manifest_sha256": "same"}
+
+    async def fake_download(_region, _table, **_kwargs):
+        return dataset_table, "", False
+
+    async def fake_render(_html, _data, *, return_url, options):
+        calls.append("render")
+        return str(output)
+
+    def record_meta_read(region):
+        metadata_read_threads.append(threading.get_ident())
+        return local_meta(region)
+
+    monkeypatch.setattr(manager, "_download_table_with_meta", fake_download)
+    monkeypatch.setattr(manager, "_remote_version", fake_version)
+    monkeypatch.setattr(manager, "local_meta", record_meta_read)
+    plugin.renderer.service.render_func = fake_render
+
+    async def scenario():
+        try:
+            assert await manager.sync_region("tw", force=True)
+            assert (await manager.get_dataset("tw")) is not None
+            context = {**plugin._base_context("tw", "simplified", "tw", "Fixture", "#abc"), "item": "unchanged display"}
+            for _ in range(2):
+                await plugin.renderer.render("song_detail.html", context)
+            assert len(calls) == 1
+            dataset_table["_allData"][0]["name"] = "refreshed data"
+            assert await manager.sync_region("tw", force=True)
+            assert manager.read_table("tw", "MasterLiveMusic")[0]["name"] == "refreshed data"
+            await plugin.renderer.render("song_detail.html", context)
+            assert len(calls) == 2
+            assert not await manager.sync_region("tw")  # no new snapshot
+            await plugin.renderer.render("song_detail.html", context)
+            assert len(calls) == 2
+            assert event_loop_thread not in metadata_read_threads
+        finally:
+            await plugin.terminate()
 
     asyncio.run(scenario())

@@ -168,6 +168,9 @@ class MasterDataManager:
         # Bounded LRU cache keyed by (server key, script) to prevent keeping
         # up to 8 region x script MasterData datasets pinned in RAM simultaneously.
         self._datasets: OrderedDict[tuple[str, str], Dataset] = OrderedDict()
+        # Render-cache namespaces: a newly published set of tables need not
+        # change the remote resource/CDN version.
+        self._render_generations = dict.fromkeys(REGIONS, 0)
         self._dataset_locks: dict[tuple[str, str], asyncio.Lock] = {}
         self._sync_locks: dict[str, asyncio.Lock] = {
             key: asyncio.Lock() for key in REGIONS
@@ -311,12 +314,20 @@ class MasterDataManager:
             self._put_dataset(key, dataset)
             return dataset
 
+    def render_generation(self, region: str) -> int:
+        """In-memory namespace for pages backed by this region's snapshot."""
+        return self._render_generations.get(region, 0)
+
     def invalidate(self, region: str | None = None) -> None:
         if region is None:
             self._datasets.clear()
+            for region in self._render_generations:
+                self._render_generations[region] += 1
             return
         for key in [item for item in self._datasets if item[0] == region]:
             self._datasets.pop(key, None)
+        if region in self._render_generations:
+            self._render_generations[region] += 1
 
     def _get_session(self) -> aiohttp.ClientSession:
         if self._session is None or self._session.closed:
@@ -617,6 +628,9 @@ class MasterDataManager:
             await asyncio.to_thread(
                 _promote_staged_tables, staging_dir, directory, staged_tables
             )
+            # Publish the new render namespace in the same event-loop turn as
+            # promotion, even if writing subsequent metadata fails.
+            self.invalidate(region)
         await asyncio.to_thread(_cleanup_dir, staging_dir)
 
         present_tables = sum(
@@ -647,11 +661,13 @@ class MasterDataManager:
             "failures": failures,
         }
         await asyncio.to_thread(_write_json_atomic, self.meta_path(region), meta)
+        if not staged_tables and meta["resource_version"] != (local_meta.get("resource_version") or ""):
+            # An asset-only release can update what a stable CDN URL displays.
+            self._render_generations[region] += 1
         if github_probe is not None and not failures:
             await self._persist_repo_meta(github_probe)
 
         if staged_tables:
-            self.invalidate(region)
             logger.info(
                 "[bdon] synced %s masterdata in %.1fs (%d updated, %d/%d tables)",
                 profile.label,
