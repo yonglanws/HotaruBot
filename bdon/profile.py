@@ -245,6 +245,7 @@ class ProfileBundle:
     deck: EventDeck | None
     fetched_at: float
     avatar_id: int | None = None
+    event_id: int | None = None
 
 
 class _RateLimiter:
