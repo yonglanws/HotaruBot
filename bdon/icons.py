@@ -15,8 +15,13 @@ an icon URI they cannot map keep the plain ``<img>`` fallback.
 from __future__ import annotations
 
 import base64
+import hashlib
+import stat
 import struct
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
+from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
 
@@ -63,127 +68,176 @@ def _png_ratio(payload: bytes) -> float:
     return 1.0
 
 
-def _icon_path(stem: str) -> Path | None:
-    """Prefers the WebP build (``tests/build_icons.py``); falls back to PNG."""
+class IconURI(str):
+    """Data URI carrying its stable CSS identity across MasterData snapshots."""
+
+    def __new__(cls, uri: str, css_class: str) -> IconURI:
+        icon = super().__new__(cls, uri)
+        icon.css_class = css_class
+        return icon
+
+    def __getnewargs__(self) -> tuple[str, str]:
+        return str(self), self.css_class
+
+
+@dataclass(frozen=True)
+class IconSnapshot:
+    by_class: dict[str, tuple[IconURI, float]]
+    by_uri: dict[str, str]
+    version: str
+
+
+_ICON_SNAPSHOT: ContextVar[IconSnapshot | None] = ContextVar(
+    "bdon_icon_snapshot", default=None
+)
+_ICON_STEMS = {
+    f"{CLASS_PREFIX}attr-{value}": Path(_attribute_file(label)).stem
+    for value, (_, label, _) in ATTRIBUTES.items()
+}
+for _kind, _table in (("card", MEMBER_RARITIES), ("support", SUPPORT_RARITIES)):
+    for _value, (_label, _) in _table.items():
+        # 特殊 support cards have no correct mark of their own.
+        if _kind != "support" or _value != 10:
+            _ICON_STEMS[f"{CLASS_PREFIX}rarity-{_kind}-{_value}"] = Path(
+                _rarity_file(_kind, _label)
+            ).stem
+
+_IconSource = tuple[Path, int, int, int, int]
+
+
+def _icon_source(stem: str) -> _IconSource | None:
     for suffix in (".webp", ".png"):
         candidate = ICON_DIR / f"{stem}{suffix}"
-        if candidate.is_file():
-            return candidate
+        try:
+            info = candidate.stat()
+        except OSError:
+            continue
+        if stat.S_ISREG(info.st_mode) and info.st_size:
+            return (
+                candidate,
+                info.st_size,
+                info.st_mtime_ns,
+                info.st_ctime_ns,
+                info.st_ino,
+            )
     return None
 
 
 @lru_cache(maxsize=32)
-def _read_icon(path: str) -> tuple[str, float]:
-    """``(data URI, width/height)`` for one icon file; empty URI when missing."""
+def _read_icon(css_class: str, source: _IconSource) -> tuple[IconURI, float] | None:
+    path = source[0]
     try:
-        payload = Path(path).read_bytes()
+        payload = path.read_bytes()
     except OSError:
-        return "", 1.0
-    mime = "image/webp" if path.lower().endswith(".webp") else "image/png"
+        return None
+    if not payload:
+        return None
+    mime = "image/webp" if path.suffix == ".webp" else "image/png"
     encoded = base64.b64encode(payload).decode("ascii")
-    return f"data:{mime};base64,{encoded}", _png_ratio(payload)
+    return IconURI(f"data:{mime};base64,{encoded}", css_class), _png_ratio(payload)
 
 
-@lru_cache(maxsize=32)
-def _data_uri(path: str) -> str:
-    """Reads one icon as a ``data:image/png;base64,...`` URI (cached)."""
-    return _read_icon(path)[0]
+def _current_uri(css_class: str) -> str:
+    snapshot = _ICON_SNAPSHOT.get()
+    if snapshot is not None:
+        entry = snapshot.by_class.get(css_class)
+    else:
+        stem = _ICON_STEMS.get(css_class)
+        source = _icon_source(stem) if stem else None
+        entry = _read_icon(css_class, source) if source else None
+    return entry[0] if entry else ""
 
 
 def rarity_icon(kind: str, rarity: int) -> str:
     """Data URI for one rarity mark; empty when the icon is not bundled."""
-    return _icon_entry(f"rarity-{kind}-{rarity}", kind, rarity)[1]
+    return _current_uri(f"{CLASS_PREFIX}rarity-{kind}-{rarity}")
 
 
 def attribute_icon(card_type: int) -> str:
     """Data URI for one attribute icon; empty when the icon is not bundled."""
-    return _icon_entry(f"attr-{card_type}", "attr", card_type)[1]
+    return _current_uri(f"{CLASS_PREFIX}attr-{card_type}")
 
 
-def _icon_entry(key: str, group: str, value: int) -> tuple[str, str, float]:
-    """``(css class, data URI, ratio)`` for one icon; class/URI empty if absent."""
-    if group == "attr":
-        entry = ATTRIBUTES.get(value)
-        path = _icon_path(_attribute_file(entry[1]).removesuffix(".png")) if entry else None
-    else:
-        table = MEMBER_RARITIES if group == "card" else SUPPORT_RARITIES
-        entry = table.get(value)
-        # 特殊 cards have no mark of their own; the published file is a plain R,
-        # which mislabels them, so they get no corner mark at all.
-        if not entry or (group == "support" and value == 10):
-            return "", "", 1.0
-        path = _icon_path(_rarity_file(group, entry[0]).removesuffix(".png"))
-    if path is None:
-        return "", "", 1.0
-    uri, ratio = _read_icon(str(path))
-    if not uri:
-        return "", "", 1.0
-    return f"{CLASS_PREFIX}{key}", uri, ratio
-
-
-@lru_cache(maxsize=1)
-def _icon_table() -> tuple[dict[str, tuple[str, float]], dict[str, str]]:
-    """``(class -> (uri, ratio), uri -> class)`` for every bundled icon."""
-    by_class: dict[str, tuple[str, float]] = {}
+@lru_cache(maxsize=2)
+def _build_snapshot(sources: tuple[tuple[str, _IconSource], ...]) -> IconSnapshot:
+    by_class: dict[str, tuple[IconURI, float]] = {}
     by_uri: dict[str, str] = {}
-    keys: list[tuple[str, str, int]] = [(f"attr-{t}", "attr", t) for t in ATTRIBUTES]
-    keys += [(f"rarity-card-{r}", "card", r) for r in MEMBER_RARITIES]
-    keys += [(f"rarity-support-{r}", "support", r) for r in SUPPORT_RARITIES]
-    for key, group, value in keys:
-        cls, uri, ratio = _icon_entry(key, group, value)
-        if not cls:
-            continue
-        by_class[cls] = (uri, ratio)
-        # Two entries can share one file; the first class wins for both.
-        by_uri.setdefault(uri, cls)
-    return by_class, by_uri
+    version = hashlib.blake2b(digest_size=16)
+    for css_class, source in sources:
+        entry = _read_icon(css_class, source)
+        if entry is not None:
+            by_class[css_class] = entry
+            uri, _ = entry
+            by_uri.setdefault(uri, css_class)
+            version.update(
+                css_class.encode("ascii") + b"\0" + uri.encode("ascii") + b"\0"
+            )
+    return IconSnapshot(by_class, by_uri, version.hexdigest())
+
+
+def icon_snapshot() -> IconSnapshot:
+    snapshot = _ICON_SNAPSHOT.get()
+    if snapshot is not None:
+        return snapshot
+    return _build_snapshot(
+        tuple(
+            (css_class, source)
+            for css_class, stem in _ICON_STEMS.items()
+            if (source := _icon_source(stem)) is not None
+        )
+    )
+
+
+@contextmanager
+def use_icon_snapshot(snapshot: IconSnapshot) -> Iterator[None]:
+    token = _ICON_SNAPSHOT.set(snapshot)
+    try:
+        yield
+    finally:
+        _ICON_SNAPSHOT.reset(token)
 
 
 def icon_class(uri: str) -> str:
     """CSS class for an icon data URI; empty when the URI is not a bundled icon."""
-    if not uri:
-        return ""
-    return _icon_table()[1].get(uri, "")
+    if isinstance(uri, IconURI):
+        # An already-built view can still carry the old URI after an asset
+        # update. Resolve its current bytes by role, not by the stale URI.
+        return uri.css_class
+    return icon_snapshot().by_uri.get(uri, "") if uri else ""
 
 
-def _rule(cls: str, uri: str, ratio: float) -> str:
+def _rule(selectors: str, uri: str, ratio: float) -> str:
     return (
-        f".{cls}{{background-image:url({uri});"
+        f"{selectors}{{background-image:url({uri});"
         f"background-size:contain;background-repeat:no-repeat;"
         f"background-position:center;aspect-ratio:{ratio:.4f}}}"
     )
 
 
 def icon_css_for(classes: Iterable[str]) -> str:
-    """Rules for just the named classes; unknown names are skipped.
-
-    A page normally uses two or three of the twelve icons, so emitting only
-    what the markup references keeps the style block small.
-    """
-    table = _icon_table()[0]
-    rules = []
-    for cls in sorted(set(classes)):
-        entry = table.get(cls)
+    """Rules for just the named classes; unknown names are skipped."""
+    table = icon_snapshot().by_class
+    grouped: dict[tuple[str, float], list[str]] = {}
+    for css_class in sorted(set(classes)):
+        entry = table.get(css_class)
         if entry is not None:
-            rules.append(_rule(cls, *entry))
-    return "".join(rules)
+            grouped.setdefault(entry, []).append(f".{css_class}")
+    return "".join(
+        _rule(",".join(selectors), *entry) for entry, selectors in grouped.items()
+    )
 
 
 def icon_css() -> str:
-    """One rule per icon, so each payload appears exactly once per page.
-
-    ``aspect-ratio`` keeps ``width:auto`` elements (the rarity corner marks)
-    at the icon's real proportions, which a background image cannot do on its
-    own.
-    """
-    return icon_css_for(_icon_table()[0])
+    """One rule per distinct payload, with the icon's intrinsic aspect ratio."""
+    snapshot = icon_snapshot()
+    with use_icon_snapshot(snapshot):
+        return icon_css_for(snapshot.by_class)
 
 
 def clear_cache() -> None:
     """Clear cached icon data URIs on plugin unload/reload."""
-    _data_uri.cache_clear()
     _read_icon.cache_clear()
-    _icon_table.cache_clear()
+    _build_snapshot.cache_clear()
 
 
 def available_icons() -> dict[str, bool]:

@@ -581,46 +581,76 @@ def now_label(timezone_name: str = "UTC") -> str:
     return f"{current.strftime('%Y-%m-%d %H:%M')} (UTC{sign}{abs(hours)})"
 
 
-# Re-encoding the same card page costs 27-54 ms of PIL work per profile render.
-# Cache the finished data URI by content digest (M2); eight entries are enough
-# for the pages a bot is likely to show back-to-back and cap the retained
-# strings at a few MB.
-_CARD_URI_CACHE: OrderedDict[str, str] = OrderedDict()
+# M2 retains only validated image data URIs and content digests, never input
+# bytes or any player/save structures. Age is measured from encoding, not hits.
+_CARD_URI_CACHE: OrderedDict[bytes, tuple[float, str]] = OrderedDict()
 _CARD_URI_CACHE_LIMIT = 8
+_CARD_URI_CACHE_MAX_BYTES = 4 * 1024 * 1024
+_CARD_URI_CACHE_TTL = 600.0
 _CARD_URI_LOCK = threading.Lock()
 
 
-def card_data_uri(raw: bytes) -> str:
-    """Embeds the card page in the page HTML.
-
-    The t2i service renders a detached document and cannot read a local file,
-    so the background has to travel inside the HTML.  Re-encoding the 1224x688
-    PNG as JPEG keeps the payload around a fifth of its size without visible
-    loss at chat scale.
-    """
-    digest = hashlib.blake2b(raw, digest_size=16).hexdigest()
+def clear_card_uri_cache() -> None:
     with _CARD_URI_LOCK:
+        _CARD_URI_CACHE.clear()
+
+
+def _card_image_mime(raw: bytes) -> str:
+    if raw.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "image/png"
+    if raw.startswith(b"\xff\xd8\xff"):
+        return "image/jpeg"
+    if raw.startswith(b"RIFF") and raw[8:12] == b"WEBP":
+        return "image/webp"
+    return ""
+
+
+def _encode_card_uri(raw: bytes, mime: str) -> str:
+    try:
+        from PIL import Image
+    except ImportError:
+        return f"data:{mime};base64," + base64.b64encode(raw).decode("ascii")
+
+    try:
+        with Image.open(io.BytesIO(raw)) as image, io.BytesIO() as output:
+            image.load()
+            try:
+                with image.convert("RGB") as converted:
+                    if converted.size == PROFILE_CARD_SIZE:
+                        converted.save(output, "JPEG", quality=90, optimize=True)
+                    else:
+                        with converted.resize(PROFILE_CARD_SIZE, Image.Resampling.LANCZOS) as resized:
+                            resized.save(output, "JPEG", quality=90, optimize=True)
+            except (OSError, KeyError, ValueError):
+                return f"data:{mime};base64," + base64.b64encode(raw).decode("ascii")
+            return "data:image/jpeg;base64," + base64.b64encode(output.getvalue()).decode("ascii")
+    except (OSError, ValueError, Image.DecompressionBombError):
+        return ""
+
+
+def card_data_uri(raw: bytes) -> str:
+    """Encode the profile-card image for detached HTML; do not retain raw bytes."""
+    mime = _card_image_mime(raw)
+    if not mime:
+        return ""
+    digest = hashlib.blake2b(raw, digest_size=16).digest()
+    with _CARD_URI_LOCK:
+        now = time.monotonic()
+        for key, (expires_at, _) in list(_CARD_URI_CACHE.items()):
+            if expires_at <= now:
+                del _CARD_URI_CACHE[key]
         cached = _CARD_URI_CACHE.get(digest)
         if cached is not None:
             _CARD_URI_CACHE.move_to_end(digest)
-            return cached
-    try:
-        from PIL import Image
-
-        with Image.open(io.BytesIO(raw)) as image:
-            converted = image.convert("RGB")
-            if converted.size != PROFILE_CARD_SIZE:
-                converted = converted.resize(PROFILE_CARD_SIZE, Image.LANCZOS)
-            buffer = io.BytesIO()
-            converted.save(buffer, "JPEG", quality=90, optimize=True)
-            value = "data:image/jpeg;base64," + base64.b64encode(
-                buffer.getvalue()
-            ).decode("ascii")
-    except Exception:  # noqa: BLE001 - a heavy PNG still renders
-        value = "data:image/png;base64," + base64.b64encode(raw).decode("ascii")
+            return cached[1]
+    value = _encode_card_uri(raw, mime)
+    if not value or len(value) > _CARD_URI_CACHE_MAX_BYTES:
+        return value
     with _CARD_URI_LOCK:
-        _CARD_URI_CACHE[digest] = value
+        _CARD_URI_CACHE[digest] = (time.monotonic() + _CARD_URI_CACHE_TTL, value)
         _CARD_URI_CACHE.move_to_end(digest)
-        while len(_CARD_URI_CACHE) > _CARD_URI_CACHE_LIMIT:
-            _CARD_URI_CACHE.popitem(last=False)
+        retained = sum(len(uri) for _, uri in _CARD_URI_CACHE.values())
+        while len(_CARD_URI_CACHE) > _CARD_URI_CACHE_LIMIT or retained > _CARD_URI_CACHE_MAX_BYTES:
+            _, (_, evicted) = _CARD_URI_CACHE.popitem(last=False)
+            retained -= len(evicted)
     return value

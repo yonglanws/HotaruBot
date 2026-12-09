@@ -119,6 +119,7 @@ from .bdon.profile import (
     SAVE_SERVERS,
     SaveBinding,
     card_data_uri,
+    clear_card_uri_cache,
     format_timestamp,
     infer_profile_region,
     now_label,
@@ -126,6 +127,7 @@ from .bdon.profile import (
     validate_profile_id,
 )
 from .bdon.render import AstrBotRenderService, PageRenderer, RenderError, RenderService
+from .bdon.render_metrics import DEFAULT_METRICS_PORT, MetricsExporter
 from .bdon.save import (
     DIFFICULTY_ORDER,
     SaveError,
@@ -408,13 +410,13 @@ class BdonPlugin(Star):
                 getattr(self, "html_render", None),
                 fallback=fallback_service,
                 timeout=_as_int(self.config.get("render_timeout"), 120),
+                output_dir=self.data_dir / "renders",
             ),
         )
-        # Render cache invalidation: the page key includes the region/script and
-        # the local MasterData resource_version, so a sync makes detail pages
-        # miss instead of serving stale rows (X-07 M1).
         self.renderer.version_provider = self._render_version
-        self._render_versions: dict[str, tuple[float, str]] = {}
+        self._metrics_exporter: MetricsExporter | None = None
+        if self.config.get("render_metrics_enabled") is True:
+            self._metrics_exporter = MetricsExporter(self.renderer.metrics_text)
         self._startup_task: asyncio.Task[Any] | None = None
         self._poll_task: asyncio.Task[Any] | None = None
         self._daily_task: asyncio.Task[Any] | None = None
@@ -469,6 +471,12 @@ class BdonPlugin(Star):
 
     # -- lifecycle -------------------------------------------------------------
     async def initialize(self) -> None:
+        if self._metrics_exporter is not None:
+            port = _as_int(self.config.get("render_metrics_port"), DEFAULT_METRICS_PORT)
+            try:
+                await self._metrics_exporter.start(port)
+            except (OSError, ValueError):
+                logger.warning("[bdon] could not start the loopback render metrics listener")
         auto_sync = bool(self.config.get("auto_sync", True))
         sync_on_startup = bool(self.config.get("sync_on_startup", True))
         if auto_sync and sync_on_startup:
@@ -491,6 +499,8 @@ class BdonPlugin(Star):
         logger.info("[bdon] initialized; default region cn (simplified)")
 
     async def terminate(self) -> None:
+        if self._metrics_exporter is not None:
+            await self._metrics_exporter.close()
         tasks = [
             task
             for task in (self._startup_task, self._poll_task, self._daily_task)
@@ -536,6 +546,7 @@ class BdonPlugin(Star):
         self._profile_bundles.clear()
         self._save_summaries.clear()
         self._profile_cooldowns.clear()
+        clear_card_uri_cache()
         _bdon_aliases.clear_cache()
         _bdon_icons.clear_cache()
         logger.info("[bdon] terminated; tasks cancelled and caches cleared")
@@ -2098,12 +2109,18 @@ class BdonPlugin(Star):
     ) -> str:
         path = self.profile_card_dir / f"{region}-{profile_id}-{page}.png"
         ttl = max(1, _as_int(self.config.get("profile_cache_minutes"), 10)) * 60
-        try:
-            if path.is_file() and time.time() - path.stat().st_mtime < ttl:
-                raw = await asyncio.to_thread(path.read_bytes)
-                return await asyncio.to_thread(card_data_uri, raw)
-        except OSError:
-            pass
+
+        def read_cached() -> str:
+            try:
+                if path.is_file() and time.time() - path.stat().st_mtime < ttl:
+                    return card_data_uri(path.read_bytes())
+            except OSError:
+                pass
+            return ""
+
+        cached = await asyncio.to_thread(read_cached)
+        if cached:
+            return cached
 
         raw: bytes | None = None
         try:
@@ -2120,9 +2137,12 @@ class BdonPlugin(Star):
             raw = await self._download_image(public_card_url(region, profile_id, page))
         if not raw:
             return ""
+        uri = await asyncio.to_thread(card_data_uri, raw)
+        if not uri:
+            return ""
         await asyncio.to_thread(_write_bytes_atomic, path, raw)
         await asyncio.to_thread(self._cleanup_profile_cards)
-        return await asyncio.to_thread(card_data_uri, raw)
+        return uri
 
     def _cleanup_profile_cards(self) -> None:
         try:
@@ -3672,32 +3692,9 @@ class BdonPlugin(Star):
                 continue
 
     # -- rendering -------------------------------------------------------------
-    def _render_version(self, context: dict[str, Any]) -> str:
-        """Cache namespace for one page: region + script + MasterData version.
-
-        ``local_meta`` reads a small JSON file, so the result is memoised for 30
-        seconds; a sync changes ``resource_version`` and the next render misses.
-        """
-        profile = context.get("region")
-        region = str(getattr(profile, "key", "") or "")
-        script = str(context.get("script") or "")
-        key = f"{region}:{script}"
-        now = time.monotonic()
-        cached = self._render_versions.get(key)
-        if cached is not None and now - cached[0] < 30:
-            return cached[1]
-        version = ""
-        if region:
-            try:
-                meta = self.manager.local_meta(region)
-            except Exception:  # noqa: BLE001 - a version failure only costs a miss
-                meta = {}
-            version = str(
-                meta.get("resource_version") or meta.get("manifest_sha256") or ""
-            )
-        value = f"{key}:{version}"
-        self._render_versions[key] = (now, value)
-        return value
+    def _render_version(self, context: dict[str, Any]) -> int:
+        region = getattr(context.get("region"), "key", "")
+        return self.manager.render_generation(region)
 
     def _base_context(
         self,
@@ -3756,7 +3753,7 @@ class BdonPlugin(Star):
             KIND_ACCENTS["catalog"],
             page_width=LIST_WIDTH,
         )
-        context["stats"] = catalog_stats(dataset)
+        context["stats"] = await asyncio.to_thread(catalog_stats, dataset)
         return await self.renderer.render(
             "catalog.html",
             context,

@@ -5,24 +5,38 @@ from __future__ import annotations
 import asyncio
 import base64
 import hashlib
+import io
 import json
 import logging
-import os
+import math
 import re
+import stat
 import threading
 import time
 import uuid
 from collections import OrderedDict
 from collections.abc import Callable
+from dataclasses import dataclass, fields, is_dataclass
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
 import aiohttp
 from jinja2 import Environment, FileSystemLoader, select_autoescape
+from markupsafe import Markup
 
 from .assets import is_public_http_url
-from .icons import icon_class, icon_css_for
+from .constants import REGIONS
+from .icons import (
+    IconSnapshot,
+    IconURI,
+    icon_class,
+    icon_css_for,
+    icon_snapshot,
+    use_icon_snapshot,
+)
+from .render_metrics import RenderMetrics
 
 logger = logging.getLogger("astrbot")
 
@@ -62,8 +76,14 @@ def screenshot_options(
     and not the other. ``viewport_height`` is a starting viewport, not a cap:
     with ``full_page`` the capture still grows to the document height.
     """
+    # Stock Playwright t2i only supports PNG/JPEG. Even when the configured
+    # t2i supports WebP, AstrBot's downloader may save its bytes as `.jpg`.
+    # Use a lossless capture and give both paths the same local output policy.
+    capture_type = {"webp": "png", "jpg": "jpeg"}.get(
+        image_type.lower(), image_type.lower()
+    )
     options: dict[str, Any] = {
-        "type": image_type,
+        "type": capture_type,
         "full_page": bool(full_page),
         "viewport_width": int(width),
         "viewport_height": MIN_VIEWPORT_HEIGHT,
@@ -73,8 +93,11 @@ def screenshot_options(
         "omit_background": False,
         "timeout": max(1, int(timeout)) * 1000,
     }
-    if image_type.lower() in {"jpeg", "jpg", "webp"}:
+    if capture_type == "jpeg":
         options["quality"] = int(quality)
+    elif capture_type == "png":
+        # Override the JPEG quality AstrBot merges into options by default.
+        options["quality"] = None
     return options
 
 
@@ -106,114 +129,204 @@ RENDER_CACHE_TTL: dict[str, float] = {
 }
 
 
+def _file_signature(path: Path) -> tuple[int, int, int, int] | None:
+    try:
+        info = path.stat(follow_symlinks=False)
+    except OSError:
+        return None
+    if not stat.S_ISREG(info.st_mode) or info.st_size == 0:
+        return None
+    return info.st_size, info.st_mtime_ns, info.st_ctime_ns, info.st_ino
+
+
 class RenderCache:
-    """Bounded LRU of rendered image paths (M1).
+    """Bounded LRU of local image paths. Does not own or delete image files."""
 
-    The value is a path on disk, not the image bytes: AstrBot accepts a file
-    path and the render service already wrote the file. Entries are dropped when
-    the file disappears (``RenderService._cleanup`` keeps 200 files / 3 days) so
-    a cache hit never points at a deleted image.
-    """
-
-    def __init__(self, max_entries: int = 128, max_bytes: int = 96 * 1024 * 1024) -> None:
-        self.max_entries = max(8, int(max_entries))
-        self.max_bytes = max(1 << 20, int(max_bytes))
-        self._items: OrderedDict[str, tuple[float, Path, int]] = OrderedDict()
+    def __init__(
+        self, max_entries: int = 128, max_bytes: int = 96 * 1024 * 1024
+    ) -> None:
+        self.max_entries = max(1, int(max_entries))
+        self.max_bytes = max(1, int(max_bytes))
+        self._items: OrderedDict[str, tuple[float, Path, tuple[int, ...], int]] = (
+            OrderedDict()
+        )
         self._bytes = 0
         self._lock = threading.Lock()
         self.hits = 0
         self.misses = 0
 
     def get(self, key: str) -> Path | None:
-        now = time.time()
         with self._lock:
             item = self._items.get(key)
             if item is None:
                 self.misses += 1
                 return None
-            expires_at, path, size = item
-            if expires_at <= now or not path.exists():
-                self._items.pop(key, None)
+        expires_at, path, signature, size = item
+        usable = expires_at > time.monotonic() and _file_signature(path) == signature
+        with self._lock:
+            if self._items.get(key) is item:
+                if usable:
+                    self._items.move_to_end(key)
+                    self.hits += 1
+                    return path
+                self._items.pop(key)
                 self._bytes -= size
-                self.misses += 1
-                return None
-            self._items.move_to_end(key)
-            self.hits += 1
-            return path
+            self.misses += 1
+            return None
 
     def put(self, key: str, path: Path, ttl: float, size: int) -> None:
-        if ttl <= 0 or size <= 0:
+        if not math.isfinite(ttl) or ttl <= 0 or not 0 < size <= self.max_bytes:
             return
-        expires_at = time.time() + ttl
+        signature = _file_signature(path)
+        if signature is None:
+            return
+        size = max(size, signature[0])
+        if size > self.max_bytes:
+            return
+        expires_at = time.monotonic() + ttl
         with self._lock:
             previous = self._items.pop(key, None)
             if previous is not None:
-                self._bytes -= previous[2]
-            self._items[key] = (expires_at, path, size)
+                self._bytes -= previous[3]
+            self._items[key] = (expires_at, path, signature, size)
             self._bytes += size
-            while len(self._items) > self.max_entries or (
-                self._bytes > self.max_bytes and len(self._items) > 1
-            ):
-                _, (_, _, old_size) = self._items.popitem(last=False)
+            while len(self._items) > self.max_entries or self._bytes > self.max_bytes:
+                _, (_, _, _, old_size) = self._items.popitem(last=False)
                 self._bytes -= old_size
+
+    def counts(self) -> tuple[int, int]:
+        with self._lock:
+            return self.hits, self.misses
 
     def clear(self) -> None:
         with self._lock:
             self._items.clear()
             self._bytes = 0
-            self.hits = 0
-            self.misses = 0
 
     def __len__(self) -> int:
         with self._lock:
             return len(self._items)
 
 
+def _json_key(value: Any) -> str:
+    return json.dumps(value, ensure_ascii=True, separators=(",", ":"))
+
+
+def _canonical_value(value: Any) -> Any:
+    kind = type(value)
+    if value is None or kind in (bool, int, str):
+        return value
+    if isinstance(value, IconURI):
+        # The CSS role (not just the string) is visible to the icon filter.
+        return [
+            "icon",
+            value.css_class,
+            hashlib.blake2b(value.encode("ascii"), digest_size=16).hexdigest(),
+        ]
+    if kind is Markup:
+        return ["markup", str(value)]
+    if kind is float:
+        return ["float", value.hex()]
+    if kind is bytes:
+        return ["bytes", hashlib.blake2b(value, digest_size=32).hexdigest()]
+    if isinstance(value, datetime):
+        return ["datetime", value.isoformat(), value.fold, value.tzname()]
+    if isinstance(value, date):
+        return ["date", value.isoformat()]
+    if isinstance(value, timedelta):
+        return ["timedelta", value.days, value.seconds, value.microseconds]
+    if isinstance(value, Path):
+        return ["path", str(value)]
+    if kind is dict:
+        items = [
+            (_canonical_value(key), _canonical_value(item))
+            for key, item in value.items()
+        ]
+        return ["dict", sorted(items, key=lambda pair: _json_key(pair[0]))]
+    if kind in (list, tuple, set, frozenset):
+        items = [_canonical_value(item) for item in value]
+        if kind in (set, frozenset):
+            items.sort(key=_json_key)
+        return [kind.__name__, items]
+    if is_dataclass(value) and not isinstance(value, type):
+        return [
+            "dataclass",
+            kind.__module__,
+            kind.__qualname__,
+            [
+                (field.name, _canonical_value(getattr(value, field.name)))
+                for field in fields(value)
+            ],
+        ]
+    # Unknown objects may stringify via their address or render differently with
+    # hidden state. Skip caching them rather than guessing or dropping fields.
+    raise TypeError("Unsupported render context type")
+
+
 def _canonical_context(context: dict[str, Any]) -> str:
-    """Stable JSON for cache keys; dataclasses fall back to ``repr``."""
+    return _json_key(_canonical_value(context))
+
+
+@dataclass(frozen=True)
+class _FontAsset:
+    payload: str
+    weight: str
+    version: str
+
+
+def _woff2_has_variations(raw: bytes) -> bool:
+    """Recognize the bundled variable Noto face without a Brotli/FontTools runtime."""
+    if len(raw) < 48 or raw[:4] != b"wOF2":
+        return False
+    offset = 48
     try:
-        return json.dumps(
-            context,
-            sort_keys=True,
-            ensure_ascii=False,
-            default=repr,
-            separators=(",", ":"),
-        )
-    except TypeError:
-        # Mixed key types cannot be sorted; insertion order is deterministic for
-        # a given call site, so it is still a usable cache key.
-        return json.dumps(
-            context,
-            sort_keys=False,
-            ensure_ascii=False,
-            default=repr,
-            separators=(",", ":"),
-        )
+        for _ in range(int.from_bytes(raw[12:14], "big")):
+            flags = raw[offset]
+            offset += 1
+            tag = flags & 63
+            if tag == 47 or (tag == 63 and raw[offset : offset + 4] == b"fvar"):
+                return True
+            if tag == 63:
+                offset += 4
+            # Lengths are UIntBase128. glyf/loca have a different null transform
+            # convention from all other tables (WOFF2 table-directory spec).
+            transformed = flags >> 6 != (3 if tag in (10, 11) else 0)
+            for _ in range(1 + transformed):
+                while raw[offset] & 128:
+                    offset += 1
+                offset += 1
+    except IndexError:
+        return False
+    return False
 
 
-def _load_font_face(package_dir: Path, region: str | None = None) -> str:
-    """Reads the bundled font's base64 payload; empty when it has not been built.
-
-    A deployment can build a smaller per-region subset
-    (``res/noto-subset.<region>.b64.txt`` via ``tests/build_font.py --region``);
-    the all-region default remains the fallback so nothing changes on a stock
-    checkout.
-    """
-    names = [FONT_B64_FILE]
-    if region:
-        names.insert(0, f"noto-subset.{region}.b64.txt")
-    for name in names:
-        for candidate in (
-            package_dir.parent / "res" / name,
-            package_dir / "res" / name,
-        ):
+def _font_asset(payload: str) -> _FontAsset | None:
+    if not payload:
+        return None
+    try:
+        raw = base64.b64decode(payload, validate=True)
+    except ValueError:
+        return None
+    weight = "400"
+    if raw.startswith(b"wOF2"):
+        if _woff2_has_variations(raw):
+            # The supported variable source is Noto Sans SC wght 100–900.
+            weight = "100 900"
+        else:
             try:
-                payload = candidate.read_text(encoding="ascii").strip()
-            except OSError:
-                continue
-            if payload:
-                return payload
-    return ""
+                # Already used by the offline font builder. Only static
+                # deployment overrides need OS/2 decoding at runtime.
+                from fontTools.ttLib import TTFont
+
+                with TTFont(io.BytesIO(raw)) as font:
+                    static_weight = font["OS/2"].usWeightClass
+                if not 1 <= static_weight <= 1000:
+                    return None
+                weight = str(static_weight)
+            except Exception:  # noqa: BLE001 - skip unreadable optional overrides
+                return None
+    digest = hashlib.blake2b(raw, digest_size=16).hexdigest()
+    return _FontAsset(payload, weight, digest)
 
 
 def _inject_style(html: str, rule: str) -> str:
@@ -232,7 +345,7 @@ def _inject_style(html: str, rule: str) -> str:
     return html[:index] + rule + html[index:]
 
 
-def _inject_font_face(html: str, payload: str) -> str:
+def _inject_font_face(html: str, payload: str, weight: str = "100 900") -> str:
     """Prepends an ``@font-face`` rule so the page renders with Noto Sans SC.
 
     Injected before ``</head>`` (or at the top of the document) so it wins over
@@ -242,7 +355,7 @@ def _inject_font_face(html: str, payload: str) -> str:
     rule = (
         f"<style>@font-face{{font-family:'{FONT_FAMILY}';"
         f"src:url(data:font/woff2;base64,{payload}) format('woff2');"
-        f"font-weight:100 900;font-style:normal;font-display:block}}</style>"
+        f"font-weight:{weight};font-style:normal;font-display:block}}</style>"
     )
     return _inject_style(html, rule)
 
@@ -296,6 +409,102 @@ def build_environment(template_dir: Path) -> Environment:
     return env
 
 
+def _image_type(raw: bytes) -> str | None:
+    if raw.startswith(b"\xff\xd8"):
+        return "image/jpeg"
+    if raw.startswith(b"RIFF") and raw[8:12] == b"WEBP":
+        return "image/webp"
+    if raw.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "image/png"
+    return None
+
+
+def _verified_image(source: Path | io.BytesIO) -> bool:
+    try:
+        from PIL import Image
+    except ImportError:
+        if isinstance(source, io.BytesIO):
+            return _image_type(source.read(16)) is not None
+        try:
+            with source.open("rb") as file:
+                return _image_type(file.read(16)) is not None
+        except OSError:
+            return False
+    try:
+        with Image.open(source) as image:
+            image.verify()
+    except (OSError, SyntaxError, ValueError, Image.DecompressionBombError):
+        return False
+    return True
+
+
+def _cacheable_image(path: Path, max_bytes: int) -> tuple[int, ...] | None:
+    signature = _file_signature(path)
+    if signature is None or signature[0] > max_bytes or not _verified_image(path):
+        return None
+    return signature if _file_signature(path) == signature else None
+
+
+def _webp_or_original(data: bytes, quality: int) -> tuple[bytes, str]:
+    content_type = _image_type(data)
+    if content_type is None:
+        raise RenderError("渲染服务没有返回可识别的图片")
+    if content_type == "image/webp":
+        return data, content_type
+    try:
+        from PIL import Image
+    except ImportError:
+        return data, content_type
+    try:
+        with Image.open(io.BytesIO(data)) as image:
+            image.load()
+            with io.BytesIO() as output:
+                try:
+                    image.save(output, "WEBP", quality=quality)
+                except (OSError, KeyError, ValueError):
+                    # Missing codec, unsupported size/mode, etc. Keep the
+                    # original screen capture (including its actual format).
+                    return data, content_type
+                return output.getvalue(), "image/webp"
+    except (OSError, Image.DecompressionBombError) as exc:
+        raise RenderError("渲染服务返回的图片无法解码") from exc
+
+
+def _save_render(
+    output_dir: Path, data: bytes, content_type: str, keep_files: int
+) -> Path:
+    output_dir.mkdir(parents=True, exist_ok=True)
+    extension = {
+        "image/jpeg": ".jpg",
+        "image/jpg": ".jpg",
+        "image/webp": ".webp",
+    }.get((_image_type(data) or content_type).split(";", 1)[0].strip().lower(), ".png")
+    name = f"bdon-{time.strftime('%Y%m%d-%H%M%S')}-{uuid.uuid4().hex}{extension}"
+    path = output_dir / name
+    temporary = output_dir / f".{name}.tmp"
+    try:
+        temporary.write_bytes(data)
+        temporary.replace(path)
+    finally:
+        temporary.unlink(missing_ok=True)
+    try:
+        files = sorted(
+            output_dir.glob("bdon-*"),
+            key=lambda item: item.stat().st_mtime,
+            reverse=True,
+        )
+    except OSError:
+        return path
+    cutoff = time.time() - 3 * 24 * 3600
+    for index, old in enumerate(files):
+        try:
+            if old != path and (index >= keep_files or old.stat().st_mtime < cutoff):
+                old.unlink()
+        except OSError:
+            continue
+    return path
+
+
 class RenderService:
     def __init__(
         self,
@@ -332,20 +541,28 @@ class RenderService:
         quality: int = 90,
         scale: str = "high",
     ) -> Path:
-        options = screenshot_options(
-            width, image_type, quality, scale, self.timeout
-        )
+        options = screenshot_options(width, image_type, quality, scale, self.timeout)
         payload = {"html": html, "options": options}
-        data, content_type = await self._post(payload)
-        if data is None:
+        data, _ = await self._post(payload)
+        if not data:
             raise RenderError("渲染服务没有返回图片")
-        return await asyncio.to_thread(self._save, data, content_type)
+        return await asyncio.to_thread(self._save_capture, data, image_type, quality)
+
+    def _save_capture(self, data: bytes, image_type: str, quality: int) -> Path:
+        if image_type.lower() == "webp":
+            data, content_type = _webp_or_original(data, quality)
+        else:
+            content_type = _image_type(data)
+            with io.BytesIO(data) as image:
+                if content_type is None or not _verified_image(image):
+                    raise RenderError("渲染服务没有返回可用图片")
+        return self._save(data, content_type)
 
     async def _post(self, payload: dict[str, Any]) -> tuple[bytes | None, str]:
         timeout = aiohttp.ClientTimeout(total=self.timeout)
         headers = {
             "Content-Type": "application/json",
-            "Accept": "image/png,image/jpeg,application/json",
+            "Accept": "image/png,image/jpeg,image/webp,application/json",
         }
         # The t2i service serves POST /text2img/generate, but AstrBot's
         # t2i_endpoint is often written with that suffix already. Appending the
@@ -394,13 +611,14 @@ class RenderService:
                     raw = base64.b64decode(value)
                 except Exception:  # noqa: BLE001
                     continue
-                return raw, self._image_type(raw)
+                return raw, _image_type(raw) or "image/png"
         for key in ("url", "path", "file"):
             value = payload.get(key)
             if isinstance(value, str) and value.startswith("/"):
                 value = f"{self.endpoint}{value}"
             if isinstance(value, str) and value.startswith("http"):
-                return await self._download(value), "image/png"
+                raw = await self._download(value)
+                return raw, _image_type(raw) or "image/png"
         raise RenderError(f"渲染服务返回了未知格式: {str(payload)[:200]}")
 
     def _same_endpoint_origin(self, url: str) -> bool:
@@ -424,44 +642,8 @@ class RenderService:
                 raise RenderError(f"下载渲染图片失败: HTTP {response.status}")
             return await response.read()
 
-    @staticmethod
-    def _image_type(raw: bytes) -> str:
-        if raw.startswith(b"\xff\xd8"):
-            return "image/jpeg"
-        if raw.startswith(b"RIFF") and raw[8:12] == b"WEBP":
-            return "image/webp"
-        return "image/png"
-
     def _save(self, data: bytes, content_type: str) -> Path:
-        lowered = content_type.lower()
-        if "jpeg" in lowered or "jpg" in lowered:
-            extension = ".jpg"
-        elif "webp" in lowered:
-            extension = ".webp"
-        else:
-            extension = ".png"
-        name = f"bdon-{time.strftime('%Y%m%d-%H%M%S')}-{uuid.uuid4().hex[:8]}{extension}"
-        path = self.output_dir / name
-        path.write_bytes(data)
-        self._cleanup()
-        return path
-
-    def _cleanup(self) -> None:
-        try:
-            files = sorted(
-                self.output_dir.glob("bdon-*"),
-                key=lambda item: item.stat().st_mtime,
-                reverse=True,
-            )
-        except OSError:
-            return
-        cutoff = time.time() - 3 * 24 * 3600
-        for index, path in enumerate(files):
-            try:
-                if index >= self.keep_files or path.stat().st_mtime < cutoff:
-                    os.remove(path)
-            except OSError:
-                continue
+        return _save_render(self.output_dir, data, content_type, self.keep_files)
 
 
 class AstrBotRenderService:
@@ -479,11 +661,31 @@ class AstrBotRenderService:
         fallback: RenderService | None = None,
         timeout: int = 120,
         scale: str = "high",
+        *,
+        output_dir: Path | None = None,
     ) -> None:
         self.render_func = render_func
         self.fallback = fallback
         self.timeout = max(15, int(timeout))
         self.scale = scale if scale in {"normal", "high", "ultra"} else "high"
+        self.output_dir = output_dir
+
+    def _finish_webp(self, result: str | Path, quality: int) -> str | Path:
+        # The original belongs to AstrBot and may still be in use. Never
+        # rewrite, rename or unlink it, even if its extension is wrong.
+        path = Path(result)
+        try:
+            if path.is_symlink() or not path.is_file():
+                raise RenderError("AstrBot 内置生图没有返回本地图片")
+            data, mime = _webp_or_original(path.read_bytes(), quality)
+        except OSError as exc:
+            raise RenderError("AstrBot 内置生图无法读取图片") from exc
+        if self.output_dir is None:
+            return result
+        try:
+            return _save_render(self.output_dir, data, mime, keep_files=200)
+        except OSError:
+            return result
 
     @staticmethod
     def _escape_jinja(html: str) -> str:
@@ -505,9 +707,7 @@ class AstrBotRenderService:
         quality: int,
         scale: str = "high",
     ) -> dict[str, Any]:
-        return screenshot_options(
-            width, image_type, quality, scale, self.timeout
-        )
+        return screenshot_options(width, image_type, quality, scale, self.timeout)
 
     async def render(
         self,
@@ -533,7 +733,7 @@ class AstrBotRenderService:
                 scale=requested,
             )
 
-        escaped = self._escape_jinja(html)
+        escaped = await asyncio.to_thread(self._escape_jinja, html)
         last_error: Exception | None = None
         # Tall pages are sensitive to the scale factor and the behaviour differs
         # between t2i service builds, so try the requested scale first and only
@@ -551,10 +751,19 @@ class AstrBotRenderService:
                     return_url=False,
                     options=self._options(width, image_type, quality, candidate),
                 )
+                if result and self.output_dir is not None:
+                    if image_type.lower() == "webp":
+                        result = await asyncio.to_thread(
+                            self._finish_webp, result, quality
+                        )
+                    elif not await asyncio.to_thread(_verified_image, Path(result)):
+                        # AstrBot can save a non-2xx response body with a .jpg
+                        # suffix. It is not a successful screenshot.
+                        raise RenderError("AstrBot 内置生图没有返回可用图片")
             except Exception as exc:  # noqa: BLE001 - classified below
-                timed_out = isinstance(exc, TimeoutError) or type(exc).__name__.endswith(
-                    "TimeoutError"
-                )
+                timed_out = isinstance(exc, TimeoutError) or type(
+                    exc
+                ).__name__.endswith("TimeoutError")
                 if timed_out:
                     # A timeout used to raise straight away, so a slow built-in
                     # backend never reached the configured fallback service. The
@@ -615,14 +824,17 @@ class PageRenderer:
         # Defer reading the ~1.5 MB embedded base64 font until first render so
         # plugin initialization/hot-reload does not churn large heap blocks.
         self._font_package_dir = self._template_dir.parent
-        self._font_face: str | None = None
-        self._font_regions: dict[str, str] = {}
+        self._font_face: _FontAsset | None = None  # explicit override only
+        self._font_disabled = False
+        self._font_files: dict[Path, tuple[tuple[int, ...], _FontAsset | None]] = {}
+        self._font_lock = threading.Lock()
+        self._missing_font_warned = False
         self.cache = RenderCache()
-        # Set by the plugin: returns a string that changes when the MasterData
-        # snapshot or the deployment's assets change.
-        self.version_provider: Callable[[dict[str, Any]], str] | None = None
-        self._resource_version: str | None = None
-        self._resource_version_at = 0.0
+        self.metrics = RenderMetrics()
+        self.version_provider: Callable[[dict[str, Any]], str | int] | None = None
+
+    def metrics_text(self) -> str:
+        return self.metrics.prometheus(*self.cache.counts())
 
     @property
     def env(self) -> Environment:
@@ -646,61 +858,58 @@ class PageRenderer:
 
     @property
     def font_face(self) -> str:
-        if self._font_face is None:
-            self._font_face = _load_font_face(self._font_package_dir)
-            if not self._font_face:
-                self._warn_missing_font()
-        return self._font_face
+        return self.font_face_for(None)
 
     @font_face.setter
     def font_face(self, value: str | None) -> None:
-        self._font_face = value
-        self._font_regions.clear()
+        with self._font_lock:
+            self._font_disabled = value == ""
+            self._font_face = _font_asset(value) if value else None
 
     def font_face_for(self, region: str | None) -> str:
-        """Per-region font when the deployment built one, else the default."""
-        if self._font_face is not None:
-            # Explicit override (tests or a manual font swap) wins everywhere.
-            return self._font_face
-        if not region:
-            return self.font_face
-        if region not in self._font_regions:
-            payload = _load_font_face(self._font_package_dir, region)
-            if not payload:
-                payload = self.font_face
-                if not payload:
-                    self._warn_missing_font()
-            self._font_regions[region] = payload
-        return self._font_regions[region]
+        """Per-region font when present, otherwise the shared bundled face."""
+        asset = self._font_for(region)
+        return asset.payload if asset else ""
 
-    def resource_version(self) -> str:
-        """Font/icon fingerprint, refreshed once a minute."""
-        now = time.time()
-        if self._resource_version is not None and now - self._resource_version_at < 60:
-            return self._resource_version
-        parts: list[str] = []
-        for base in (
-            self._font_package_dir.parent / "res",
-            self._font_package_dir / "res",
-        ):
-            for name in (FONT_B64_FILE,):
-                try:
-                    stat = (base / name).stat()
-                except OSError:
-                    continue
-                parts.append(f"{name}:{stat.st_size}:{stat.st_mtime_ns}")
-        icons = self._font_package_dir.parent / "res" / "icons"
-        try:
-            files = list(icons.glob("*.webp"))
-            parts.append(
-                "icons:%d:%d"
-                % (len(files), max((path.stat().st_mtime_ns for path in files), default=0))
-            )
-        except OSError:
-            pass
-        self._resource_version = "|".join(parts)
-        self._resource_version_at = now
-        return self._resource_version
+    def _font_for(self, region: str | None) -> _FontAsset | None:
+        with self._font_lock:
+            if self._font_disabled or self._font_face is not None:
+                return self._font_face
+            names = [FONT_B64_FILE]
+            if region in REGIONS:
+                names.insert(0, f"noto-subset.{region}.b64.txt")
+            for name in names:
+                for base in (
+                    self._font_package_dir.parent / "res",
+                    self._font_package_dir / "res",
+                ):
+                    path = base / name
+                    signature = _file_signature(path)
+                    if signature is None:
+                        self._font_files.pop(path, None)
+                        continue
+                    cached = self._font_files.get(path)
+                    if cached is None or cached[0] != signature:
+                        try:
+                            payload = path.read_text(encoding="ascii").strip()
+                        except (OSError, UnicodeError):
+                            continue
+                        asset = _font_asset(payload)
+                        if asset is None:
+                            logger.warning(
+                                "[bdon] unreadable font subset %s; static subsets require fontTools and Brotli",
+                                name,
+                            )
+                        self._font_files[path] = (signature, asset)
+                    else:
+                        asset = cached[1]
+                    if asset is not None:
+                        self._missing_font_warned = False
+                        return asset
+            if not self._missing_font_warned:
+                self._warn_missing_font()
+                self._missing_font_warned = True
+            return None
 
     def _cache_key(
         self,
@@ -710,32 +919,63 @@ class PageRenderer:
         image_type: str,
         quality: int,
         scale: str | None,
-    ) -> str:
-        digest = hashlib.blake2b(
-            _canonical_context(context).encode("utf-8"), digest_size=16
-        ).hexdigest()
-        version = ""
-        if self.version_provider is not None:
-            try:
-                version = str(self.version_provider(context) or "")
-            except Exception:  # noqa: BLE001 - a version failure only costs a miss
-                version = ""
-        return "|".join(
+        asset_versions: tuple[str, str],
+    ) -> str | None:
+        try:
+            canonical = _canonical_context(context)
+            version = self.version_provider(context) if self.version_provider else ""
+        except (TypeError, ValueError, RecursionError):
+            return None
+        key = _json_key(
             (
                 template_name,
-                str(int(width)),
+                width,
                 image_type.lower(),
-                str(int(quality)),
-                str(scale or ""),
-                self.resource_version(),
+                quality,
+                scale,
+                asset_versions,
                 version,
-                digest,
+                canonical,
             )
         )
+        return hashlib.blake2b(key.encode("ascii"), digest_size=32).hexdigest()
+
+    def _prepare_render(
+        self,
+        template_name: str,
+        context: dict[str, Any],
+        width: int,
+        image_type: str,
+        quality: int,
+        scale: str | None,
+        ttl: float,
+    ) -> tuple[tuple[_FontAsset | None, IconSnapshot], str | None, Path | None]:
+        font = self._font_for(getattr(context.get("region"), "key", None))
+        icons = icon_snapshot()
+        assets = (font, icons)
+        key = None
+        if math.isfinite(ttl) and ttl > 0:
+            key = self._cache_key(
+                template_name,
+                context,
+                width,
+                image_type,
+                quality,
+                scale,
+                (font.version if font else "", icons.version),
+            )
+        return assets, key, self.cache.get(key) if key is not None else None
+
+    def _cache_result(self, key: str, result: str | Path, ttl: float) -> None:
+        path = Path(result)
+        signature = _cacheable_image(path, self.cache.max_bytes)
+        if signature is not None:
+            self.cache.put(key, path, ttl, signature[0])
 
     async def close(self) -> None:
         self._font_face = None
-        self._font_regions.clear()
+        self._font_files.clear()
+        self.version_provider = None
         self.cache.clear()
         if self._env is not None:
             cache = getattr(self._env, "cache", None)
@@ -750,9 +990,20 @@ class PageRenderer:
             if asyncio.iscoroutine(result):
                 await result
 
-    def html(self, template_name: str, context: dict[str, Any]) -> str:
+    def html(
+        self,
+        template_name: str,
+        context: dict[str, Any],
+        *,
+        assets: tuple[_FontAsset | None, IconSnapshot] | None = None,
+    ) -> str:
         template = self.env.get_template(template_name)
-        return template.render(**context)
+        if assets is None:
+            return template.render(**context)
+        font, icons = assets
+        with use_icon_snapshot(icons):
+            html = _inject_icons(template.render(**context))
+        return _inject_font_face(html, font.payload, font.weight) if font else html
 
     async def render(
         self,
@@ -764,27 +1015,46 @@ class PageRenderer:
         scale: str | None = None,
         cache_ttl: float | None = None,
     ) -> str | Path:
+        started = time.perf_counter()
+        try:
+            result = await self._render(
+                template_name, context, width, image_type, quality, scale, cache_ttl
+            )
+        except Exception:
+            self.metrics.observe(False, time.perf_counter() - started)
+            raise
+        self.metrics.observe(True, time.perf_counter() - started)
+        return result
+
+    async def _render(
+        self,
+        template_name: str,
+        context: dict[str, Any],
+        width: int,
+        image_type: str,
+        quality: int,
+        scale: str | None,
+        cache_ttl: float | None,
+    ) -> str | Path:
         ttl = (
             RENDER_CACHE_TTL.get(template_name, 0.0)
             if cache_ttl is None
             else float(cache_ttl)
         )
-        key = None
-        if ttl > 0:
-            key = self._cache_key(
-                template_name, context, width, image_type, quality, scale
-            )
-            hit = self.cache.get(key)
-            if hit is not None:
-                return hit
-        # Jinja rendering is pure CPU and can take ~190 ms on a large page, so it
-        # runs off the event loop; the environment is only read here.
-        html = await asyncio.to_thread(self.html, template_name, context)
-        html = await asyncio.to_thread(_inject_icons, html)
-        region = getattr(context.get("region"), "key", None)
-        font_face = self.font_face_for(region)
-        if font_face:
-            html = _inject_font_face(html, font_face)
+        assets, key, hit = await asyncio.to_thread(
+            self._prepare_render,
+            template_name,
+            context,
+            width,
+            image_type,
+            quality,
+            scale,
+            ttl,
+        )
+        if hit is not None:
+            return hit
+        # Use the same resource snapshot for Jinja/injection and the cache key.
+        html = await asyncio.to_thread(self.html, template_name, context, assets=assets)
         result = await self.service.render(
             html,
             width=width,
@@ -792,12 +1062,8 @@ class PageRenderer:
             quality=quality,
             scale=scale,
         )
+        if not result:
+            raise RenderError("渲染服务没有返回图片")
         if key is not None and isinstance(result, (str, Path)):
-            path = Path(result)
-            try:
-                size = path.stat().st_size
-            except OSError:
-                size = 0
-            if size > 0:
-                self.cache.put(key, path, ttl, size)
+            await asyncio.to_thread(self._cache_result, key, result, ttl)
         return result
