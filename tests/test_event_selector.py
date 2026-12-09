@@ -116,6 +116,24 @@ class _FakeEvent:
         self.text = text
         self.stopped = False
 
+    def get_platform_id(self) -> str:
+        return "fixture-adapter"
+
+    def get_self_id(self) -> str:
+        return "fixture-bot"
+
+    def get_group_id(self) -> str:
+        return ""
+
+    def is_private_chat(self) -> bool:
+        return True
+
+    def get_platform_name(self) -> str:
+        return "fixture"
+
+    def get_sender_id(self) -> str:
+        return "fixture-sender"
+
     def get_message_str(self):
         return self.text
 
@@ -381,10 +399,15 @@ def test_real_dispatch_selects_from_the_same_regional_calendar(commands, expecte
             assert player_id == "test-player"
             return None
 
+        async def save_access(self, binding_id, *, actor, region):
+            assert actor.private and region == "jp"
+            return plugin_main.SaveAccess(binding_id, region, "101", 1, 1, "fixture")
+
         async def create_deck_job(self, *, binding_id, event_id, song_id, **_):
             assert binding_id == 11 and song_id == 100001
             calls.append(("job", "jp", event_id))
-            return {"id": "fixture-job", "status": "queued"}
+            return {"id": "fixture-job", "status": "queued", "bindingId": 11, "region": "jp",
+                    "generation": 1, "snapshotVersion": 1, "proofVersion": "fixture"}
 
     class Renderer:
         async def render(self, template, context, **_):
@@ -395,7 +418,7 @@ def test_real_dispatch_selects_from_the_same_regional_calendar(commands, expecte
 
     async def get_binding(event, cloud, region):
         binding_regions.append(region)
-        return {"id": 11, "region": region or "jp"}
+        return {"id": 11, "region": region or "jp", "profileId": "101"}
 
     async def get_catalog(region):
         assert region == "jp"
@@ -455,7 +478,7 @@ def test_deck_calendar_error_and_explicit_worker_id_compatibility(calendar, toke
     submitted = []
 
     async def binding(event, cloud, region):
-        return {"id": 11, "region": "tw"}
+        return {"id": 11, "region": "tw", "profileId": "21111111111"}
 
     async def catalog(region):
         assert region == "tw"
@@ -463,9 +486,15 @@ def test_deck_calendar_error_and_explicit_worker_id_compatibility(calendar, toke
 
     async def create_deck_job(*, event_id, **_):
         submitted.append(event_id)
-        return {"id": "test-job", "status": "queued"}
+        return {"id": "test-job", "status": "queued", "bindingId": 11, "region": "tw",
+                "generation": 1, "snapshotVersion": 1, "proofVersion": "fixture"}
 
-    plugin._get_cloud_client = lambda: SimpleNamespace(create_deck_job=create_deck_job)
+    async def save_access(binding_id, *, actor, region):
+        assert actor.private and region == "tw"
+        return plugin_main.SaveAccess(binding_id, region, "21111111111", 1, 1, "fixture")
+
+    cloud = SimpleNamespace(create_deck_job=create_deck_job, save_access=save_access)
+    plugin._get_cloud_client = lambda: cloud
     plugin._resolve_cloud_binding = binding
     plugin._deck_catalog = catalog
     reply, = asyncio.run(_collect(plugin.on_bdon_message(_FakeEvent(f"组卡 {token} 100001"))))

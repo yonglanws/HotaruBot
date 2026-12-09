@@ -29,7 +29,6 @@ from astrbot.api.star import Context, Star
 
 from .bdon import aliases as _bdon_aliases
 from .bdon import icons as _bdon_icons
-from .bdon import save as _bdon_save
 from .bdon.assets import AssetBuilder, is_public_http_url
 from .bdon.chart import ChartError, Score, load_score
 from .bdon.chartsheet import build_sheet, song_chart_metrics
@@ -109,10 +108,11 @@ from .bdon.params import (
     format_rank_spec,
     parse_rank_spec,
 )
+from .bdon.owner import Actor, SaveAccess, actor_from_event
 from .bdon.progression import build_band_rows, build_profile_overview
 from .bdon.profile import (
     DEFAULT_API_BASE,
-    BindingStore,
+    ScopedBindingStore,
     MoeNotesClient,
     ProfileBundle,
     ProfileError,
@@ -134,7 +134,6 @@ from .bdon.save import (
     DIFFICULTY_ORDER,
     SaveError,
     SaveSummary,
-    build_summary,
     parse_rank_rows,
     summarize_songs,
     summary_from_progression,
@@ -377,7 +376,9 @@ class BdonPlugin(Star):
         # disk, and the parsed save summary stays in memory only.
         self.profile_card_dir = self.data_dir / "profile_cards"
         self.profile_card_dir.mkdir(parents=True, exist_ok=True)
-        self.binding_store = BindingStore(self.data_dir / "profile_bindings.json")
+        self.binding_store = ScopedBindingStore(
+            self.data_dir / "profile_bindings_v2.json", self.data_dir / "profile_bindings.json"
+        )
         self._profile_client: MoeNotesClient | None = None
         self._profile_client_key: tuple[str, str] = ("", "")
         self._cloud_client: CloudClient | None = None
@@ -385,7 +386,7 @@ class BdonPlugin(Star):
         self._deck_catalogs: dict[str, dict[str, Any]] = {}
         self._deck_catalog_loaded: dict[str, float] = {}
         self._profile_bundles: OrderedDict[tuple[str, str], ProfileBundle] = OrderedDict()
-        self._save_summaries: OrderedDict[tuple[str, str], SaveSummary] = OrderedDict()
+        self._save_summaries: OrderedDict[tuple[int, Actor, SaveAccess, str], SaveSummary] = OrderedDict()
         self._profile_cooldowns: dict[str, float] = {}
 
         sources = self.config.get("data_source_bases") or list(DEFAULT_DATA_SOURCES)
@@ -475,6 +476,10 @@ class BdonPlugin(Star):
 
     # -- lifecycle -------------------------------------------------------------
     async def initialize(self) -> None:
+        try:
+            await self.binding_store.migrate()
+        except (OSError, ValueError):
+            logger.warning("[bdon] public bookmark migration failed; explicit profile queries remain available")
         if self._metrics_exporter is not None:
             port = _as_int(self.config.get("render_metrics_port"), DEFAULT_METRICS_PORT)
             try:
@@ -1520,6 +1525,7 @@ class BdonPlugin(Star):
                 timeout=_as_int(self.config.get("cloud_timeout"), 20),
             )
             self._cloud_client_key = cache_key
+            self._save_summaries.clear()
             if previous is not None:
                 try:
                     asyncio.get_running_loop().create_task(previous.close())
@@ -1551,20 +1557,6 @@ class BdonPlugin(Star):
 
     def _get_online_client(self) -> CloudClient | MoeNotesClient | None:
         return self._get_cloud_client() or self._get_profile_client()
-
-    @staticmethod
-    def _platform(event: AstrMessageEvent) -> str:
-        for name in ("get_platform_name", "get_platform_id"):
-            getter = getattr(event, name, None)
-            if callable(getter):
-                try:
-                    value = getter()
-                    if value:
-                        return str(value)
-                except Exception:  # noqa: BLE001
-                    pass
-        origin = str(getattr(event, "unified_msg_origin", "") or "")
-        return origin.split(":")[0] if origin else "astrbot"
 
     @staticmethod
     def _first_arg(args: str) -> str:
@@ -1666,23 +1658,36 @@ class BdonPlugin(Star):
 
     @staticmethod
     def _save_profile_error_text(exc: ProfileError | CloudError) -> str:
-        if exc.not_found:
-            return "存档未授权或不存在，请重新打开授权页选择该存档"
-        if isinstance(exc, CloudError):
-            if exc.status in {401, 403}:
-                return "ournotes-cloud 鉴权或 Open Platform saves:read 权限不足"
-            if exc.status == 413:
-                return "存档超过大小上限"
-            if exc.rate_limited:
-                return f"存档接口限流，请 {exc.retry_after or 60} 秒后重试"
-            return f"读取存档失败：{exc}"
-        if exc.status == 403:
-            return "Open Platform Secret 缺少 saves:read 权限"
-        if exc.status == 413:
-            return "存档超过 Open Platform 的大小上限"
+        if isinstance(exc, CloudError) and exc.code in {"proof_required", "binding_scope_required"}:
+            return "无法核验聊天用户与存档的归属；请在私聊核验后再试。目前仅可查公开资料。"
         if exc.rate_limited:
-            return f"存档接口限流，请 {exc.retry_after or 60} 秒后重试"
-        return f"读取存档失败：{exc}"
+            return f"请求过于频繁，请 {exc.retry_after or 60} 秒后重试。"
+        if exc.status in {408, 504} or getattr(exc, "code", "") == "timeout":
+            return "存档服务暂时超时，请稍后重试。"
+        if exc.not_found:
+            return "暂未取得可用存档，请在私聊检查授权和导入状态。"
+        if exc.status == 409:
+            return "绑定或存档已变更，请重新查询。"
+        if exc.status in {401, 403}:
+            return "存档服务未授权，请在私聊核对授权，或联系管理员。"
+        if exc.status == 413:
+            return "存档超过大小上限。"
+        return "存档服务暂不可用，请稍后重试。"
+
+    @staticmethod
+    def _proof_required() -> CloudError:
+        return CloudError("save owner proof is required", status=403, code="proof_required")
+
+    async def _private_access(
+        self, event: AstrMessageEvent, cloud: CloudClient, actor: Actor,
+        binding_id: int, region: str,
+    ) -> SaveAccess:
+        if not actor.private or actor_from_event(event) != actor or self._get_cloud_client() is not cloud:
+            raise self._proof_required()
+        access = await cloud.save_access(binding_id, actor=actor, region=region)
+        if actor_from_event(event) != actor or self._get_cloud_client() is not cloud:
+            raise self._proof_required()
+        return access
 
     @staticmethod
     def _cloud_error_text(exc: CloudError) -> str:
@@ -1719,36 +1724,14 @@ class BdonPlugin(Star):
         cloud: CloudClient,
         preferred_region: str | None = None,
     ) -> dict[str, Any] | None:
-        platform = self._platform(event)
-        user_id = self._gacha_user(event)
-        try:
-            bindings = await cloud.list_bindings(platform, user_id)
-        except CloudError as exc:
-            if exc.not_found:
-                bindings = []
-            else:
-                raise
-        if not bindings:
-            local = await self.binding_store.get(user_id)
-            if local is not None:
-                try:
-                    created = await cloud.create_binding(
-                        platform, user_id, local.region, local.profile_id
-                    )
-                    if created:
-                        bindings = [created]
-                except CloudError as exc:
-                    logger.info("[bdon] local binding migration skipped: %s", exc)
-        if not bindings:
+        actor = actor_from_event(event)
+        if actor is None:
             return None
-        if preferred_region:
-            for row in bindings:
-                if row.get("region") == preferred_region:
-                    return row
-        for row in bindings:
-            if row.get("region") == "tw":
-                return row
-        return bindings[0]
+        bindings = await cloud.list_bindings(
+            actor.platform, actor.sender, actor=actor, region=preferred_region
+        )
+        order = (preferred_region,) if preferred_region else ("tw", "jp", "en", "kr")
+        return next((row for r in order for row in bindings if row.get("region") == r), None)
 
     async def _resolve_user_binding(
         self,
@@ -1756,24 +1739,22 @@ class BdonPlugin(Star):
         client: CloudClient | MoeNotesClient,
         preferred_region: str | None = None,
     ) -> tuple[SaveBinding | None, int | None]:
-        if isinstance(client, CloudClient):
+        if client is self._get_cloud_client():
             row = await self._resolve_cloud_binding(event, client, preferred_region)
             if not row:
                 return None, None
-            region = str(row.get("region") or "tw")
-            profile_id = str(row.get("profileId") or "")
-            if region not in SAVE_SERVERS or not profile_id:
+            region = str(row.get("region") or "")
+            profile_id = validate_profile_id(region, str(row.get("profileId") or ""))
+            if not profile_id:
                 return None, None
-            binding = SaveBinding(
-                region=region,
-                profile_id=profile_id,
-                save_server=SAVE_SERVERS[region],
-                bound_at=str(row.get("createdAt") or ""),
-            )
+            binding = SaveBinding(region, profile_id, SAVE_SERVERS[region], str(row.get("createdAt") or ""))
             binding_id = row.get("id")
-            return binding, int(binding_id) if isinstance(binding_id, int) else None
-        local = await self.binding_store.get(self._gacha_user(event))
-        return local, None
+            return binding, binding_id if type(binding_id) is int and binding_id > 0 else None
+        actor = actor_from_event(event)
+        try:
+            return (await self.binding_store.get(actor, preferred_region), None) if actor else (None, None)
+        except (ValueError, OSError) as exc:
+            raise CloudError("本地资料绑定不可用，请使用资料 ID 直接查询", code="binding_store") from exc
 
     async def _handle_binding(
         self,
@@ -1783,84 +1764,69 @@ class BdonPlugin(Star):
         kind: str,
         args: str,
     ):
-        """``绑定存档`` / ``解绑存档``: identifiers only, no save contents."""
-        user_key = self._gacha_user(event)
-        platform = self._platform(event)
+        """Manage public profile bookmarks without authorizing access to a save."""
+        actor = actor_from_event(event)
+        if actor is None:
+            yield event.plain_result("无法识别当前聊天账号，不能管理绑定。可用资料 ID 查询公开资料。")
+            return
         prefix = _display_prefix(region_prefix)
         cloud = self._get_cloud_client()
 
         if kind == "unbind_save":
-            removed = await self.binding_store.remove(user_key)
-            if cloud is not None:
-                try:
-                    rows = await cloud.list_bindings(platform, user_key)
+            selected = region if region_prefix else None
+            removed = False
+            try:
+                if cloud is not None:
+                    rows = await cloud.list_bindings(actor.platform, actor.sender, actor=actor, region=selected)
                     for row in rows:
-                        if region_prefix and row.get("region") != region:
-                            continue
+                        target = row.get("region")
                         bid = row.get("id")
-                        if isinstance(bid, int):
-                            await cloud.delete_binding(bid)
+                        if target in SAVE_SERVERS and (selected is None or target == selected) and type(bid) is int:
+                            await cloud.delete_binding(bid, actor=actor, region=target)
                             removed = True
-                except CloudError as exc:
-                    yield event.plain_result(self._cloud_error_text(exc))
-                    return
+                removed = await self.binding_store.remove(actor, selected) or removed
+            except (CloudError, OSError, ValueError):
+                yield event.plain_result("未能确认所有解绑操作完成；请稍后重试。")
+                return
             if removed:
-                yield event.plain_result(
-                    "已解绑存档。角色 Rank 与歌曲达成将不再显示；"
-                    "如需撤销存档授权，请到 bdon.moe 账号页操作。"
-                )
+                yield event.plain_result("已解绑资料。若需撤销平台上的存档授权，请在 bdon.moe 账号页操作。")
             else:
-                yield event.plain_result("还没有绑定存档。")
+                yield event.plain_result("该范围内没有已绑定资料。")
             return
 
         raw = self._first_arg(args)
         if not raw:
-            yield event.plain_result(
-                f"用法：{prefix}绑定存档 资料ID（例如 {prefix}绑定存档 21111111111）。\n"
-                "绑定后发送「查资料」即可显示角色 Rank 与歌曲达成。"
-            )
+            yield event.plain_result(f"用法：{prefix}绑定存档 资料ID。绑定只保存公开资料书签。")
             return
-        effective = (
-            region
-            if region_prefix
-            else (infer_profile_region(raw) or "jp")
-        )
+        effective = region if region_prefix else (infer_profile_region(raw) or "jp")
         profile_id = validate_profile_id(effective, raw)
         if profile_id is None:
             yield event.plain_result(self._profile_id_format_text(effective))
             return
 
         display_name = ""
-        if cloud is not None:
-            try:
-                created = await cloud.create_binding(
-                    platform, user_key, effective, profile_id
-                )
+        try:
+            if cloud is not None:
+                created = await cloud.create_binding(actor.platform, actor.sender, effective, profile_id, actor=actor)
+                if created.get("region") != effective or created.get("profileId") != profile_id:
+                    raise CloudError("invalid binding response", code="protocol")
                 display_name = str(created.get("displayName") or "").strip()
-            except CloudError as exc:
-                yield event.plain_result(self._profile_error_text(exc))
-                return
+            else:
+                await self.binding_store.set(actor, SaveBinding(
+                    effective, profile_id, SAVE_SERVERS[effective], datetime.now().isoformat(timespec="seconds")
+                ))
+        except CloudError as exc:
+            yield event.plain_result(self._profile_error_text(exc))
+            return
+        except (ValueError, OSError):
+            yield event.plain_result("无法保存本地资料绑定，请稍后重试。")
+            return
 
-        binding = SaveBinding(
-            region=effective,
-            profile_id=profile_id,
-            save_server=SAVE_SERVERS[effective],
-            bound_at=datetime.now().isoformat(timespec="seconds"),
-        )
-        await self.binding_store.set(user_key, binding)
-        invite = await self._invite_link()
         name_note = f"（{display_name}）" if display_name else ""
-        extra = (
-            f"；如需组卡或立即缓存存档，请再发送「{prefix}导入存档」"
-            if cloud is not None
-            else ""
-        )
-        yield event.plain_result(
-            f"已绑定{REGIONS[effective].label}资料 {profile_id}{name_note}"
-            f"（存档服务器 {SAVE_SERVERS[effective]}）。\n"
-            f"若尚未授权存档，请打开 {invite} 登录后选择并授权该存档；"
-            f"授权后发送「{prefix}查资料」即可显示角色 Rank 与歌曲达成{extra}。"
-        )
+        note = "如需使用存档，请在私聊核验归属；仅授权开放平台应用不等于核验。"
+        if actor.private and cloud is not None:
+            note += f" 平台授权页：{await self._invite_link()}"
+        yield event.plain_result(f"已绑定{REGIONS[effective].label}公开资料 {profile_id}{name_note}。 {note}")
 
     async def _handle_profile_command(
         self,
@@ -1876,16 +1842,20 @@ class BdonPlugin(Star):
         if client is None:
             yield event.plain_result(self._missing_secret_text())
             return
-        user_key = self._gacha_user(event)
+        actor = actor_from_event(event)
+        user_key = actor.storage_key if actor else self._gacha_user(event)
         query = self._first_arg(args)
-        preferred = region if region_prefix else (infer_profile_region(query) if query else None)
-        try:
-            binding, cloud_binding_id = await self._resolve_user_binding(
-                event, client, preferred
-            )
-        except CloudError as exc:
-            yield event.plain_result(self._cloud_error_text(exc))
+        if kind == "song_progress" and (actor is None or not actor.private):
+            yield event.plain_result("歌曲进度仅可在私聊且核验存档归属后查询。")
             return
+        binding, cloud_binding_id = None, None
+        if not query or kind == "song_progress":
+            preferred = region if region_prefix else (infer_profile_region(query) if query else None)
+            try:
+                binding, cloud_binding_id = await self._resolve_user_binding(event, client, preferred)
+            except CloudError as exc:
+                yield event.plain_result(self._cloud_error_text(exc))
+                return
 
         if kind == "song_progress":
             async for result in self._handle_song_progress(
@@ -1979,33 +1949,24 @@ class BdonPlugin(Star):
             return
 
         summary: SaveSummary | None = None
-        save_note = ""
-        if binding and binding.region == region and binding.profile_id == profile_id:
+        access: SaveAccess | None = None
+        actor = actor_from_event(event)
+        save_note = "当前显示公开资料；存档进度仅在私聊核验归属后可用。"
+        if actor and actor.private and binding and binding.region == region and binding.profile_id == profile_id:
             try:
-                summary = await self._get_save_summary(
-                    client,
-                    binding,
-                    dataset,
-                    region,
-                    script,
+                summary, access = await self._get_save_summary(
+                    event, actor, client, binding, dataset, region, script,
                     cloud_binding_id=cloud_binding_id,
                 )
             except SaveError as exc:
                 save_note = str(exc)
-            except (ProfileError, CloudError) as exc:
+            except CloudError as exc:
                 save_note = self._save_profile_error_text(exc)
             except Exception:  # noqa: BLE001 - keep the profile page renderable
-                logger.exception("[bdon] save parsing failed")
-                save_note = "存档解析失败，角色 Rank 与歌曲达成暂不可用"
+                logger.warning("[bdon] save summary unavailable")
+                save_note = "存档进度暂不可用。"
             else:
-                if summary.issues:
-                    save_note = "；".join(summary.issues)
-        else:
-            save_note = (
-                "绑定该资料后可显示角色 Rank 与歌曲达成"
-                if binding is not None
-                else "绑定存档后可显示角色 Rank 与歌曲达成"
-            )
+                save_note = "；".join(summary.issues)
 
         background = await self._profile_background(client, region, profile_id)
         context = self._profile_context(
@@ -2018,21 +1979,25 @@ class BdonPlugin(Star):
             save_note,
         )
         try:
+            if access is not None:
+                current = await self._private_access(event, client, actor, access.binding_id, region)
+                if current != access:
+                    raise self._proof_required()
             path = await self.renderer.render(
-                "profile.html",
-                context,
-                width=PROFILE_WIDTH,
-                image_type="jpeg",
-                quality=PROFILE_JPEG_QUALITY,
-                scale="high",
+                "profile.html", context, width=PROFILE_WIDTH, image_type="jpeg",
+                quality=PROFILE_JPEG_QUALITY, scale="high",
+                **({"cache_ttl": 0} if access is not None else {}),
             )
-        except RenderError as exc:
-            logger.warning("[bdon] profile render failed: %s", exc)
-            yield event.plain_result(f"图片渲染失败：{exc}")
+            if access is not None:
+                current = await self._private_access(event, client, actor, access.binding_id, region)
+                if current != access:
+                    raise self._proof_required()
+        except CloudError as exc:
+            yield event.plain_result(self._save_profile_error_text(exc))
             return
-        except Exception as exc:  # noqa: BLE001
-            logger.exception("[bdon] profile render failed")
-            yield event.plain_result(f"玩家资料渲染失败：{exc}")
+        except Exception:  # noqa: BLE001 - never echo private render payloads or paths
+            logger.warning("[bdon] profile render failed")
+            yield event.plain_result("资料图片渲染失败，请稍后重试。")
             return
         yield event.image_result(str(path))
 
@@ -2188,6 +2153,8 @@ class BdonPlugin(Star):
 
     async def _get_save_summary(
         self,
+        event: AstrMessageEvent,
+        actor: Actor,
         client: CloudClient | MoeNotesClient,
         binding: SaveBinding,
         dataset: Any,
@@ -2195,37 +2162,31 @@ class BdonPlugin(Star):
         script: str,
         *,
         cloud_binding_id: int | None = None,
-    ) -> SaveSummary:
-        key = (binding.save_server, binding.profile_id)
+    ) -> tuple[SaveSummary, SaveAccess]:
+        if cloud_binding_id is None or client is not self._get_cloud_client():
+            raise self._proof_required()
+        access = await self._private_access(event, client, actor, cloud_binding_id, region)
+        if access.profile_id != binding.profile_id:
+            raise self._proof_required()
+        if not access.snapshot_version:
+            raise SaveError("已核验归属，但还没有当前存档，请先在私聊发送「导入存档」。")
+        key = (id(client), actor, access, script)
         ttl = max(1, _as_int(self.config.get("save_cache_minutes"), 10)) * 60
         cached = self._save_summaries.get(key)
         if cached is not None and time.time() - cached.fetched_at < ttl:
             self._save_summaries.move_to_end(key)
-            return cached
+            return cached, access
 
+        progression = await client.save_progression(
+            cloud_binding_id, refresh=False, auto_import=False, actor=actor, region=region,
+        )
+        if not access.matches(progression):
+            raise self._proof_required()
         rank_rows = await self._character_rank_rows(region, script)
         character_ids = [
-            character.id
-            for character in dataset.characters.values()
-            if not character.is_non_playable
+            character.id for character in dataset.characters.values() if not character.is_non_playable
         ]
-        if isinstance(client, CloudClient):
-            if cloud_binding_id is None:
-                raise SaveError("未找到云端绑定记录，请重新发送「绑定存档 资料ID」")
-            progression = await client.save_progression(
-                cloud_binding_id, refresh=False, auto_import=True
-            )
-            summary = await asyncio.to_thread(
-                summary_from_progression, progression, rank_rows, character_ids
-            )
-        else:
-            raw = await client.save(binding.save_server, binding.profile_id)
-            player = await asyncio.to_thread(_bdon_save.extract_player, raw)
-            summary = await asyncio.to_thread(
-                build_summary, player, rank_rows, character_ids
-            )
-            # The raw player object is not stored, logged, or written anywhere.
-            del player
+        summary = await asyncio.to_thread(summary_from_progression, progression, rank_rows, character_ids)
         summary.fetched_at = time.time()
         if not rank_rows:
             summary.issues.append("MasterCharacterRank 数据表未同步，角色 Rank 暂不可用")
@@ -2233,14 +2194,7 @@ class BdonPlugin(Star):
         self._save_summaries.move_to_end(key)
         while len(self._save_summaries) > 64:
             self._save_summaries.popitem(last=False)
-        logger.info(
-            "[bdon] save parsed for %s/%s: %d characters, %d songs",
-            binding.save_server,
-            binding.profile_id,
-            len(summary.character_ranks),
-            len(summary.song_progress),
-        )
-        return summary
+        return summary, access
 
     @staticmethod
     def _song_charts(dataset: Any) -> list[tuple[int, str, str, float]]:
@@ -2591,6 +2545,10 @@ class BdonPlugin(Star):
         query: str,
     ):
         prefix = _display_prefix(region_prefix)
+        actor = actor_from_event(event)
+        if actor is None or not actor.private or client is not self._get_cloud_client():
+            yield event.plain_result("歌曲进度仅可在私聊且核验存档归属后查询；开放平台直连只支持公开查询。")
+            return
         if binding is None:
             yield event.plain_result(
                 f"还没有绑定存档。请先发送「{prefix}绑定存档 资料ID」，"
@@ -2599,7 +2557,7 @@ class BdonPlugin(Star):
             return
         if query and query != binding.profile_id:
             yield event.plain_result(
-                f"当前绑定的是 {binding.profile_id}；"
+                "查询目标和当前绑定不一致；"
                 f"如需查询其他玩家，请先发送「{prefix}绑定存档 {query}」。"
             )
             return
@@ -2628,8 +2586,8 @@ class BdonPlugin(Star):
             yield event.plain_result(f"查询太频繁，请 {wait} 秒后再试。")
             return
         try:
-            summary = await self._get_save_summary(
-                client,
+            summary, access = await self._get_save_summary(
+                event, actor, client,
                 binding,
                 dataset,
                 region,
@@ -2639,12 +2597,12 @@ class BdonPlugin(Star):
         except SaveError as exc:
             yield event.plain_result(str(exc))
             return
-        except (ProfileError, CloudError) as exc:
+        except CloudError as exc:
             yield event.plain_result(self._save_profile_error_text(exc))
             return
         except Exception as exc:  # noqa: BLE001
-            logger.exception("[bdon] song progress save parsing failed")
-            yield event.plain_result(f"存档解析失败：{exc}")
+            logger.warning("[bdon] could not load song progression")
+            yield event.plain_result("歌曲进度暂不可用。")
             return
 
         player_name = f"玩家 {binding.profile_id}"
@@ -2673,70 +2631,58 @@ class BdonPlugin(Star):
             dt=now_label(REGIONS[region].timezone),
         )
         try:
+            current = await self._private_access(event, client, actor, access.binding_id, region)
+            if current != access:
+                raise self._proof_required()
             path = await self.renderer.render(
-                "song_progress.html",
-                context,
-                width=LIST_WIDTH,
-                image_type="jpeg",
-                quality=LIST_JPEG_QUALITY,
-                scale=LIST_SCALE,
+                "song_progress.html", context, width=LIST_WIDTH, image_type="jpeg",
+                quality=LIST_JPEG_QUALITY, scale=LIST_SCALE, cache_ttl=0,
             )
-        except RenderError as exc:
-            logger.warning("[bdon] song progress render failed: %s", exc)
-            yield event.plain_result(f"图片渲染失败：{exc}")
+            current = await self._private_access(event, client, actor, access.binding_id, region)
+            if current != access:
+                raise self._proof_required()
+        except CloudError as exc:
+            yield event.plain_result(self._save_profile_error_text(exc))
             return
-        except Exception as exc:  # noqa: BLE001
-            logger.exception("[bdon] song progress render failed")
-            yield event.plain_result(f"歌曲进度渲染失败：{exc}")
+        except Exception:  # noqa: BLE001
+            logger.warning("[bdon] song progress render failed")
+            yield event.plain_result("歌曲进度图片渲染失败，请稍后重试。")
             return
         yield event.image_result(str(path))
 
     # -- cloud save import / raw profile card / ranking / deck -----------------
     async def _handle_import_save(
-        self,
-        event: AstrMessageEvent,
-        region: str,
-        region_prefix: str,
+        self, event: AstrMessageEvent, region: str, region_prefix: str,
     ):
+        actor = actor_from_event(event)
+        if actor is None or not actor.private:
+            yield event.plain_result("导入存档仅可在私聊且核验归属后操作。")
+            return
         cloud = self._get_cloud_client()
         if cloud is None:
             yield event.plain_result(self._missing_cloud_text())
             return
         prefix = _display_prefix(region_prefix)
         try:
-            row = await self._resolve_cloud_binding(
-                event, cloud, region if region_prefix else None
-            )
-            if row is None or not isinstance(row.get("id"), int):
+            row = await self._resolve_cloud_binding(event, cloud, region if region_prefix else None)
+            if row is None or type(row.get("id")) is not int:
                 yield event.plain_result(f"请先发送「{prefix}绑定存档 资料ID」。")
                 return
-            data = await cloud.import_save(row["id"])
+            target = row["region"]
+            bid = row["id"]
+            before = await self._private_access(event, cloud, actor, bid, target)
+            if before.profile_id != row.get("profileId"):
+                raise self._proof_required()
+            data = await cloud.import_save(bid, actor=actor, region=target)
+            current = await self._private_access(event, cloud, actor, bid, target)
+            if not before.same_binding(current) or not current.snapshot_version or not current.matches(data):
+                raise self._proof_required()
         except CloudError as exc:
-            if exc.not_found:
-                invite = await self._invite_link()
-                yield event.plain_result(
-                    "没有可用的存档授权。请先在下面链接登录后上传并授权存档，再发送「导入存档」：\n"
-                    f"{invite}"
-                )
-                return
-            yield event.plain_result(self._cloud_error_text(exc))
+            yield event.plain_result(self._save_profile_error_text(exc))
             return
-        except Exception as exc:  # noqa: BLE001
-            logger.exception("[bdon] import save failed")
-            yield event.plain_result(f"导入存档失败：{exc}")
-            return
-
-        # Invalidate cached in-memory save summary so next profile/progress reflects it.
-        save_server = str(data.get("saveServer") or "")
-        profile_id = str(data.get("profileId") or data.get("accountId") or "")
-        if save_server and profile_id:
-            self._save_summaries.pop((save_server, profile_id), None)
-        yield event.plain_result(
-            "存档导入完成\n"
-            f"账号：{data.get('name') or '?'}（{data.get('accountId') or profile_id}）\n"
-            f"成员卡：{data.get('memberCardCount', 0)} 张 · 支援卡：{data.get('supportCardCount', 0)} 张\n"
-            f"数据版本：{str(data.get('sha256') or '')[:12]}…"
-        )
+        members = _as_int(data.get("memberCardCount"), 0)
+        supports = _as_int(data.get("supportCardCount"), 0)
+        yield event.plain_result(f"存档导入完成。成员卡：{members} 张 · 支援卡：{supports} 张。")
 
     async def _handle_profile_card_raw(
         self,
@@ -2750,26 +2696,22 @@ class BdonPlugin(Star):
             yield event.plain_result(self._missing_secret_text())
             return
         prefix = _display_prefix(region_prefix)
-        try:
-            binding, _ = await self._resolve_user_binding(
-                event, client, region if region_prefix else None
-            )
-        except CloudError as exc:
-            yield event.plain_result(self._cloud_error_text(exc))
-            return
-
         tokens = tokenize_args(args)
+        binding = None
         page = 1
-        query = ""
+        query = tokens[0].lstrip("#＃") if tokens else ""
+        page_or_id = len(tokens) == 1 and tokens[0].isdigit() and int(tokens[0]) <= 50
         if len(tokens) >= 2 and tokens[-1].isdigit():
             page = max(1, min(50, int(tokens[-1])))
-            query = tokens[0].lstrip("#＃")
-        elif len(tokens) == 1:
-            candidate = tokens[0].lstrip("#＃")
-            if candidate.isdigit() and int(candidate) <= 50 and binding is not None:
-                page = max(1, int(candidate))
-            else:
-                query = candidate
+        elif not tokens or page_or_id:
+            try:
+                binding, _ = await self._resolve_user_binding(event, client, region if region_prefix else None)
+            except CloudError as exc:
+                if not page_or_id:
+                    yield event.plain_result(self._cloud_error_text(exc))
+                    return
+            if binding and page_or_id:
+                page, query = max(1, int(tokens[0])), ""
 
         profile_id = query or (binding.profile_id if binding else "")
         if not profile_id:
@@ -3238,20 +3180,39 @@ class BdonPlugin(Star):
         return max(0, min(120, seconds))
 
     async def _wait_deck_job(
-        self, cloud: CloudClient, job_id: str, seconds: int
+        self, cloud: CloudClient, job_id: str, seconds: int, *, actor: Actor, region: str,
     ) -> dict[str, Any]:
         deadline = time.monotonic() + seconds
-        data: dict[str, Any] = {"id": job_id, "status": "queued"}
+        data: dict[str, Any] = {}
         while time.monotonic() < deadline:
             await asyncio.sleep(0.5)
-            try:
-                data = await cloud.get_deck_job(job_id)
-            except CloudError as exc:
-                logger.warning("[bdon] 组卡任务轮询失败：%s", exc)
-                return data
+            data = await cloud.get_deck_job(job_id, actor=actor, region=region)
             if str(data.get("status")) in {"done", "failed", "unavailable"}:
-                return data
+                break
         return data
+
+    async def _deck_access(
+        self, event: AstrMessageEvent, cloud: CloudClient, actor: Actor,
+        data: dict[str, Any], region: str | None,
+    ) -> SaveAccess:
+        binding_id = data.get("bindingId")
+        target = data.get("region")
+        if type(binding_id) is not int or binding_id <= 0 or target not in REGIONS or (region and target != region):
+            raise self._proof_required()
+        access = await self._private_access(event, cloud, actor, binding_id, target)
+        if not access.snapshot_version or not access.matches(data, include_profile=False):
+            raise self._proof_required()
+        return access
+
+    async def _prepare_deck_reply(
+        self, event: AstrMessageEvent, cloud: CloudClient, actor: Actor,
+        data: dict[str, Any], region: str | None, script: str,
+    ) -> tuple[str, Any]:
+        access = await self._deck_access(event, cloud, actor, data, region)
+        reply = await self._deck_reply(data, script=script)
+        if await self._private_access(event, cloud, actor, access.binding_id, access.region) != access:
+            raise self._proof_required()
+        return reply
 
     async def _deck_reply(
         self, data: dict[str, Any], *, script: str = "simplified"
@@ -3288,7 +3249,7 @@ class BdonPlugin(Star):
                 if path:
                     return "image", path
             except Exception as exc:  # noqa: BLE001 - text fallback keeps deck usable
-                logger.warning("[bdon] 组卡图片渲染失败，降级为文本：%s", exc)
+                logger.warning("[bdon] deck render failed; using text")
         return "text", format_deck_text(view)
 
     async def _handle_deck_command(
@@ -3300,6 +3261,10 @@ class BdonPlugin(Star):
         kind: str,
         args: str,
     ):
+        actor = actor_from_event(event)
+        if kind not in {"deck_songs", "deck_events"} and (actor is None or not actor.private):
+            yield event.plain_result("组卡与组卡结果仅可在私聊且核验存档归属后使用。")
+            return
         cloud = self._get_cloud_client()
         if cloud is None:
             yield event.plain_result(self._missing_cloud_text())
@@ -3312,8 +3277,11 @@ class BdonPlugin(Star):
                 if not job_id:
                     yield event.plain_result(f"用法：{prefix}组卡结果 <任务ID>")
                     return
-                data = await cloud.get_deck_job(job_id)
-                reply_kind, payload = await self._deck_reply(data, script=script)
+                requested = region if region_prefix else None
+                data = await cloud.get_deck_job(job_id, actor=actor, region=requested)
+                if data.get("id") != job_id:
+                    raise self._proof_required()
+                reply_kind, payload = await self._prepare_deck_reply(event, cloud, actor, data, requested, script)
                 if reply_kind == "image":
                     yield event.image_result(str(payload))
                 else:
@@ -3394,7 +3362,11 @@ class BdonPlugin(Star):
 
             # Pick the account region before reading either event calendar.
             tokens = tokenize_args(args)
-            requested_region = deck_region(tokens) or (region if region_prefix else None)
+            argument_region = deck_region(tokens)
+            if region_prefix and argument_region and argument_region != region:
+                yield event.plain_result("指令前缀与参数区服不一致，请使用同一区服。")
+                return
+            requested_region = region if region_prefix else argument_region
             row = await self._resolve_cloud_binding(event, cloud, requested_region)
             if row is None or not isinstance(row.get("id"), int):
                 yield event.plain_result(
@@ -3406,6 +3378,12 @@ class BdonPlugin(Star):
                 yield event.plain_result(
                     f"请先发送「{requested_region} 绑定存档 <资料ID>」并导入该区服的存档。"
                 )
+                return
+            access = await self._private_access(event, cloud, actor, row["id"], target_region)
+            if access.profile_id != row.get("profileId"):
+                raise self._proof_required()
+            if not access.snapshot_version:
+                yield event.plain_result("已核验归属，请先在私聊导入当前存档再组卡。")
                 return
             event_calendar = None
             if any(parse_event_selector(token) is not None for token in tokens):
@@ -3449,10 +3427,13 @@ class BdonPlugin(Star):
                 event_id=parsed["eventId"],
                 song_id=parsed["songId"],
                 difficulty=parsed["difficulty"],
-                goal=parsed["goal"],
+                goal=parsed["goal"], actor=actor, region=target_region,
             )
+            if not access.matches(data, include_profile=False):
+                raise self._proof_required()
             status = str(data.get("status") or "")
             if status == "unavailable":
+                await self._deck_access(event, cloud, actor, data, target_region)
                 yield event.plain_result(
                     "组卡服务尚未配置（HANEOKA_WORKER_URL 为空）。\n"
                     "云后端已收到请求，但还没有接上 Haneoka worker。"
@@ -3462,12 +3443,13 @@ class BdonPlugin(Star):
             job_id = str(data.get("id") or "")
             wait_seconds = self._deck_wait_seconds(self.config)
             if wait_seconds > 0 and status not in {"done", "failed"} and job_id:
-                data = await self._wait_deck_job(cloud, job_id, wait_seconds)
+                data = await self._wait_deck_job(cloud, job_id, wait_seconds, actor=actor, region=target_region) or data
                 status = str(data.get("status") or "")
 
             if status == "done":
-                reply_kind, payload = await self._deck_reply(
-                    data, script=resolve_region(target_region)[1] if target_region != "tw" else script
+                reply_kind, payload = await self._prepare_deck_reply(
+                    event, cloud, actor, data, target_region,
+                    resolve_region(target_region)[1] if target_region != "tw" else script,
                 )
                 if reply_kind == "image":
                     yield event.image_result(str(payload))
@@ -3475,6 +3457,7 @@ class BdonPlugin(Star):
                     yield event.plain_result(payload)
                 return
 
+            await self._deck_access(event, cloud, actor, data, target_region)
             early = deck_early_text(data)
             if early:
                 yield event.plain_result(early)
@@ -3499,10 +3482,10 @@ class BdonPlugin(Star):
                 f"任务还在计算；发送「组卡结果 {job_id}」查看。"
             )
         except CloudError as exc:
-            yield event.plain_result(self._cloud_error_text(exc))
+            yield event.plain_result(self._save_profile_error_text(exc))
         except Exception as exc:  # noqa: BLE001
-            logger.exception("[bdon] deck command failed")
-            yield event.plain_result(f"组卡失败：{exc}")
+            logger.warning("[bdon] deck command failed")
+            yield event.plain_result("组卡暂不可用，请稍后重试。")
 
     # -- raw artwork -----------------------------------------------------------
     async def _handle_art(

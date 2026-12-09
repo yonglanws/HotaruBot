@@ -27,6 +27,8 @@ from zoneinfo import ZoneInfo
 
 import aiohttp
 
+from .owner import Actor
+
 DEFAULT_API_BASE = "https://passport.bdon.moe/api/open/v1"
 # The ranking card endpoint is public and mirrors the same rendered page.  It
 # is a fallback for the background only, never for profile data.
@@ -470,7 +472,7 @@ class MoeNotesClient:
 
 @dataclass
 class SaveBinding:
-    """One user's authorised save: the account is the profile id in the save."""
+    """A public profile bookmark. This metadata does not prove save ownership."""
 
     region: str
     profile_id: str
@@ -556,6 +558,114 @@ class BindingStore:
                 await asyncio.to_thread(self._write, data)
                 self._data = data
             return removed
+
+
+class ScopedBindingStore:
+    """Local public bookmarks; legacy records cannot attest a Bot namespace."""
+
+    def __init__(self, path: Path, legacy_path: Path) -> None:
+        self.path = path
+        self.legacy_path = legacy_path
+        self._lock = threading.Lock()
+
+    def _read(self) -> dict[str, Any]:
+        try:
+            data = json.loads(self.path.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            return self._migrate_legacy()
+        if (
+            not isinstance(data, dict) or data.get("version") != 2
+            or not isinstance(data.get("bookmarks"), dict)
+            or not isinstance(data.get("unbound"), dict)
+        ):
+            raise ValueError("invalid scoped binding store")
+        return data
+
+    def _migrate_legacy(self) -> dict[str, Any]:
+        try:
+            legacy = json.loads(self.legacy_path.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            legacy = {"users": {}}
+        users = legacy.get("users") if isinstance(legacy, dict) else None
+        if not isinstance(users, dict):
+            raise ValueError("invalid legacy binding store")
+        bookmarks = set()
+        for entry in users.values():
+            if isinstance(entry, dict):
+                region = str(entry.get("region") or "")
+                profile_id = validate_profile_id(region, str(entry.get("profile_id") or ""))
+                if profile_id:
+                    bookmarks.add((region, profile_id))
+        data = {
+            "version": 2,
+            "bookmarks": {},
+            "unbound": {},
+            "legacyBookmarks": [
+                {"region": region, "profile_id": profile_id} for region, profile_id in sorted(bookmarks)
+            ],
+        }
+        self._write(data)
+        return data
+
+    def _write(self, data: dict[str, Any]) -> None:
+        temporary = self.path.with_suffix(self.path.suffix + ".part")
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        with temporary.open("w", encoding="utf-8") as output:
+            json.dump(data, output, ensure_ascii=False, indent=2)
+            output.flush()
+            os.fsync(output.fileno())
+        os.replace(temporary, self.path)
+
+    def _apply(self, change):
+        with self._lock:
+            return change(self._read())
+
+    async def migrate(self) -> None:
+        await asyncio.to_thread(self._apply, lambda _data: None)
+
+    async def get(self, actor: Actor, region: str | None = None) -> SaveBinding | None:
+        def select(data):
+            rows = data["bookmarks"].get(actor.storage_key, {})
+            unbound = data["unbound"].get(actor.storage_key, [])
+            regions = (region,) if region else ("tw", "jp", "en", "kr")
+            for candidate in regions:
+                row = rows.get(candidate)
+                if candidate in SAVE_SERVERS and row and candidate not in unbound:
+                    return SaveBinding(candidate, row["profile_id"], SAVE_SERVERS[candidate], row["bound_at"])
+            return None
+
+        return await asyncio.to_thread(self._apply, select)
+
+    async def set(self, actor: Actor, binding: SaveBinding) -> None:
+        def put(data):
+            key = actor.storage_key
+            data["bookmarks"].setdefault(key, {})[binding.region] = {
+                "profile_id": binding.profile_id, "bound_at": binding.bound_at,
+            }
+            removed = data["unbound"].get(key, [])
+            if binding.region in removed:
+                removed.remove(binding.region)
+                if not removed:
+                    data["unbound"].pop(key)
+            self._write(data)
+
+        await asyncio.to_thread(self._apply, put)
+
+    async def remove(self, actor: Actor, region: str | None = None) -> bool:
+        def drop(data):
+            key = actor.storage_key
+            rows = data["bookmarks"].get(key, {})
+            targets = (region,) if region else tuple(SAVE_SERVERS)
+            removed = any(target in rows for target in targets)
+            for target in targets:
+                rows.pop(target, None)
+            if not rows:
+                data["bookmarks"].pop(key, None)
+            data["unbound"][key] = sorted(set(data["unbound"].get(key, ())) | set(targets))
+            self._write(data)
+            return removed
+
+        return await asyncio.to_thread(self._apply, drop)
 
 
 def format_timestamp(value: int, timezone_name: str = "UTC") -> str:

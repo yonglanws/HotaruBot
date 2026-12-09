@@ -478,6 +478,24 @@ class _Event:
         self.text = text
         self.stopped = False
 
+    def get_platform_id(self) -> str:
+        return "fixture-adapter"
+
+    def get_self_id(self) -> str:
+        return "fixture-bot"
+
+    def get_group_id(self) -> str:
+        return ""
+
+    def is_private_chat(self) -> bool:
+        return True
+
+    def get_platform_name(self) -> str:
+        return "fixture"
+
+    def get_sender_id(self) -> str:
+        return "fixture-sender"
+
     def get_message_str(self) -> str:
         return self.text
 
@@ -499,14 +517,17 @@ def test_bind_and_unbind_command(tmp_path: Path) -> None:
     from astrbot_plugin_bdon.main import BdonPlugin
 
     plugin = BdonPlugin(None, {})
-    plugin.binding_store = BindingStore(tmp_path / "bindings.json")
+    from astrbot_plugin_bdon.bdon.owner import actor_from_event
+    from astrbot_plugin_bdon.bdon.profile import ScopedBindingStore
+
+    plugin.binding_store = ScopedBindingStore(tmp_path / "bindings.json", tmp_path / "legacy.json")
     event = _Event("绑定存档 21111111111")
     results = asyncio.run(_collect(plugin.on_bdon_message(event)))
     assert event.stopped
     assert results and results[0][0] == "plain"
     assert "已绑定" in results[0][1]
 
-    binding = asyncio.run(plugin.binding_store.get("default"))
+    binding = asyncio.run(plugin.binding_store.get(actor_from_event(event)))
     assert binding is not None
     assert binding.region == "tw"
     assert binding.profile_id == "21111111111"
@@ -515,7 +536,7 @@ def test_bind_and_unbind_command(tmp_path: Path) -> None:
     event = _Event("解绑存档")
     results = asyncio.run(_collect(plugin.on_bdon_message(event)))
     assert results and "已解绑" in results[0][1]
-    assert asyncio.run(plugin.binding_store.get("default")) is None
+    assert asyncio.run(plugin.binding_store.get(actor_from_event(event))) is None
 
 
 def test_profile_command_without_secret() -> None:

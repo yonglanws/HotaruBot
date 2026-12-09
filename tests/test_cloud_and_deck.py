@@ -75,7 +75,19 @@ class _FakeEvent:
         self.text = text
         self.sender = sender
         self.stopped = False
-        self.unified_msg_origin = f"qq:GroupMessage:{sender}"
+        self.unified_msg_origin = f"qq:FriendMessage:{sender}"
+
+    def get_platform_id(self) -> str:
+        return "fixture-adapter"
+
+    def get_self_id(self) -> str:
+        return "fixture-bot"
+
+    def get_group_id(self) -> str:
+        return ""
+
+    def is_private_chat(self) -> bool:
+        return True
 
     def get_message_str(self) -> str:
         return self.text
@@ -289,17 +301,23 @@ def test_plugin_cloud_handlers(tmp_path):
         async def close(self):
             return None
 
-        async def list_bindings(self, platform: str, user_id: str):
+        async def list_bindings(self, platform: str, user_id: str, **_):
             return list(self.bindings)
 
-        async def create_binding(self, platform: str, user_id: str, region: str, profile_id: str):
+        async def create_binding(self, platform: str, user_id: str, region: str, profile_id: str, **_):
             return {"id": 7, "region": region, "profileId": profile_id, "displayName": "Tomori"}
 
         async def openplatform_invite(self):
             return "https://bdon.moe/open-platform?invite=app_test"
 
-        async def import_save(self, binding_id: int):
-            return {"name": "Tomori", "accountId": "21111111111", "memberCardCount": 27, "supportCardCount": 4, "sha256": "abcdef1234567890"}
+        async def save_access(self, binding_id, *, actor, region):
+            assert actor.private and binding_id == 7 and region == "tw"
+            return plugin_main.SaveAccess(7, "tw", "21111111111", 1, 2, "fixture")
+
+        async def import_save(self, binding_id: int, **_):
+            return {"bindingId": binding_id, "region": "tw", "profileId": "21111111111",
+                    "generation": 1, "snapshotVersion": 2, "proofVersion": "fixture",
+                    "memberCardCount": 27, "supportCardCount": 4}
 
         async def ranking_line(self, region: str, event_id: int, ranks: str = "1,10,100"):
             return {"tiers": [{"rank": 1, "score": 123456}]}
@@ -326,6 +344,7 @@ def test_plugin_cloud_handlers(tmp_path):
 
         async def create_deck_job(self, **kwargs):
             return {
+                "bindingId": 7, "generation": 1, "snapshotVersion": 2, "proofVersion": "fixture",
                 "id": "job-42",
                 "region": "tw",
                 "eventId": kwargs["event_id"],
