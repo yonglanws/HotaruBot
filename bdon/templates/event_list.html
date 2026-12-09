@@ -39,6 +39,8 @@
   </article>
   {% endfor %}
 </div>
+{% elif resolved.query %}
+{{ empty_state('没有找到匹配的活动', '试试其他关键词，或发送「' ~ region_prefix ~ '查活动 #ID」查看详情。') }}
 {% else %}
 {{ empty_state('暂无活动', '还没有收录活动数据，请先同步 MasterData。') }}
 {% endif %}

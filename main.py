@@ -126,7 +126,9 @@ from .bdon.profile import (
     public_card_url,
     validate_profile_id,
 )
-from .bdon.render import AstrBotRenderService, PageRenderer, RenderError, RenderService
+from .bdon.render import (
+    AstrBotRenderService, PageRenderer, RenderError, RenderService, _verified_image,
+)
 from .bdon.render_metrics import DEFAULT_METRICS_PORT, MetricsExporter
 from .bdon.save import (
     DIFFICULTY_ORDER,
@@ -137,7 +139,9 @@ from .bdon.save import (
     summarize_songs,
     summary_from_progression,
 )
-from .bdon.search import Resolved, cap_items, resolve
+from .bdon.search import Resolved, cap_items, public_id_overrides, resolve, unique_by_id
+
+PUBLIC_SEARCH_KINDS = {"card", "support", "song", "event"}
 
 KIND_ACCENTS = {
     "song": "#4C9DF0",
@@ -781,18 +785,25 @@ class BdonPlugin(Star):
             return
 
         try:
-            if kind == "event_list":
-                path = await self._render_event_list(
-                    region, script, region_prefix, dataset
-                )
-            elif kind == "catalog":
+            subkind = None
+            if kind == "catalog":
                 subkind_key = unicodedata.normalize("NFKC", args or "").strip().lower()
                 subkind = CATALOG_SUBKINDS.get(subkind_key)
-                if subkind == "event":
-                    path = await self._render_event_list(
-                        region, script, region_prefix, dataset, "图鉴"
-                    )
-                elif subkind == "gacha":
+            query_kind = subkind or kind
+            list_label = None
+            if kind == "event_list":
+                query_kind, list_label = "event", "活动一览"
+            elif subkind in PUBLIC_SEARCH_KINDS:
+                list_label = "图鉴" if subkind == "event" else KIND_COMMANDS[subkind]
+            if query_kind in PUBLIC_SEARCH_KINDS:
+                async for result in self._handle_public_search(
+                    event, region, script, region_prefix, dataset, query_kind,
+                    "" if list_label else args, list_label=list_label,
+                ):
+                    yield result
+                return
+            if kind == "catalog":
+                if subkind == "gacha":
                     try:
                         async for result in self._handle_gacha(
                             event,
@@ -3763,20 +3774,6 @@ class BdonPlugin(Star):
             scale=LIST_SCALE,
         )
 
-    async def _render_event_list(
-        self,
-        region: str,
-        script: str,
-        region_prefix: str,
-        dataset: Any,
-        command_label: str = "活动一览",
-    ) -> str | Path:
-        items = dataset.items_for("event")
-        resolved = Resolved(mode="list", items=list(items), total=len(items))
-        return await self._render_event_listing(
-            region, script, region_prefix, resolved, command_label
-        )
-
     async def _render_event_listing(
         self,
         region: str,
@@ -3814,23 +3811,15 @@ class BdonPlugin(Star):
         if parse_event_selector(query) is not None:
             item = resolve_event_selector(events, query, timezone_name=timezone_name)
             return Resolved(mode="detail", item=item, total=1, exact=True)
-        return resolve(events, query, page_size=LIST_PAGE_SIZE, kind="event")
+        return resolve(events, query, page_size=LIST_PAGE_SIZE, kind="event", public=True)
 
-    async def _render_query(
-        self,
-        region: str,
-        script: str,
-        region_prefix: str,
-        dataset: Any,
-        kind: str,
-        args: str,
-    ) -> str | Path:
-        items = dataset.items_for(kind)
-        command_label = KIND_COMMANDS[kind]
-        browse: dict[str, int] | None = None
-
+    @staticmethod
+    def _resolve_query(
+        region: str, items: list[Any], kind: str, args: str, *, public: bool = False,
+    ) -> tuple[Resolved, dict[str, int] | None]:
+        browse = None
         if kind == "event":
-            resolved = self._resolve_event(items, args, timezone_name=REGIONS[region].timezone)
+            resolved = BdonPlugin._resolve_event(items, args, timezone_name=REGIONS[region].timezone)
         else:
             if (
                 not (args or "").strip()
@@ -3855,10 +3844,99 @@ class BdonPlugin(Star):
                     "limit": BROWSE_LIMIT,
                 }
                 items = ordered[:BROWSE_LIMIT]
-            resolved = resolve(items, args, page_size=LIST_PAGE_SIZE, kind=kind)
-        # One image per list: a broad keyword must not draw the whole table.
-        resolved = cap_items(resolved, LIST_ITEM_LIMIT)
+            resolved = resolve(items, args, page_size=LIST_PAGE_SIZE, kind=kind, public=public)
+        # Route on the full selection before applying the image row limit.
+        return cap_items(resolved, LIST_ITEM_LIMIT), browse
 
+    async def _handle_public_search(
+        self,
+        event: AstrMessageEvent,
+        region: str,
+        script: str,
+        region_prefix: str,
+        dataset: Any,
+        kind: str,
+        args: str,
+        *,
+        list_label: str | None = None,
+    ):
+        items = unique_by_id(dataset.items_for(kind))
+        if kind == "event" and list_label:
+            resolved = cap_items(Resolved(mode="list", items=items, total=len(items)), LIST_ITEM_LIMIT)
+            browse = None
+        else:
+            resolved, browse = self._resolve_query(region, items, kind, args, public=True)
+        prefix = _display_prefix(region_prefix)
+        command = f"{prefix}{KIND_COMMANDS[kind]}"
+        label = KIND_LABELS[kind]
+        no_data = f"{REGIONS[region].label}暂无{label}数据，请让管理员发送「同步数据」后重试。"
+        if not resolved.total and not list_label:
+            if not items:
+                yield event.plain_result(no_data)
+            else:
+                browse_command = f"{prefix}活动一览" if kind == "event" else command
+                yield event.plain_result(
+                    f"没有找到匹配「{resolved.query}」的{label}。试试其他关键词，"
+                    f"或用「{command} #ID」精确查询；也可发送「{browse_command}」浏览。"
+                )
+            return
+
+        rows = [resolved.item] if resolved.mode == "detail" else resolved.items
+        id_overrides = public_id_overrides(items, rows)
+        try:
+            path = await self._render_resolved_query(
+                region, script, region_prefix, dataset, kind, resolved,
+                browse=browse, id_overrides=id_overrides, list_label=list_label,
+            )
+            # Cache admission validates images, but a rejected entry can still
+            # be returned by the renderer. Never send an unusable screenshot.
+            if not path or not await asyncio.to_thread(_verified_image, Path(path)):
+                raise RenderError("渲染没有返回可用图片")
+            reply = event.image_result(str(path))
+        except Exception as exc:  # noqa: BLE001 - preserve public results on any image failure
+            logger.warning("[bdon] public %s image failed: %s", kind, type(exc).__name__)
+            if not rows:
+                yield event.plain_result(f"图片渲染失败。{no_data}")
+                return
+            ids = [id_overrides.get(item.id, f"#{getattr(item, 'display_id', item.id)}") for item in rows]
+            lines = "\n".join(f"{item.title_for_search} {item_id}" for item, item_id in zip(rows, ids))
+            total = browse["total"] if browse else resolved.total
+            count = f"（显示 {len(rows)} / {total} 项）" if resolved.mode == "list" else ""
+            action = "查看详情" if resolved.mode == "list" else "重试"
+            yield event.plain_result(
+                f"图片渲染失败，文字结果{count}：\n{lines}\n例如发送「{command} {ids[0]}」{action}。"
+            )
+        else:
+            yield reply
+
+    async def _render_query(
+        self,
+        region: str,
+        script: str,
+        region_prefix: str,
+        dataset: Any,
+        kind: str,
+        args: str,
+    ) -> str | Path:
+        resolved, browse = self._resolve_query(region, dataset.items_for(kind), kind, args)
+        return await self._render_resolved_query(
+            region, script, region_prefix, dataset, kind, resolved, browse=browse,
+        )
+
+    async def _render_resolved_query(
+        self,
+        region: str,
+        script: str,
+        region_prefix: str,
+        dataset: Any,
+        kind: str,
+        resolved: Resolved,
+        *,
+        browse: dict[str, int] | None = None,
+        id_overrides: dict[int, str] | None = None,
+        list_label: str | None = None,
+    ) -> str | Path:
+        command_label = list_label or KIND_COMMANDS[kind]
         if resolved.mode == "detail" and resolved.item is not None:
             item = resolved.item
             # Stickers and comics are single finished images: send the asset
@@ -3921,6 +3999,8 @@ class BdonPlugin(Star):
         context["resolved"] = resolved
         context["kind"] = kind
         context["columns"] = list_columns(kind, len(resolved.items))
+        if id_overrides:
+            context["id_overrides"] = id_overrides
         if browse is not None:
             context["browse"] = browse
         # Long card grids compress well as high-quality JPEG while keeping text

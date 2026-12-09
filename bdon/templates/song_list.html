@@ -31,7 +31,7 @@
       {% if song.band_name %}<div class="corner-badge"><span class="band-corner-pill" style="--band:{{ song.band_color }}"><i></i>{{ song.band_name }}</span></div>{% endif %}
       <div class="corner-badge right">{{ attr_chip(song.type_label, song.type_color, song.type_icon, false) }}</div>
       {% if song.is_new %}<div class="corner-bottom-right"><span class="new-badge">NEW</span></div>{% endif %}
-      <span class="id-tag">#{{ song.display_id }}</span>
+      <span class="id-tag">{{ (id_overrides | default({})).get(song.id, '#' ~ song.display_id) }}</span>
       {{ picture(song.jacket_url, song.jacket_fallback, song.title, '', '♪') }}
     </div>
     <div class="item-body">
