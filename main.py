@@ -385,7 +385,7 @@ class BdonPlugin(Star):
         self._cloud_client_key: tuple[str, str] = ("", "")
         self._deck_catalogs: dict[str, dict[str, Any]] = {}
         self._deck_catalog_loaded: dict[str, float] = {}
-        self._profile_bundles: OrderedDict[tuple[str, str], ProfileBundle] = OrderedDict()
+        self._profile_bundles: OrderedDict[tuple[str, str, int | None], ProfileBundle] = OrderedDict()
         self._save_summaries: OrderedDict[tuple[int, Actor, SaveAccess, str], SaveSummary] = OrderedDict()
         self._profile_cooldowns: dict[str, float] = {}
 
@@ -2008,13 +2008,16 @@ class BdonPlugin(Star):
         profile_id: str,
         dataset: Any,
     ) -> ProfileBundle:
-        key = (region, profile_id)
+        event = self._current_event(dataset)
+        event_id = event.id if event is not None else None
+        key = (region, profile_id, event_id)
         ttl = max(1, _as_int(self.config.get("profile_cache_minutes"), 10)) * 60
         cached = self._profile_bundles.get(key)
         if cached is not None and time.time() - cached.fetched_at < ttl:
             self._profile_bundles.move_to_end(key)
             return cached
 
+        complete = True
         profile = await client.profile(region, profile_id)
         # ``players`` is the authoritative accountId -> playerId mapping; the
         # profile's own ``id`` is the fallback when the batch row is missing.
@@ -2037,18 +2040,20 @@ class BdonPlugin(Star):
                 avatar_id = _as_int(match.get("avatarId"), 0) or None
                 player_id = str(match.get("playerId") or player_id)
         except (ProfileError, CloudError) as exc:
+            complete = exc.not_found and complete
             logger.info("[bdon] level unavailable for %s/%s: %s", region, profile_id, exc)
         favorites: int | None = None
         try:
             favorites = await client.favorites(region, player_id)
         except (ProfileError, CloudError) as exc:
+            complete = exc.not_found and complete
             logger.info("[bdon] favorites unavailable for %s/%s: %s", region, profile_id, exc)
         deck = None
-        event = self._current_event(dataset)
-        if event is not None:
+        if event_id is not None:
             try:
-                deck = await client.event_deck(region, event.id, player_id)
+                deck = await client.event_deck(region, event_id, player_id)
             except (ProfileError, CloudError) as exc:
+                complete = exc.not_found and complete
                 logger.info("[bdon] deck unavailable for %s/%s: %s", region, profile_id, exc)
         bundle = ProfileBundle(
             profile=profile,
@@ -2057,7 +2062,10 @@ class BdonPlugin(Star):
             deck=deck,
             fetched_at=time.time(),
             avatar_id=avatar_id,
+            event_id=event_id,
         )
+        if not complete:
+            return bundle
         self._profile_bundles[key] = bundle
         self._profile_bundles.move_to_end(key)
         while len(self._profile_bundles) > 128:
@@ -2474,8 +2482,9 @@ class BdonPlugin(Star):
         overview = build_profile_overview(
             dataset, summary, deck.get("total_power") if deck else None
         )
-        current_event = self._current_event(dataset)
+        current_event = next((event for event in dataset.events if event.id == bundle.event_id), None)
         return {
+            "region": region_profile,
             "page_title": f"{bundle.profile.name} · 玩家资料 · 汐见萤Bot",
             "background": background,
             "player": bundle.profile,
@@ -2528,7 +2537,6 @@ class BdonPlugin(Star):
             "highest_cleared": highest_cleared,
             "has_save": summary is not None,
             "save_note": save_note,
-            "dt": now_label(region_profile.timezone),
         }
 
     async def _handle_song_progress(
