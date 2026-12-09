@@ -16,6 +16,14 @@ HELP_ARGS: frozenset[str] = frozenset(
     {"help", "-h", "-help", "--help", "?", "？", "帮助", "說明", "说明"}
 )
 
+# Shared wording for the relative event parameters used by these commands.
+EVENT_SELECTORS_HELP = "当期按区服活动时间选择：优先进行中，其次最近将开始，否则最近结束；上期/下期也可写 -1/+1。"
+
+RANKING_SYNC_USAGE = (
+    "用法：同步榜线活动（全部区服）；jp 同步榜线活动（只同步日服）。\n"
+    "区服写在指令前，不接受其他参数。"
+)
+
 # kind -> help body. {prefix} is replaced with the region prefix in use.
 HELP_TEXT: dict[str, str] = {
     "song": (
@@ -58,8 +66,8 @@ HELP_TEXT: dict[str, str] = {
     "event": (
         "【查活动】活动详情\n"
         "用法：{prefix}查活动 [关键词 | 活动ID | 当期/上期/下期]\n"
-        "不填参数时打开当前正在举办的活动。\n"
-        "例：{prefix}查活动 当前\n"
+        "不填参数相当于当期。" + EVENT_SELECTORS_HELP + "\n"
+        "例：{prefix}查活动 上期\n"
         "例：{prefix}查活动 4"
     ),
     "event_list": (
@@ -130,20 +138,20 @@ HELP_TEXT: dict[str, str] = {
     ),
     "ranking": (
         "【查榜】活动榜线\n"
-        "用法：{prefix}查榜 <活动ID> [名次]\n"
-        "名次写法：1,10,100 / 1-10 / 1k / 1w / #1，可混用；最多 100 个。\n"
-        f"不填名次时显示常用档位。\n"
-        "输出榜线图（点数 / 1h 增量 / 时速 / 相邻档差 / 采样时间），默认不显示玩家名；\n"
-        "图片渲染失败时自动改发文本。\n"
-        "例：{prefix}查榜 4\n"
+        "用法：{prefix}查榜 <活动ID | 当期/上期/下期> [名次]\n"
+        "名次写法：1,10,100 / 1-10 / 1k / 1w / #1，可混用；最多 100 个，不填显示常用档位。\n"
+        "图片最多 40 档，超出请指定更少的名次；图片失败改发文本，最多 100 档。\n"
+        "图片默认隐藏玩家名；文本不显示玩家名。\n" + EVENT_SELECTORS_HELP + "\n"
+        "例：{prefix}查榜 当期 1-10\n"
         "例：{prefix}查榜 4 1-10,20,1k"
     ),
     "ranking_history": (
         "【榜线历史】活动榜线曲线摘要\n"
-        "用法：{prefix}榜线历史 <活动ID> [名次] [5m|1h|1d]\n"
+        "用法：{prefix}榜线历史 <活动ID | 当期/上期/下期> [名次] [5m|1h|1d]\n"
         "名次写法同查榜；不填名次显示常用档位，不填粒度默认 1h。\n"
         "输出覆盖率、采样断档、首末点数与变化；没有历史服务时会提示改用查榜。\n"
-        "例：{prefix}榜线历史 42 100 1h\n"
+        + EVENT_SELECTORS_HELP + "\n"
+        "例：{prefix}榜线历史 上期 100 1h\n"
         "例：{prefix}榜线历史 42 1-10 5m"
     ),
     "announcements": (
@@ -154,11 +162,11 @@ HELP_TEXT: dict[str, str] = {
     ),
     "event_deck": (
         "【查卡组】活动卡组\n"
-        "用法：{prefix}查卡组 <活动ID> <玩家ID>\n"
-        "玩家 ID 是资料里的 id，不是资料 ID。\n"
-        "例：{prefix}查卡组 4 player1"
+        "用法：{prefix}查卡组 <活动ID | 当期/上期/下期> <玩家ID>\n"
+        "玩家 ID 是资料里的 id，不是资料 ID。\n" + EVENT_SELECTORS_HELP + "\n"
+        "例：{prefix}查卡组 下期 player1"
     ),
-    "deck": "【组卡】Haneoka 智能组卡\n" + DECK_USAGE,
+    "deck": "【组卡】Haneoka 智能组卡\n" + DECK_USAGE + "\n" + EVENT_SELECTORS_HELP,
     "deck_challenge": "【挑战组卡】默认按挑战曲冲榜\n" + DECK_VARIANT_USAGE["deck_challenge"],
     "deck_power": "【长草组卡】默认按综合力最高组卡\n" + DECK_VARIANT_USAGE["deck_power"],
     "deck_songs": (

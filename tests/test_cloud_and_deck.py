@@ -247,6 +247,13 @@ def test_deck_args_and_render_html_template():
     assert "迷星叫" in html
     assert "haneoka.org" in html
 
+    job_payload["result"]["attribution"] = "Additional engine credit"
+    view = deck_mod.build_deck_view(job_payload, catalog, default_region="tw", script="simplified")
+    notice = "Team-building algorithm from Haneoka — https://haneoka.org"
+    assert "Additional engine credit" in view["attribution"]
+    assert notice in env.get_template("deck_result.html").render(**view)
+    assert notice in deck_mod.format_deck_text(view)
+
 
 def test_summary_from_progression_matches_build_summary():
     rank_rows = [(1, 0), (2, 100), (3, 500)]
@@ -357,6 +364,13 @@ def test_plugin_cloud_handlers(tmp_path):
     plugin._cloud_client = _FakeCloud()
     plugin._cloud_client_key = ("http://127.0.0.1:8081", "k")
 
+    # Image encoding is covered by the renderer tests; keep this command test
+    # independent of the global AstrBot stub and its filesystem state.
+    async def _render_page(*args, **kwargs):
+        return tmp_path / "rendered.png"
+
+    plugin.renderer.render = _render_page  # type: ignore[method-assign]
+
     async def run_cmd(text: str):
         ev = _FakeEvent(text)
         out = []
@@ -378,7 +392,7 @@ def test_plugin_cloud_handlers(tmp_path):
         _, res = await run_cmd("查卡组 4 p1")
         assert res[0][0] == "plain" and "55000" in res[0][1]
 
-        _, res = await run_cmd("组卡 当前 迷星叫 ex pt 加成3")
+        _, res = await run_cmd("组卡 活动4 迷星叫 ex pt 加成3")
         assert res[0][0] == "image"
 
         _, res = await run_cmd("名片原图 21111111111 2")
@@ -390,7 +404,8 @@ def test_plugin_cloud_handlers(tmp_path):
             raise RuntimeError("t2i down")
 
         plugin.renderer.render = _fail_render  # type: ignore[method-assign]
-        _, res = await run_cmd("组卡 当前 迷星叫 ex pt 加成3")
-        assert res[0][0] == "plain" and "Haneoka" in res[0][1]
+        _, res = await run_cmd("组卡 活动4 迷星叫 ex pt 加成3")
+        assert res[0][0] == "plain"
+        assert "Team-building algorithm from Haneoka — https://haneoka.org" in res[0][1]
 
     asyncio.run(scenario())

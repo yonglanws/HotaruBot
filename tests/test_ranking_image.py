@@ -177,18 +177,28 @@ def test_ranking_template_renders_line_without_names() -> None:
     assert len(html.encode("utf-8")) <= 150 * 1024
 
 
-def test_ranking_template_snapshot_hides_names_by_default() -> None:
-    plugin = _plugin()
-    context = plugin._ranking_context("tw", "tw", "", "42", _snapshot_payload(), "snapshot")
+def test_ranking_template_snapshot_keeps_id_out_of_both_contexts() -> None:
+    payload = _snapshot_payload()
+    payload["ranking"][0]["profile"]["profileId"] = "secret-id-1"
+    payload["ranking"][1]["profile"] = {"name": "   ", "profileId": "secret-id-2"}
+    context = _plugin()._ranking_context("tw", "tw", "", "42", payload, "snapshot")
+    assert "Alice" not in repr(context) and "secret-id" not in repr(context)
     html = _html(context)
-    assert "1,234,567" in html
-    assert "Alice" not in html and "Bob" not in html
-    assert "默认隐藏" in html
+    assert "1,234,567" in html and "默认隐藏" in html
+    assert "Alice" not in html and "secret-id" not in html
 
     shown = _plugin({"auto_sync": False, "ranking_show_names": True})
-    context = shown._ranking_context("tw", "tw", "", "42", _snapshot_payload(), "snapshot")
+    context = shown._ranking_context("tw", "tw", "", "42", payload, "snapshot")
     html = _html(context)
-    assert "Alice" in html and "Bob" in html
+    assert "Alice" in html and "secret-id" not in repr(context) and "secret-id" not in html
+    assert html.count('<span class="player-name">') == 1
+
+
+def test_string_false_is_not_a_privacy_opt_in() -> None:
+    context = _plugin({"ranking_show_names": "false"})._ranking_context(
+        "tw", "tw", "", "42", _snapshot_payload(), "snapshot",
+    )
+    assert not context["show_names"] and "Alice" not in repr(context)
 
 
 def test_ranking_context_gap_window_and_missing() -> None:
@@ -247,6 +257,125 @@ def test_ranking_handler_snapshot_image_keeps_names_hidden() -> None:
     context = renderer.calls[0][1]
     assert context["mode"] == "snapshot" and context["show_names"] is False
     assert cloud.snapshot_calls == 1
+
+
+def _ranking_payload(source: str, count: int) -> dict:
+    # Deliberately reverse the order and use int64 scores and long escaped text.
+    rows = []
+    for rank in range(count, 0, -1):
+        if source == "line":
+            rows.append({
+                "rank": rank, "score": 2**63 - rank, "delta": 2**63 - 1,
+                "speedPerHour": -(2**63), "sampledAt": 1790123456,
+            })
+        else:
+            rows.append({
+                "rank": str(rank), "point": str(2**63 - rank),
+                "profile": {"name": "<&🗾{{" * 512, "profileId": "test-id"},
+            })
+    return {
+        **(_line_payload() | {"tiers": rows} if source == "line" else {"ranking": rows}),
+        "eventName": "<&🗾{{" * 8192,
+    }
+
+
+def test_ranking_css_lives_inside_the_base_stylesheet() -> None:
+    html = _html(_plugin()._ranking_context("tw", "tw", "", "42", _line_payload(), "line"))
+    head, body = html.split("</head>", 1)
+    assert head.count("<style>") == head.count("</style>") == 1
+    assert ".ranking-page .tier-row" in head.split("</style>", 1)[0]
+    assert ".ranking-page .tier-row" not in body
+
+
+@pytest.mark.parametrize("source", ["line", "snapshot"])
+def test_ranking_image_shows_only_first_40_ordered_tiers_and_narrowing_hint(source) -> None:
+    context = _plugin()._ranking_context("tw", "tw", "tw", "42", _ranking_payload(source, 100), source)
+    assert [row["rank"] for row in context["tiers"]] == list(range(1, 41))
+    html = _html(context)
+    assert html.count('<div class="tier-row') == 40
+    assert "结果过多" in html and "100" in html and "40" in html
+    assert "tw 查榜 42 1-10" in html
+
+
+@pytest.mark.parametrize("source", ["line", "snapshot"])
+def test_ranking_worst_case_budget_measures_font_and_serialized_request(source, tmp_path, monkeypatch) -> None:
+    from PIL import Image
+
+    image_path = tmp_path / "capture.jpg"
+    Image.new("RGB", (1, 1)).save(image_path)
+    image_bytes = image_path.read_bytes()
+    plugin = _plugin({"auto_sync": False, "ranking_show_names": True})
+    context = plugin._ranking_context("tw", "tw", "tw", "42", _ranking_payload(source, 100), source)
+    direct = render_mod.RenderService("https://renderer.invalid", tmp_path)
+    sizes = []
+
+    def check_budget(html, payload):
+        assert html.count("data:font/woff2;base64,") == 1
+        assert html.count('<div class="tier-row') == 40
+        # Default json.dumps escapes Unicode; this is stricter than UTF-8 HTML alone.
+        size = len(json.dumps(payload).encode("utf-8"))
+        sizes.append(size)
+        assert size <= 2 * 1024 * 1024
+
+    async def record_post(payload):
+        check_budget(payload["html"], payload)
+        return image_bytes, "image/jpeg"
+
+    async def record_built_in(template, data, *, return_url, options, **_):
+        check_budget(template, {"tmpl": template, "data": data, "options": options})
+        return str(image_path)
+
+    monkeypatch.setattr(direct, "_post", record_post)
+    for backend in (direct, render_mod.AstrBotRenderService(record_built_in)):
+        renderer = render_mod.PageRenderer(TEMPLATE_DIR, backend)
+        asyncio.run(renderer.render(
+            "ranking.html", context, width=plugin_main.LIST_WIDTH, image_type="jpeg",
+            quality=plugin_main.LIST_JPEG_QUALITY, scale=plugin_main.LIST_SCALE, cache_ttl=0,
+        ))
+    assert len(sizes) == 2
+
+
+@pytest.mark.parametrize("source, rows_key, score_key", [("line", "tiers", "score"), ("snapshot", "ranking", "point")])
+def test_gap_is_this_score_minus_previous_displayed_score_and_stops_at_missing(source, rows_key, score_key) -> None:
+    data = {rows_key: [
+        {"rank": 20, score_key: 125},
+        {"rank": 10, score_key: 100},
+        {"rank": 5, score_key: 900, "missing": True},
+        {"rank": 2, score_key: 1000},
+        {"rank": 1, score_key: 1200},
+    ]}
+    tiers = _plugin()._ranking_context("tw", "tw", "", "42", data, source)["tiers"]
+    assert [(tier["rank"], tier["gap"]) for tier in tiers] == [
+        (1, None), (2, -200), (5, None), (10, None), (20, 25),
+    ]
+
+
+def test_ranking_treats_out_of_contract_score_as_missing() -> None:
+    payload = {"ranking": [{"rank": 1, "point": "9" * 4000}]}
+    context = _plugin()._ranking_context("tw", "tw", "", "42", payload, "snapshot")
+    assert context["tiers"][0]["missing"] is True
+    assert "#1  暂无数据" in plugin_main.BdonPlugin._format_ranking("tw", "42", payload)
+
+
+@pytest.mark.parametrize("source", ["line", "snapshot"])
+@pytest.mark.parametrize("empty_result", [None, "", "   "])
+def test_empty_renderer_falls_back_to_ordered_anonymous_full_text(source, empty_result) -> None:
+    plugin = _plugin({"auto_sync": False, "ranking_show_names": True})
+    data = _ranking_payload(source, 101)
+    cloud = _FakeCloud(line=data) if source == "line" else _FakeCloud(
+        snapshot=data, line_error=CloudError("down", status=503),
+    )
+    plugin._get_cloud_client = lambda: cloud
+    plugin.renderer = _FakeRenderer(result=empty_result)
+    results = asyncio.run(
+        _collect(plugin._handle_cloud_query(_FakeEvent(), "tw", "", "ranking", "42 1-100"))
+    )
+    assert len(results) == 1 and results[0][0] == "plain"
+    text = results[0][1]
+    assert [int(row.split()[0][1:]) for row in text.splitlines() if row.startswith("#")] == list(range(1, 101))
+    assert text.splitlines()[-1].startswith("结果过多：共 101 档")
+    assert "test-id" not in text and "🗾" not in text
+    assert "9,223,372,036,854,775,807" in text
 
 
 def test_ranking_config_option_defaults_off() -> None:

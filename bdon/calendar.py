@@ -2,16 +2,19 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timezone as dt_timezone
+import unicodedata
+from datetime import datetime, timezone as dt_timezone, tzinfo
 from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+from .models import parse_date
 
-def _region_tz(name: str | None) -> ZoneInfo:
+
+def _region_tz(name: str | None) -> tzinfo:
     try:
         return ZoneInfo(name or "UTC")
     except ZoneInfoNotFoundError:
-        return ZoneInfo("UTC")
+        return dt_timezone.utc
 
 
 def _aware(value: datetime | None, timezone: str | None) -> datetime | None:
@@ -22,24 +25,36 @@ def _aware(value: datetime | None, timezone: str | None) -> datetime | None:
     return value
 
 
-def event_unix_seconds(event: Any) -> tuple[int, int, int] | None:
-    """Returns ``(startAt, endAt, displayEndAt)`` in Unix seconds.
+def _catalog_date(value: Any) -> datetime | None:
+    if not isinstance(value, str):
+        return None
+    # Older worker catalogs also accept minute precision; MasterData and the
+    # worker both use the game's local wall time rather than Unix timestamps.
+    text = value.strip()
+    if " " in text and text.count(":") == 1:
+        text += ":00"
+    return parse_date(text)
 
-    MasterData stores event times as local strings; the plugin already parsed
-    them with the region timezone. Events without a start or end are not
-    importable — the ranking service requires a real window and must not treat
-    0 as a sentinel.
-    """
-    tz_name = getattr(event, "timezone", None) or "UTC"
-    start = _aware(getattr(event, "start_dt", None), tz_name)
-    end = _aware(getattr(event, "end_dt", None), tz_name)
+
+def event_unix_seconds(
+    event: Any, *, timezone_name: str | None = None,
+) -> tuple[int, int, int] | None:
+    """Return an event's valid ``(startAt, endAt, displayEndAt)`` in Unix seconds."""
+    if isinstance(event, dict):
+        start, end, display = (_catalog_date(event.get(key)) for key in ("startAt", "endAt", "displayEndAt"))
+    else:
+        timezone_name = timezone_name or getattr(event, "timezone", None)
+        start = getattr(event, "start_dt", None)
+        end = getattr(event, "end_dt", None)
+        display = getattr(event, "display_end_dt", None)
+    start = _aware(start, timezone_name)
+    end = _aware(end, timezone_name)
     if start is None or end is None:
         return None
-    start_ts = int(start.timestamp())
-    end_ts = int(end.timestamp())
+    start_ts, end_ts = int(start.timestamp()), int(end.timestamp())
     if start_ts <= 0 or end_ts <= start_ts:
         return None
-    display = _aware(getattr(event, "display_end_dt", None), tz_name)
+    display = _aware(display, timezone_name)
     display_ts = int(display.timestamp()) if display is not None else 0
     return start_ts, end_ts, display_ts
 
@@ -48,19 +63,20 @@ def build_ranking_events(events: list[Any]) -> tuple[list[dict[str, Any]], int]:
     """Builds the ``/v1/ranking/events/sync`` payload.
 
     Returns ``(payload, skipped)`` where ``skipped`` counts events without a
-    usable start/end. Events are sorted by ID so repeated syncs are stable.
+    usable ID and start/end. Events are sorted by ID so repeated syncs are stable.
     """
     payload: list[dict[str, Any]] = []
     skipped = 0
     for event in events:
+        event_id = getattr(event, "id", None)
         window = event_unix_seconds(event)
-        if window is None:
+        if type(event_id) is not int or event_id <= 0 or window is None:
             skipped += 1
             continue
         start_ts, end_ts, display_ts = window
         payload.append(
             {
-                "eventId": int(getattr(event, "id", 0) or 0),
+                "eventId": event_id,
                 "name": str(getattr(event, "name", "") or ""),
                 "eventType": int(getattr(event, "event_type", 0) or 0),
                 "startAt": start_ts,
@@ -76,15 +92,16 @@ def build_ranking_events(events: list[Any]) -> tuple[list[dict[str, Any]], int]:
     return payload, skipped
 
 
-# Selector words accepted wherever an event ID is expected (X-06). "current"
-# is the ongoing event, "previous"/"next" are the nearest neighbours by start
-# time; numeric offsets are relative to the current event in the same list.
+# Shared by all commands that accept relative event selectors.
 EVENT_SELECTORS = {
     "当期": 0,
     "當期": 0,
     "当前": 0,
     "當前": 0,
     "本期": 0,
+    "这期": 0,
+    "這期": 0,
+    "current": 0,
     "上期": -1,
     "前一期": -1,
     "下期": 1,
@@ -92,72 +109,81 @@ EVENT_SELECTORS = {
 }
 
 
-def parse_event_selector(token: str) -> int | None:
-    """Maps a selector token to an offset from the current event.
+class EventSelectorError(ValueError):
+    """A missing calendar or a selector outside the available range."""
 
-    ``当期``/``当前``/``本期`` -> 0, ``上期`` -> -1, ``下期`` -> +1, and
-    ``-1``/``+1``/``-2`` are accepted as explicit offsets. Returns ``None``
-    when the token is not a selector (caller should treat it as an ID).
-    """
-    text = (token or "").strip().lower()
-    if not text:
-        return None
+
+def parse_event_selector(token: str) -> int | None:
+    """Recognize selector words and signed offsets, not bare event IDs."""
+    text = unicodedata.normalize("NFKC", token).strip().lower()
     if text in EVENT_SELECTORS:
         return EVENT_SELECTORS[text]
-    if text.startswith(("+", "-")) and text[1:].isdigit():
-        offset = int(text)
-        if -99 <= offset <= 99:
-            return offset
+    digits = text[1:]
+    if text.startswith(("+", "-")) and digits.isdecimal():
+        try:
+            return int(text)
+        except ValueError:  # Extremely large offset: still a selector, not a song or ID.
+            return -100 if text[0] == "-" else 100
     return None
 
 
-def ordered_events(events: list[Any]) -> list[Any]:
-    """Sorts events by start time (oldest first), dropping undated ones."""
-    dated = [
-        event
-        for event in events
-        if getattr(event, "start_dt", None) is not None
-    ]
-    return sorted(
-        dated,
-        key=lambda event: (event.start_dt.replace(tzinfo=None), getattr(event, "id", 0)),
-    )
+def parse_event_id(token: str) -> int | None:
+    """Recognize a positive int64 ID with an optional (full-width) hash."""
+    text = unicodedata.normalize("NFKC", token).strip().lstrip("#")
+    if not text.isdecimal():
+        return None
+    try:
+        event_id = int(text)
+    except ValueError:
+        return None
+    return event_id if 0 < event_id <= 2**63 - 1 else None
+
+
+def _utc_now() -> datetime:
+    return datetime.now(dt_timezone.utc)
 
 
 def resolve_event_selector(
     events: list[Any],
     token: str,
     now: datetime | None = None,
-) -> Any | None:
-    """Resolves a selector token to an ``Event``; ``None`` when out of range.
+    *,
+    timezone_name: str | None = None,
+) -> Any:
+    """Resolve from valid start/end windows in ascending (start, event ID) order.
 
-    "Current" is the event whose ``[start, end]`` contains ``now``; if none is
-    running, the nearest upcoming event, else the most recent ended one. The
-    offset then walks that list by start time.
+    The anchor is the first ongoing event (end second inclusive), else the
+    nearest upcoming event, else the most recently ended by end time. Offsets
+    walk that same sorted calendar; displayEndAt never affects the selection.
     """
     offset = parse_event_selector(token)
     if offset is None:
-        return None
-    ordered = ordered_events(events)
-    if not ordered:
-        return None
-    current = now or datetime.now(dt_timezone.utc)
-    index: int | None = None
-    for position, event in enumerate(ordered):
-        start = _aware(getattr(event, "start_dt", None), getattr(event, "timezone", None))
-        end = _aware(getattr(event, "end_dt", None), getattr(event, "timezone", None))
-        if start is not None and end is not None and start <= current <= end:
-            index = position
-            break
+        raise ValueError("not an event selector")
+    outside = f"没有找到「{token[:16]}」对应的活动：超出活动日历范围。"
+    if abs(offset) > 99:
+        raise EventSelectorError(outside)
+    windows: list[tuple[int, int, int, Any]] = []
+    for event in events:
+        event_id = event.get("id") if isinstance(event, dict) else getattr(event, "id", None)
+        window = event_unix_seconds(event, timezone_name=timezone_name)
+        if window is not None and type(event_id) is int and event_id > 0:
+            start, end, _ = window
+            windows.append((start, event_id, end, event))
+    if not windows:
+        raise EventSelectorError("活动日历不可用（没有带有效日期的活动）。")
+    windows.sort(key=lambda item: (item[0], item[1]))
+    current = _aware(now if now is not None else _utc_now(), timezone_name)
+    assert current is not None
+    current_ts = int(current.timestamp())
+    index = next(
+        (i for i, (start, _, end, _) in enumerate(windows) if start <= current_ts <= end),
+        None,
+    )
     if index is None:
-        upcoming = [
-            position
-            for position, event in enumerate(ordered)
-            if _aware(getattr(event, "start_dt", None), getattr(event, "timezone", None))
-            and _aware(getattr(event, "start_dt", None), getattr(event, "timezone", None)) > current
-        ]
-        index = upcoming[0] if upcoming else len(ordered) - 1
+        index = next((i for i, row in enumerate(windows) if row[0] > current_ts), None)
+    if index is None:
+        index = max(range(len(windows)), key=lambda i: (windows[i][2], i))
     target = index + offset
-    if target < 0 or target >= len(ordered):
-        return None
-    return ordered[target]
+    if not 0 <= target < len(windows):
+        raise EventSelectorError(outside)
+    return windows[target][3]

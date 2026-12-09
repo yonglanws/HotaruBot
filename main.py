@@ -34,7 +34,9 @@ from .bdon.assets import AssetBuilder, is_public_http_url
 from .bdon.chart import ChartError, Score, load_score
 from .bdon.chartsheet import build_sheet, song_chart_metrics
 from .bdon.calendar import (
+    EventSelectorError,
     build_ranking_events,
+    parse_event_id,
     parse_event_selector,
     resolve_event_selector,
 )
@@ -83,9 +85,9 @@ from .bdon.deck import (
     HANEOKA_ATTRIBUTION,
     build_deck_view,
     deck_early_text,
+    deck_region,
     find_songs as find_deck_songs,
     format_deck_text,
-    held_event as held_deck_event,
     index_catalog as index_deck_catalog,
     parse_deck_args,
     pick_name as pick_deck_name,
@@ -97,7 +99,7 @@ from .bdon.gacha import (
     parse_sim_args,
     perform_draw,
 )
-from .bdon.help import help_text, is_help_arg
+from .bdon.help import RANKING_SYNC_USAGE, help_text, is_help_arg
 from .bdon.masterdata import MasterDataManager
 from .bdon.models import catalog_stats
 from .bdon.params import (
@@ -257,6 +259,27 @@ async def _ranking_line_or_snapshot(
             ) from fallback_exc
         return "snapshot", snapshot
     return "line", line
+
+
+def _ranking_int(value: Any) -> int | None:
+    if isinstance(value, bool) or not isinstance(value, (int, float, str)):
+        return None
+    try:
+        # A string can carry a full int64; converting through float loses precision.
+        number = int(value)
+    except (ValueError, OverflowError):
+        return None
+    return number if -(2**63) <= number < 2**63 else None
+
+
+def _ordered_ranking_rows(raw: Any) -> list[tuple[int, dict[str, Any]]]:
+    rows: list[tuple[int, dict[str, Any]]] = []
+    for row in raw if isinstance(raw, list) else []:
+        if isinstance(row, dict):
+            rank = _ranking_int(row.get("rank"))
+            if rank is not None and rank > 0:
+                rows.append((rank, row))
+    return sorted(rows, key=lambda item: item[0])
 
 
 def _data_dir(plugin_name: str) -> Path:
@@ -590,7 +613,7 @@ class BdonPlugin(Star):
 
         if raw_command.lower() in {word.lower() for word in RANKING_SYNC_COMMANDS}:
             event.stop_event()
-            async for result in self._handle_ranking_sync(event, region_prefix):
+            async for result in self._handle_ranking_sync(event, region_prefix, args):
                 yield result
             return
 
@@ -694,6 +717,10 @@ class BdonPlugin(Star):
         try:
             dataset = await self.manager.get_dataset(region, script)
         except Exception as exc:  # noqa: BLE001
+            if kind == "event" and (not args or parse_event_selector(args) is not None):
+                error = EventSelectorError("活动日历不可用，请稍后重试或让管理员同步数据。")
+                yield event.plain_result(self._event_selector_hint(error, _display_prefix(region_prefix)))
+                return
             logger.exception("[bdon] masterdata unavailable for %s", region)
             yield event.plain_result(
                 f"{profile.label} 数据暂不可用：{exc}\n请稍后重试，或让管理员发送「同步数据」。"
@@ -786,6 +813,9 @@ class BdonPlugin(Star):
                 path = await self._render_query(
                     region, script, region_prefix, dataset, kind, args
                 )
+        except EventSelectorError as exc:
+            yield event.plain_result(self._event_selector_hint(exc, _display_prefix(region_prefix)))
+            return
         except RenderError as exc:
             logger.warning("[bdon] render failed: %s", exc)
             yield event.plain_result(f"图片渲染失败：{exc}")
@@ -819,30 +849,27 @@ class BdonPlugin(Star):
             lines.append(f"{'✓' if ok else '✗'} {REGIONS[key].label}：{message}")
         yield event.plain_result("同步完成\n" + "\n".join(lines))
 
-    async def _handle_ranking_sync(self, event: AstrMessageEvent, region_prefix: str):
-        """Imports the MasterEvent calendar into the ranking service (X-05).
-
-        Only events with a parsed start and end are sent: the ranking service
-        rejects ``startAt <= 0`` and ``endAt <= startAt`` rather than treating 0
-        as "unknown". ``ranking_score`` (the inverse of ``_isRankingDisabled``)
-        travels as ``rankingEnabled`` so a no-ranking event is never sampled.
-        """
+    async def _handle_ranking_sync(
+        self, event: AstrMessageEvent, region_prefix: str, args: str = ""
+    ):
+        """Import the MasterEvent calendar; the plugin's cloud Bearer is unchanged."""
         if not event.is_admin():
             yield event.plain_result("只有管理员可以同步榜线活动。")
+            return
+        if args:
+            yield event.plain_result(RANKING_SYNC_USAGE)
             return
         cloud = self._get_cloud_client()
         if cloud is None:
             yield event.plain_result(self._missing_cloud_text())
             return
-        if region_prefix:
-            regions = [resolve_region(region_prefix)[0]]
-        else:
-            # No prefix means "all servers", matching 同步数据.
-            regions = list(REGIONS)
+        regions = (
+            [resolve_region(region_prefix)] if region_prefix
+            else [resolve_region(key) for key in REGIONS]
+        )
         lines: list[str] = []
-        for key in regions:
+        for key, script in regions:
             label = REGIONS[key].label
-            _, script = resolve_region(key)
             try:
                 dataset = await self.manager.get_dataset(key, script)
             except Exception as exc:  # noqa: BLE001 - report per region
@@ -850,7 +877,7 @@ class BdonPlugin(Star):
                 continue
             payload, skipped = build_ranking_events(dataset.items_for("event"))
             if not payload:
-                lines.append(f"✗ {label}：没有带起止时间的活动（跳过 {skipped} 个）")
+                lines.append(f"✗ {label}：没有有效的活动（跳过 {skipped} 个）")
                 continue
             try:
                 result = await cloud.sync_ranking_events(key, payload)
@@ -865,7 +892,7 @@ class BdonPlugin(Star):
             )
             lines.append(
                 f"✓ {label}：{len(payload)} 个活动，{upserted_text}"
-                + (f"，跳过 {skipped} 个无日期活动" if skipped else "")
+                + (f"，跳过 {skipped} 个活动（缺少日期或日期/ID 无效）" if skipped else "")
             )
         yield event.plain_result("榜线活动同步完成\n" + "\n".join(lines))
 
@@ -2745,27 +2772,32 @@ class BdonPlugin(Star):
         await asyncio.to_thread(_write_bytes_atomic, path, raw)
         yield event.image_result(str(path))
 
-    async def _resolve_event_arg(
-        self, region: str, script: str, token: str, prefix: str
-    ) -> tuple[str | None, str | None]:
-        """Resolves 当期/上期/下期/-1/+1 to an event ID.
-
-        Returns ``(event_id, error)``; a non-selector token is returned as-is so
-        the caller keeps its existing numeric validation and error messages.
-        """
-        if parse_event_selector(token) is None:
-            return token, None
+    async def _load_event_calendar(self, region: str, script: str) -> list[Any]:
         try:
             dataset = await self.manager.get_dataset(region, script)
-        except Exception as exc:  # noqa: BLE001 - reported to the user
-            return None, f"活动数据不可用，无法解析「{token}」：{exc}"
-        event = resolve_event_selector(dataset.items_for("event"), token)
-        if event is None:
-            return None, (
-                f"没有找到「{token}」对应的活动；"
-                f"可以先用「{prefix}查活动」查看活动 ID。"
-            )
-        return str(event.id), None
+            return dataset.items_for("event")
+        except Exception as exc:  # noqa: BLE001 - calendar failure is user-visible, not its details
+            raise EventSelectorError("活动日历不可用，请稍后重试或让管理员同步数据。") from exc
+
+    @staticmethod
+    def _event_selector_hint(error: EventSelectorError, prefix: str) -> str:
+        return f"{error} 请尝试直接输入活动 ID，或用「{prefix}活动一览」查看。"
+
+    async def _resolve_event_arg(
+        self, region: str, script: str, token: str, prefix: str
+    ) -> tuple[str, str | None]:
+        """Return a positive ID or a useful error, without loading data for IDs."""
+        if parse_event_selector(token) is None:
+            event_id = parse_event_id(token)
+            if event_id is None:
+                return "", "活动 ID 必须是正整数，也可用当期/上期/下期。"
+            return str(event_id), None
+        try:
+            calendar = await self._load_event_calendar(region, script)
+            selected = resolve_event_selector(calendar, token, timezone_name=REGIONS[region].timezone)
+        except EventSelectorError as exc:
+            return "", self._event_selector_hint(exc, prefix)
+        return str(selected.id), None
 
     async def _handle_cloud_query(
         self,
@@ -2786,20 +2818,13 @@ class BdonPlugin(Star):
                 yield event.plain_result(self._missing_secret_text())
                 return
             if len(tokens) < 2:
-                yield event.plain_result(f"用法：{prefix}查卡组 <活动ID> <玩家ID>")
+                yield event.plain_result(f"用法：{prefix}查卡组 <活动ID|当期/上期/下期> <玩家ID>")
                 return
-            event_id_raw = tokens[0].lstrip("#＃")
+            event_id_raw, error = await self._resolve_event_arg(region, script, tokens[0], prefix)
+            if error:
+                yield event.plain_result(error)
+                return
             player_id = tokens[1]
-            if not event_id_raw.isdigit() or int(event_id_raw) <= 0:
-                event_id_raw, error = await self._resolve_event_arg(
-                    region, script, tokens[0], prefix
-                )
-                if error:
-                    yield event.plain_result(error)
-                    return
-            if not event_id_raw.isdigit() or int(event_id_raw) <= 0:
-                yield event.plain_result("活动 ID 必须是正整数。")
-                return
             try:
                 deck = await client.event_deck(
                     region, int(event_id_raw), player_id
@@ -2839,21 +2864,14 @@ class BdonPlugin(Star):
             if kind == "ranking":
                 if not tokens:
                     yield event.plain_result(
-                        f"用法：{prefix}查榜 <活动ID> [名次，如 1,10,100 / 1-10 / 1k]\n"
+                        f"用法：{prefix}查榜 <活动ID|当期/上期/下期> [名次，如 1,10,100 / 1-10 / 1k]\n"
                         f"不填名次时显示常用档位（{len(DEFAULT_RANKS)} 档，"
                         f"最多 {MAX_RANKS} 个）。"
                     )
                     return
-                event_id_raw = tokens[0].lstrip("#＃")
-                if not event_id_raw.isdigit() or int(event_id_raw) <= 0:
-                    event_id_raw, error = await self._resolve_event_arg(
-                        region, script, tokens[0], prefix
-                    )
-                    if error:
-                        yield event.plain_result(error)
-                        return
-                if not event_id_raw.isdigit() or int(event_id_raw) <= 0:
-                    yield event.plain_result("活动 ID 必须是正整数。")
+                event_id_raw, error = await self._resolve_event_arg(region, script, tokens[0], prefix)
+                if error:
+                    yield event.plain_result(error)
                     return
                 # Haruki writes ranks space-separated ("/榜线 100 1000"); joining
                 # the remaining tokens accepts that as well as "1-10,20,1k".
@@ -2880,10 +2898,11 @@ class BdonPlugin(Star):
                         scale=LIST_SCALE,
                     )
                 except Exception as exc:  # noqa: BLE001 - text fallback below
-                    logger.warning("[bdon] ranking render failed: %s", exc)
+                    logger.warning("[bdon] ranking render failed: %s", type(exc).__name__)
                 else:
-                    yield event.image_result(str(path))
-                    return
+                    if isinstance(path, (str, Path)) and str(path).strip():
+                        yield event.image_result(str(path))
+                        return
                 if source == "line":
                     yield event.plain_result(
                         self._format_ranking_line(region, event_id_raw, data)
@@ -2897,20 +2916,13 @@ class BdonPlugin(Star):
             if kind == "ranking_history":
                 if not tokens:
                     yield event.plain_result(
-                        f"用法：{prefix}榜线历史 <活动ID> [名次] [5m|1h|1d]\n"
+                        f"用法：{prefix}榜线历史 <活动ID|当期/上期/下期> [名次] [5m|1h|1d]\n"
                         f"名次写法同查榜；不填名次显示常用档位，不填粒度默认 1h。"
                     )
                     return
-                event_id_raw = tokens[0].lstrip("#＃")
-                if not event_id_raw.isdigit() or int(event_id_raw) <= 0:
-                    event_id_raw, error = await self._resolve_event_arg(
-                        region, script, tokens[0], prefix
-                    )
-                    if error:
-                        yield event.plain_result(error)
-                        return
-                if not event_id_raw.isdigit() or int(event_id_raw) <= 0:
-                    yield event.plain_result("活动 ID 必须是正整数。")
+                event_id_raw, error = await self._resolve_event_arg(region, script, tokens[0], prefix)
+                if error:
+                    yield event.plain_result(error)
                     return
                 rest = list(tokens[1:])
                 step = "1h"
@@ -2957,12 +2969,7 @@ class BdonPlugin(Star):
         data: dict[str, Any],
         source: str,
     ) -> dict[str, Any]:
-        """Builds the ranking.html context from a line or snapshot payload.
-
-        Player names never reach the image unless ``ranking_show_names`` is on:
-        the line payload has no names at all, and the snapshot fallback hides
-        them by default so a ranking image cannot leak other players' IDs.
-        """
+        """Build the bounded, identity-free-by-default ranking image context."""
         context = self._base_context(
             region,
             script,
@@ -2971,126 +2978,64 @@ class BdonPlugin(Star):
             KIND_ACCENTS["ranking"],
             page_width=LIST_WIDTH,
         )
-        tz = REGIONS[region].timezone if region in REGIONS else "UTC"
-        show_names = bool(self.config.get("ranking_show_names", False))
+        line = source == "line"
+        tz = REGIONS[region].timezone
+        show_names = not line and self.config.get("ranking_show_names") is True
+        rows = _ordered_ranking_rows(data.get("tiers" if line else "ranking"))
         tiers: list[dict[str, Any]] = []
-        sampled_at: int | None = None
-        window_start: int | None = None
-        window_end: int | None = None
-        event_name = ""
-        if isinstance(data, dict):
-            event_name = str(data.get("eventName") or "").strip()
-            raw_sampled = data.get("sampledAt")
-            if isinstance(raw_sampled, (int, float)) and raw_sampled > 0:
-                sampled_at = int(raw_sampled)
-            raw_start = data.get("startAt")
-            raw_end = data.get("endAt")
-            if isinstance(raw_start, (int, float)) and raw_start > 0:
-                window_start = int(raw_start)
-            if isinstance(raw_end, (int, float)) and raw_end > 0:
-                window_end = int(raw_end)
-
-        def _number(value: Any) -> int | None:
-            if isinstance(value, bool):
-                return None
-            if isinstance(value, (int, float)):
-                return int(value)
-            if isinstance(value, str):
-                try:
-                    return int(float(value.strip()))
-                except ValueError:
-                    return None
-            return None
-
         previous: int | None = None
 
-        def _signed(value: int | None) -> str:
-            return "" if value is None else f"{value:+,}"
+        def time_label(value: Any) -> str:
+            seconds = _ranking_int(value)
+            if seconds is None or seconds <= 0:
+                return ""
+            try:
+                return format_timestamp(seconds, tz)
+            except (OSError, OverflowError, ValueError):
+                return ""
 
-        if source == "line":
-            raw_tiers = data.get("tiers") if isinstance(data, dict) else None
-            for tier in raw_tiers if isinstance(raw_tiers, list) else []:
-                if not isinstance(tier, dict):
-                    continue
-                rank = _number(tier.get("rank"))
-                if rank is None:
-                    continue
-                score = _number(tier.get("score"))
-                missing = bool(tier.get("missing")) or score is None
-                gap = None if missing or previous is None else score - previous
-                if not missing:
-                    previous = score
-                tier_sampled = _number(tier.get("sampledAt"))
-                delta = _number(tier.get("delta"))
-                speed = _number(tier.get("speedPerHour"))
-                tiers.append(
-                    {
-                        "rank": rank,
-                        "score": None if missing else score,
-                        "delta": delta,
-                        "speed": speed,
-                        "delta_label": _signed(delta),
-                        "speed_label": _signed(speed),
-                        "gap": gap,
-                        "missing": missing,
-                        "sampled_label": (
-                            format_timestamp(tier_sampled, tz) if tier_sampled else ""
-                        ),
-                        "name": "",
-                    }
-                )
-        else:
-            rows = data.get("ranking") if isinstance(data, dict) else None
-            for row in rows if isinstance(rows, list) else []:
-                if not isinstance(row, dict):
-                    continue
-                rank = _number(row.get("rank"))
-                if rank is None:
-                    continue
-                point = _number(row.get("point"))
-                missing = point is None
-                gap = None if missing or previous is None else point - previous
-                if not missing:
-                    previous = point
-                profile = row.get("profile") if isinstance(row.get("profile"), dict) else {}
-                tiers.append(
-                    {
-                        "rank": rank,
-                        "score": point,
-                        "delta": None,
-                        "speed": None,
-                        "delta_label": "",
-                        "speed_label": "",
-                        "gap": gap,
-                        "missing": missing,
-                        "sampled_label": "",
-                        "name": str(profile.get("name") or profile.get("profileId") or ""),
-                    }
-                )
+        for rank, row in rows[:LIST_ITEM_LIMIT]:
+            score = None if row.get("missing") else _ranking_int(row.get("score" if line else "point"))
+            delta = _ranking_int(row.get("delta")) if line else None
+            speed = _ranking_int(row.get("speedPerHour")) if line else None
+            gap = score - previous if score is not None and previous is not None else None
+            # A missing displayed tier breaks adjacency, even when its payload includes a score.
+            previous = score
+            tier = {
+                "rank": rank,
+                "score": score,
+                "delta": delta,
+                "speed": speed,
+                "delta_label": f"{delta:+,}" if delta is not None else "",
+                "speed_label": f"{speed:+,}" if speed is not None else "",
+                "gap": gap,
+                "gap_label": f"{gap:+,}" if gap is not None else "",
+                "missing": score is None,
+                "sampled_label": time_label(row.get("sampledAt")) if line else "",
+            }
+            if show_names and score is not None and isinstance(row.get("profile"), dict):
+                name = row["profile"].get("name")
+                if isinstance(name, str):
+                    tier["name"] = name.strip()[:64]
+            tiers.append(tier)
 
-        window_label = ""
-        if window_start and window_end:
-            window_label = (
-                f"{format_timestamp(window_start, tz)} ~ "
-                f"{format_timestamp(window_end, tz)}"
-            )
-        stale_seconds = None
-        raw_stale = data.get("staleSeconds") if isinstance(data, dict) else None
-        if isinstance(raw_stale, (int, float)) and raw_stale > 0:
-            stale_seconds = int(raw_stale)
+        # Bound formatted labels as well as rows; escaped user text contributes
+        # to both the HTML and the serialized render request (A1).
+        event_name = data.get("eventName")
+        window_start = time_label(data.get("startAt"))
+        window_end = time_label(data.get("endAt"))
         context.update(
             {
                 "event_id": event_id,
-                "event_name": event_name,
+                "event_name": event_name.strip()[:128] if isinstance(event_name, str) else "",
                 "mode": source,
-                "mode_label": "当前线" if source == "line" else "实时快照",
+                "mode_label": "当前线" if line else "实时快照",
                 "tiers": tiers,
-                "sampled_label": (
-                    format_timestamp(sampled_at, tz) if sampled_at else ("实时" if source != "line" else "")
-                ),
-                "stale": bool(data.get("stale")) if isinstance(data, dict) else False,
-                "stale_seconds": stale_seconds,
-                "window_label": window_label,
+                "tier_total": len(rows),
+                "sampled_label": time_label(data.get("sampledAt")) or ("" if line else "实时"),
+                "stale": bool(data.get("stale")),
+                "stale_seconds": max(0, _ranking_int(data.get("staleSeconds")) or 0),
+                "window_label": f"{window_start} ~ {window_end}" if window_start and window_end else "",
                 "show_names": show_names,
             }
         )
@@ -3098,64 +3043,61 @@ class BdonPlugin(Star):
 
     @staticmethod
     def _format_ranking(region: str, event_id: str, data: dict[str, Any]) -> str:
-        rows = data.get("ranking") if isinstance(data, dict) else None
+        rows = _ordered_ranking_rows(data.get("ranking"))
         label = REGIONS[region].label if region in REGIONS else region
-        if not isinstance(rows, list) or not rows:
+        if not rows:
             return f"活动 {event_id}（{label}）暂无榜线数据。"
-        lines = [f"活动 {event_id} · {label} 榜线"]
-        # The cloud caps a request at MAX_RANKS values, so the whole answer fits;
-        # the slice only guards against an upstream that ignores the parameter.
-        for row in rows[:MAX_RANKS]:
-            if not isinstance(row, dict):
-                continue
-            profile = row.get("profile") or {}
-            name = profile.get("name") or profile.get("profileId") or "?"
-            lines.append(f"#{row.get('rank')}  {name}  {row.get('point', 0)}")
+        lines = [f"活动 {event_id} · {label} 榜线（实时快照）"]
+        for rank, row in rows[:MAX_RANKS]:
+            point = None if row.get("missing") else _ranking_int(row.get("point"))
+            lines.append(f"#{rank}  {point:,}" if point is not None else f"#{rank}  暂无数据")
         if len(rows) > MAX_RANKS:
-            lines.append(f"…… 共 {len(rows)} 条")
+            lines.append(f"结果过多：共 {len(rows)} 档，显示前 {MAX_RANKS} 档。")
         return "\n".join(lines)
 
     @staticmethod
     def _format_ranking_line(region: str, event_id: str, data: dict[str, Any]) -> str:
         label = REGIONS[region].label if region in REGIONS else region
-        tiers = data.get("tiers") if isinstance(data, dict) else None
-        if not isinstance(tiers, list) or not tiers:
+        tiers = _ordered_ranking_rows(data.get("tiers"))
+        if not tiers:
             return f"活动 {event_id}（{label}）暂无榜线采样。"
         tz = REGIONS[region].timezone if region in REGIONS else "UTC"
         lines = [f"活动 {event_id} · {label} 当前榜线"]
-        sampled_at = data.get("sampledAt")
-        if isinstance(sampled_at, (int, float)) and sampled_at > 0:
-            lines.append(f"采样：{format_timestamp(int(sampled_at), tz)}")
+        sampled_at = _ranking_int(data.get("sampledAt")) or 0
+        if sampled_at > 0:
+            try:
+                lines.append(f"采样：{format_timestamp(sampled_at, tz)}")
+            except (OSError, OverflowError, ValueError):
+                pass
         if data.get("stale"):
-            stale_seconds = data.get("staleSeconds")
-            if isinstance(stale_seconds, (int, float)) and stale_seconds > 0:
-                lines.append(f"⚠ 数据可能已过期（{int(stale_seconds)} 秒前）")
+            stale_seconds = _ranking_int(data.get("staleSeconds")) or 0
+            if stale_seconds > 0:
+                lines.append(f"⚠ 数据可能已过期（{stale_seconds} 秒前）")
             else:
                 lines.append("⚠ 数据可能已过期")
-        for tier in tiers:
-            if not isinstance(tier, dict):
-                continue
-            rank = tier.get("rank")
-            score = tier.get("score")
-            if tier.get("missing") or not isinstance(score, (int, float)):
+        for rank, tier in tiers[:MAX_RANKS]:
+            score = None if tier.get("missing") else _ranking_int(tier.get("score"))
+            if score is None:
                 lines.append(f"#{rank}  暂无采样")
                 continue
             details: list[str] = []
-            delta = tier.get("delta")
-            speed = tier.get("speedPerHour")
-            if isinstance(delta, (int, float)):
+            delta = _ranking_int(tier.get("delta"))
+            speed = _ranking_int(tier.get("speedPerHour"))
+            if delta is not None:
                 details.append(f"1h {delta:+,}")
-            if isinstance(speed, (int, float)):
+            if speed is not None:
                 details.append(f"时速 {speed:+,}")
             suffix = f"（{'，'.join(details)}）" if details else ""
-            lines.append(f"#{rank}  {int(score):,}{suffix}")
+            lines.append(f"#{rank}  {score:,}{suffix}")
+        if len(tiers) > MAX_RANKS:
+            lines.append(f"结果过多：共 {len(tiers)} 档，显示前 {MAX_RANKS} 档。")
         return "\n".join(lines)
 
     @staticmethod
     def _format_ranking_history(region: str, event_id: str, data: dict[str, Any]) -> str:
         label = REGIONS[region].label if region in REGIONS else region
-        series = data.get("series") if isinstance(data, dict) else None
-        if not isinstance(series, list) or not series:
+        series = _ordered_ranking_rows(data.get("series"))
+        if not series:
             return f"活动 {event_id}（{label}）暂无榜线历史。"
         step = data.get("step") or "1h"
         lines = [f"活动 {event_id} · {label} 榜线历史（{step}）"]
@@ -3169,10 +3111,7 @@ class BdonPlugin(Star):
             lines.append("断档信息不可用")
         if data.get("downsampled"):
             lines.append("数据点过多，已抽稀")
-        for item in series:
-            if not isinstance(item, dict):
-                continue
-            rank = item.get("rank")
+        for rank, item in series[:MAX_RANKS]:
             points = item.get("points")
             if not isinstance(points, list) or not points:
                 lines.append(f"#{rank}  暂无数据")
@@ -3187,6 +3126,8 @@ class BdonPlugin(Star):
                 f"#{rank}  {int(first):,} → {int(last):,}"
                 f"（{change:+,}，{len(points)} 点）"
             )
+        if len(series) > MAX_RANKS:
+            lines.append(f"结果过多：共 {len(series)} 档，显示前 {MAX_RANKS} 档。")
         return "\n".join(lines)
 
     @staticmethod
@@ -3388,12 +3329,15 @@ class BdonPlugin(Star):
                     )
                     return
                 lines = [f"{REGIONS[region].label} 活动（{len(events)}）"]
-                held = held_deck_event(catalog)
-                held_id = held.get("id") if held else None
+                # Only mark 当期 when the same calendar used by 组卡 is available.
+                current_id = None
+                if self.manager.has_required_data(region):
+                    current, _ = await self._resolve_event_arg(region, script, "当期", prefix)
+                    current_id = int(current) if current else None
                 for item in events:
                     start = str(item.get("startAt") or "")[:10]
                     end = str(item.get("endAt") or "")[:10]
-                    marker = " · 当前" if item.get("id") == held_id else ""
+                    marker = " · 当期" if item.get("id") == current_id else ""
                     challenges = [
                         row
                         for row in catalog.get("challengeMusics") or []
@@ -3417,17 +3361,31 @@ class BdonPlugin(Star):
                 yield event.plain_result("\n".join(lines))
                 return
 
-            # kind == "deck" (or a goal-defaulting variant)
-            row = await self._resolve_cloud_binding(
-                event, cloud, region if region_prefix else None
-            )
+            # Pick the account region before reading either event calendar.
+            tokens = tokenize_args(args)
+            requested_region = deck_region(tokens) or (region if region_prefix else None)
+            row = await self._resolve_cloud_binding(event, cloud, requested_region)
             if row is None or not isinstance(row.get("id"), int):
                 yield event.plain_result(
                     f"请先发送「{prefix}绑定存档 <资料ID>」并「{prefix}导入存档」。"
                 )
                 return
-            binding_region = str(row.get("region") or region)
-            target_region = region if region_prefix else binding_region
+            target_region = str(row.get("region") or requested_region or region)
+            if requested_region and requested_region != target_region:
+                yield event.plain_result(
+                    f"请先发送「{requested_region} 绑定存档 <资料ID>」并导入该区服的存档。"
+                )
+                return
+            event_calendar = None
+            if any(parse_event_selector(token) is not None for token in tokens):
+                # A relative selector uses regional MasterData, not potentially
+                # stale/different dates in the worker's intl or jp catalog.
+                target_script = script if target_region == region else resolve_region(target_region)[1]
+                try:
+                    event_calendar = await self._load_event_calendar(target_region, target_script)
+                except EventSelectorError as exc:
+                    yield event.plain_result(f"{exc} 请用「组卡活动」查看活动 ID 后直接输入。")
+                    return
             catalog = await self._deck_catalog(target_region)
             if not catalog.get("_musics"):
                 yield event.plain_result(
@@ -3449,24 +3407,11 @@ class BdonPlugin(Star):
                     target_region,
                     vip_rank=vip_rank,
                     default_goal=default_goal,
+                    event_calendar=event_calendar,
                 )
             except DeckUsageError as exc:
                 yield event.plain_result(_usage_error(exc))
                 return
-            if parsed["region"] != target_region:
-                target_region = parsed["region"]
-                catalog = await self._deck_catalog(target_region)
-                try:
-                    parsed = parse_deck_args(
-                        args,
-                        catalog,
-                        target_region,
-                        vip_rank=vip_rank,
-                        default_goal=default_goal,
-                    )
-                except DeckUsageError as exc:
-                    yield event.plain_result(_usage_error(exc))
-                    return
 
             data = await cloud.create_deck_job(
                 binding_id=row["id"],
@@ -3864,42 +3809,15 @@ class BdonPlugin(Star):
         )
 
     @staticmethod
-    def _resolve_event(events: list[Any], args: str) -> Resolved:
-        """Empty query shows what is running now, else the nearest event."""
-        query = (args or "").strip()
-        if query:
-            # 当期/上期/下期/-1/+1 pick a specific event; anything else is a
-            # normal keyword search.
-            if parse_event_selector(query) is not None:
-                event = resolve_event_selector(events, query)
-                if event is None:
-                    return Resolved(mode="list", total=0)
-                return Resolved(mode="detail", item=event, total=1, exact=True)
-            return resolve(events, query, page_size=LIST_PAGE_SIZE, kind="event")
-
-        current = [event for event in events if event.status == "ongoing"]
-        if current:
-            if len(current) == 1:
-                return Resolved(
-                    mode="detail", item=current[0], total=1, exact=True
-                )
-            return Resolved(mode="list", items=current, total=len(current))
-
-        upcoming = sorted(
-            (event for event in events if event.status == "upcoming" and event.start_dt),
-            key=lambda event: event.start_dt,
-        )
-        if upcoming:
-            return Resolved(mode="detail", item=upcoming[0], total=1, exact=True)
-
-        ended = sorted(
-            (event for event in events if event.start_dt),
-            key=lambda event: event.start_dt,
-            reverse=True,
-        )
-        if ended:
-            return Resolved(mode="detail", item=ended[0], total=1, exact=True)
-        return Resolved(mode="list", total=0)
+    def _resolve_event(
+        events: list[Any], args: str, *, timezone_name: str | None = None,
+    ) -> Resolved:
+        """An empty event query means 当期; numeric IDs and keywords still search."""
+        query = (args or "").strip() or "当期"
+        if parse_event_selector(query) is not None:
+            item = resolve_event_selector(events, query, timezone_name=timezone_name)
+            return Resolved(mode="detail", item=item, total=1, exact=True)
+        return resolve(events, query, page_size=LIST_PAGE_SIZE, kind="event")
 
     async def _render_query(
         self,
@@ -3915,7 +3833,7 @@ class BdonPlugin(Star):
         browse: dict[str, int] | None = None
 
         if kind == "event":
-            resolved = self._resolve_event(items, args)
+            resolved = self._resolve_event(items, args, timezone_name=REGIONS[region].timezone)
         else:
             if (
                 not (args or "").strip()

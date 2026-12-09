@@ -140,6 +140,8 @@ def test_command_help_returns_text_before_any_data_load() -> None:
     assert results and results[0][0] == "plain", results
     assert "查榜" in results[0][1]
     assert "1-10" in results[0][1]
+    assert "图片最多 40 档" in results[0][1] and "文本不显示玩家名" in results[0][1]
+    assert "-1/+1" in results[0][1] and "最近将开始" in results[0][1]
 
 
 def test_command_help_works_for_every_kind() -> None:
@@ -195,6 +197,7 @@ def test_help_page_lists_the_haruki_group() -> None:
         },
     )
     assert "Haruki 兼容写法" in html
+    assert "图片最多 40 档" in html and "同步榜线活动" in html
     for word in ("个人信息", "打歌进度", "卡牌列表", "sk线", "挑战组卡", "长草组卡", "查bpm"):
         assert word in html, word
     # The page must also say which world-link features do not apply.

@@ -5,11 +5,10 @@ from __future__ import annotations
 import re
 import time
 import unicodedata
-from datetime import datetime, timedelta, timezone
 from typing import Any
 from urllib.parse import quote
 
-from .calendar import parse_event_selector
+from .calendar import EventSelectorError, parse_event_selector, resolve_event_selector
 from .constants import (
     REGIONS,
     UNSUPPORTED_DIFFICULTY_TEXT,
@@ -159,9 +158,14 @@ DECK_MISS_EVERY_RE = re.compile(r"^每(\d+)miss$")
 DECK_FRAME_RE = re.compile(r"^(\d{2,3})hz$")
 _COLOR_RE = re.compile(r"^#[0-9a-fA-F]{6}$")
 
-HANEOKA_ATTRIBUTION = (
-    "组卡算法来自 Haneoka（Team-building algorithm from Haneoka）— https://haneoka.org"
-)
+HANEOKA_ATTRIBUTION = "Team-building algorithm from Haneoka — https://haneoka.org"
+
+
+def _deck_attribution(value: Any) -> str:
+    credit = str(value or "").strip()
+    if HANEOKA_ATTRIBUTION in credit:
+        return credit
+    return f"{credit} · {HANEOKA_ATTRIBUTION}" if credit else HANEOKA_ATTRIBUTION
 
 
 class DeckUsageError(RuntimeError):
@@ -205,90 +209,46 @@ def index_catalog(data: dict[str, Any]) -> dict[str, Any]:
     return data
 
 
-def event_time(value: Any) -> datetime | None:
-    text = str(value or "").strip()
-    if not text:
+def deck_region(tokens: list[str]) -> str | None:
+    """The last explicit worker-region token wins, as in the argument parser."""
+    return next((token.lower() for token in reversed(tokens) if token.lower() in REGIONS), None)
+
+
+def current_event(catalog: dict[str, Any], region: str) -> dict[str, Any] | None:
+    try:
+        return resolve_event_selector(
+            catalog.get("events") or [], "当期", timezone_name=REGIONS[region].timezone
+        )
+    except EventSelectorError:
         return None
-    for fmt in (
-        "%Y/%m/%d %H:%M:%S",
-        "%Y-%m-%d %H:%M:%S",
-        "%Y/%m/%d %H:%M",
-        "%Y-%m-%d %H:%M",
-    ):
-        try:
-            return datetime.strptime(text, fmt).replace(tzinfo=timezone(timedelta(hours=9)))
-        except ValueError:
-            continue
-    return None
 
 
-def held_event(catalog: dict[str, Any]) -> dict[str, Any] | None:
-    now = datetime.now(timezone.utc)
-    held: list[tuple[datetime, dict[str, Any]]] = []
-    for event in catalog.get("events") or []:
-        start = event_time(event.get("startAt"))
-        end = event_time(event.get("endAt"))
-        if start and end and start <= now < end:
-            held.append((end, event))
-    if not held:
-        return None
-    return min(held, key=lambda item: item[0])[1]
-
-
-def latest_event(catalog: dict[str, Any]) -> dict[str, Any] | None:
-    events = [event for event in catalog.get("events") or [] if isinstance(event, dict)]
-    if not events:
-        return None
-    return max(
-        events,
-        key=lambda event: event_time(event.get("endAt"))
-        or datetime.min.replace(tzinfo=timezone.utc),
-    )
-
-
-def resolve_event(catalog: dict[str, Any], value: Any) -> dict[str, Any]:
+def resolve_event(
+    catalog: dict[str, Any], value: Any, region: str,
+    *, event_calendar: list[Any] | None = None,
+) -> dict[str, Any]:
     events = {
-        int(event["id"]): event
-        for event in catalog.get("events") or []
-        if isinstance(event.get("id"), int)
+        row["id"]: row
+        for row in catalog.get("events") or []
+        if isinstance(row, dict) and type(row.get("id")) is int
     }
-    if value in {"当前", "當前", "本期", "这期", "這期", "current"}:
-        event = held_event(catalog)
-        if event is None:
-            raise DeckUsageError("当前没有举办中的活动；请用「组卡活动」查看活动 ID。")
-        return event
-    selector = parse_event_selector(str(value)) if isinstance(value, str) else None
-    if selector is not None:
-        # 当期/上期/下期/-1/+1 walk the calendar around the running event.
-        ordered = sorted(
-            events.values(),
-            key=lambda row: event_time(row.get("startAt"))
-            or datetime.min.replace(tzinfo=timezone.utc),
-        )
-        current = held_event(catalog) or latest_event(catalog)
-        if current is None:
-            raise DeckUsageError("当前没有可用活动；请用「组卡活动」查看活动 ID。")
-        index = next(
-            (position for position, row in enumerate(ordered) if row["id"] == current["id"]),
-            None,
-        )
-        target = None if index is None else index + selector
-        if target is None or target < 0 or target >= len(ordered):
-            raise DeckUsageError(f"没有「{value}」对应的活动；用「组卡活动」查看活动 ID。")
-        return ordered[target]
-    if isinstance(value, str):
-        low = value.strip().lower()
-        if low.startswith(("活动", "活動")):
-            value = low[2:]
-        elif low.startswith("event"):
-            value = low[5:]
+    if isinstance(value, str) and parse_event_selector(value) is not None:
+        try:
+            selected = resolve_event_selector(
+                list(events.values()) if event_calendar is None else event_calendar,
+                value,
+                timezone_name=REGIONS[region].timezone,
+            )
+        except EventSelectorError as exc:
+            raise DeckUsageError(f"{exc} 请用「组卡活动」查看活动 ID。") from exc
+        value = selected["id"] if isinstance(selected, dict) else selected.id
     try:
         event_id = int(value)
     except (TypeError, ValueError):
         raise DeckUsageError(f"无法识别活动：{value}") from None
     event = events.get(event_id)
     if event is None:
-        raise DeckUsageError(f"活动 {event_id} 不在当前数据集中；用「组卡活动」查看。")
+        raise DeckUsageError(f"活动 {event_id} 不在当前组卡数据集中；用「组卡活动」查看。")
     return event
 
 
@@ -412,13 +372,22 @@ def parse_deck_args(
     default_region: str,
     vip_rank: int = 1,
     default_goal: str | None = None,
+    *,
+    event_calendar: list[Any] | None = None,
 ) -> dict[str, Any]:
     tokens = tokenize(args)
     if not tokens and not default_goal:
         raise DeckUsageError(DECK_USAGE)
 
-    region = default_region if default_region in REGIONS else "tw"
-    event_value: Any = None
+    region = deck_region(tokens) or (default_region if default_region in REGIONS else "tw")
+    event_value: int | str | None = None
+
+    def set_event(value: int | str) -> None:
+        nonlocal event_value
+        if event_value is not None:
+            raise DeckUsageError("请只指定一个活动（活动ID 或当期/上期/下期）。")
+        event_value = value
+
     numbers: list[int] = []
     text_tokens: list[str] = []
     difficulty = "expert"
@@ -438,23 +407,15 @@ def parse_deck_args(
     for token in tokens:
         low = token.lower()
         if low in REGIONS:
-            region = low
             continue
-        if low in {"当前", "當前", "本期", "这期", "這期", "current"}:
-            event_value = "当前"
+        if parse_event_selector(token) is not None:
+            set_event(token)
             continue
-        if low in {"当期", "當期", "上期", "前一期", "下期", "下一期"}:
-            event_value = token
+        if low.startswith(("活动", "活動")) and low[2:].isdecimal():
+            set_event(int(low[2:]))
             continue
-        if re.fullmatch(r"[+-]\d{1,2}", token):
-            # Relative event offset ("组卡 -1"), never a song ID.
-            event_value = token
-            continue
-        if low.startswith(("活动", "活動")) and low[2:].isdigit():
-            event_value = int(low[2:])
-            continue
-        if low.startswith("event") and low[5:].isdigit():
-            event_value = int(low[5:])
+        if low.startswith("event") and low[5:].isdecimal():
+            set_event(int(low[5:]))
             continue
         if low in {"对比", "對比", "比较", "比較", "歌曲比较", "对比歌曲"}:
             compare = True
@@ -586,7 +547,7 @@ def parse_deck_args(
 
     event: dict[str, Any] | None = None
     if event_value is not None:
-        event = resolve_event(catalog, event_value)
+        event = resolve_event(catalog, event_value, region, event_calendar=event_calendar)
     event_id = int(event["id"]) if event else None
 
     event_ids = {
@@ -622,7 +583,7 @@ def parse_deck_args(
         songs = list(numbers)
 
     if event_id is not None and event is None:
-        event = resolve_event(catalog, event_id)
+        event = resolve_event(catalog, event_id, region)
 
     if text_tokens:
         if compare:
@@ -684,16 +645,16 @@ def parse_deck_args(
         ]
         if len(matches) == 1:
             event_id = int(matches[0]["eventId"])
-            event = resolve_event(catalog, event_id)
+            event = resolve_event(catalog, event_id, region)
     if event_id is None and requires_event:
-        current = held_event(catalog) or latest_event(catalog)
+        current = current_event(catalog, region)
         if current is None:
             raise DeckUsageError("当前没有可用活动；请用「组卡活动」查看活动 ID。")
         event = current
         event_id = int(current["id"])
     if goal is None:
         if event_id is None:
-            current = held_event(catalog) or latest_event(catalog)
+            current = current_event(catalog, region)
             if current is not None:
                 event = current
                 event_id = int(current["id"])
@@ -1304,8 +1265,7 @@ def build_deck_view(
         "dt": time.strftime("%Y-%m-%d %H:%M"),
         "dataset": (envelope.get("dataset") or {}).get("sha256"),
         "commit": (envelope.get("engine") or {}).get("commit"),
-        "attribution": envelope.get("attribution")
-        or "Team-building algorithm from Haneoka — https://haneoka.org",
+        "attribution": _deck_attribution(envelope.get("attribution")),
     }
 
 
@@ -1364,5 +1324,5 @@ def format_deck_text(view: dict[str, Any]) -> str:
                 for snap in snaps
             )
         )
-    lines.append(view.get("attribution") or HANEOKA_ATTRIBUTION)
+    lines.append(_deck_attribution(view.get("attribution")))
     return "\n".join(lines)
