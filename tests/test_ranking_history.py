@@ -175,7 +175,8 @@ def test_line_falls_back_on_transient_errors(status: int) -> None:
     source, payload = asyncio.run(
         plugin_main._ranking_line_or_snapshot(cloud, "tw", 42, "1,10")
     )
-    assert source == "snapshot" and payload == cloud.snapshot
+    assert source == "snapshot" and payload["ranking"] == cloud.snapshot["ranking"]
+    assert payload["snapshotObservedAt"] > 0 and "snapshotObservedAt" not in cloud.snapshot
     assert cloud.snapshot_calls == 1
 
 
