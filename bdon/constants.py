@@ -9,9 +9,8 @@ PLUGIN_NAME = "astrbot_plugin_bdon"
 # Simplified Chinese text, which is what most of the bot's users read.
 DEFAULT_PREFIX = "cn"
 
-# Every list renders as one image: pagination was explicitly not wanted. The
-# canvas is fixed so rows line up exactly and no page can grow wider than the
-# viewport (which used to leave a band of blank background on the right).
+# Every list renders as one image: pagination was explicitly not wanted.
+# Pick the canvas before capture so it matches the requested viewport.
 LIST_PAGE_SIZE = 10_000
 # Hard cap on the rows one page may draw. The render service rejects bodies
 # over 32 MiB and a 2000-row grid reached 70 MiB, so a broad keyword is
@@ -45,15 +44,7 @@ GACHA_SEARCH_LIMIT = 12
 
 
 def list_columns(kind: str, count: int) -> int:
-    """Columns for a result grid.
-
-    Four columns is the cap for songs/cards: at 1080px that keeps each card
-    around 250px wide, which leaves room for the larger chat-readable type.
-    Support/comic art is 16:9 or square with more internal detail, so it caps
-    at four as well. Small result sets use fewer columns, which keeps the cards
-    the same physical size instead of stretching two results across the full
-    canvas. Events are wide hero cards, so they use at most two columns.
-    """
+    """Columns for the visible result grid, with a cap of four."""
     if count <= 0:
         return 1
     if kind == "event":
@@ -65,6 +56,21 @@ def list_columns(kind: str, count: int) -> int:
     if count <= 6:
         return 3
     return 4
+
+
+def list_width(kind: str, columns: int) -> int:
+    """Canvas and viewport width for visible list columns.
+
+    Events use the visible item count instead, to distinguish a lone feature
+    card from the regular activity index (including the empty state).
+    """
+    if kind == "event":
+        return 560 if columns == 1 else EVENT_WIDTH
+    if kind == "stamp":
+        return STAMP_LIST_WIDTH
+    if columns <= 2:
+        return 560
+    return 820 if columns == 3 else LIST_WIDTH
 
 
 # cn shows Simplified Chinese. tw/hk/kr/en show Traditional Chinese from the

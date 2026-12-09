@@ -69,11 +69,11 @@ from .bdon.constants import (
     REGION_ALIASES,
     REGIONS,
     SCRIPT_LABELS,
-    STAMP_LIST_WIDTH,
     SYNC_COMMANDS,
     UNSUPPORTED_DIFFICULTY,
     UNSUPPORTED_DIFFICULTY_TEXT,
     list_columns,
+    list_width,
     resolve_region,
 )
 from .bdon.deck import (
@@ -3766,20 +3766,21 @@ class BdonPlugin(Star):
         command_label: str,
     ) -> str | Path:
         resolved = cap_items(resolved, LIST_ITEM_LIMIT)
+        width = list_width("event", len(resolved.items))
         context = self._base_context(
             region,
             script,
             region_prefix,
             command_label,
             KIND_ACCENTS["event"],
-            page_width=EVENT_WIDTH,
+            page_width=width,
         )
         context["resolved"] = resolved
         context["kind"] = "event"
         return await self.renderer.render(
             "event_list.html",
             context,
-            width=EVENT_WIDTH,
+            width=width,
             image_type="jpeg",
             quality=LIST_JPEG_QUALITY,
             scale=LIST_SCALE,
@@ -3968,9 +3969,8 @@ class BdonPlugin(Star):
                 command_label + (f" · {resolved.query}" if resolved.query else ""),
             )
 
-        # The sticker grid keeps its original denser canvas; every other list
-        # shares the wider canvas so cards line up at a readable size.
-        width = STAMP_LIST_WIDTH if kind == "stamp" else LIST_WIDTH
+        columns = list_columns(kind, len(resolved.items))
+        width = list_width(kind, columns)
         context = self._base_context(
             region,
             script,
@@ -3981,7 +3981,7 @@ class BdonPlugin(Star):
         )
         context["resolved"] = resolved
         context["kind"] = kind
-        context["columns"] = list_columns(kind, len(resolved.items))
+        context["columns"] = columns
         if id_overrides:
             context["id_overrides"] = id_overrides
         if browse is not None:

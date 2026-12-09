@@ -1,5 +1,6 @@
 {% extends "base.html" %}
 {% from "_macros.html" import picture, attr_chip, rarity_mark, empty_state %}
+{% block page_class %} ordinary-list{% endblock %}
 {% block content %}
 <header class="page-head">
   <div class="head-main">
@@ -14,7 +15,7 @@
 </header>
 
 {% if resolved.items %}
-<div class="list-grid" style="--card-w:250px;--card-width:calc({{ (100 / columns) | round(4) }}% - {{ (((columns - 1) * 14 / columns) | round(2)) + 0.1 }}px)">
+<div class="list-grid{% if columns == 1 %} list-grid-single{% endif %}" style="--columns:{{ columns }}">
   {% for card in resolved.items %}
   <div class="item-card">
     <div class="item-cover wide">
