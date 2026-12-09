@@ -11,6 +11,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
+
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT.parent) not in sys.path:
     sys.path.insert(0, str(ROOT.parent))
@@ -98,9 +100,13 @@ def _event(**overrides):
 
 
 class _FakeEvent:
-    def __init__(self, admin: bool = True):
+    def __init__(self, text: str = "同步榜线活动", *, admin: bool = True):
+        self.text = text
         self.admin = admin
         self.stopped = False
+
+    def get_message_str(self) -> str:
+        return self.text
 
     def is_admin(self) -> bool:
         return self.admin
@@ -166,11 +172,40 @@ def test_build_payload_maps_fields_and_skips_undated() -> None:
     assert payload[1]["eventType"] == 2
 
 
-def test_build_payload_rejects_zero_length_window() -> None:
-    payload, skipped = calendar_mod.build_ranking_events(
-        [_event(start_dt=datetime(2026, 9, 30, 18, 0), end_dt=datetime(2026, 9, 30, 18, 0))]
-    )
+@pytest.mark.parametrize("start, end", [
+    (datetime(2026, 9, 30, 18), datetime(2026, 9, 30, 18)),
+    (datetime(2026, 9, 30, 18), datetime(2026, 9, 30, 17)),
+    (datetime(1970, 1, 1, 8), datetime(1970, 1, 1, 9)),
+])
+def test_build_payload_rejects_invalid_window(start, end) -> None:
+    payload, skipped = calendar_mod.build_ranking_events([_event(start_dt=start, end_dt=end)])
     assert payload == [] and skipped == 1
+
+
+def test_import_uses_regional_times_and_explicit_masterdata_flags() -> None:
+    models = importlib.import_module("astrbot_plugin_bdon.bdon.models")
+    for region, utc_hour in [("tw", 10), ("jp", 9), ("kr", 9), ("en", 18)]:
+        rows = [
+            {"_id": 43, "_startAt": "2026/09/30 18:00:00", "_endAt": "2026/09/30 19:00:00", "_isRankingDisabled": True},
+            {"_id": 42, "_startAt": "2026/09/30 18:00:00", "_endAt": "2026/09/30 19:00:00", "_displayEndAt": "2026/09/30 20:00:00", "_isRankingDisabled": False},
+            {"_id": -1, "_startAt": "2026/09/30 18:00:00", "_endAt": "2026/09/30 19:00:00"},
+        ]
+        dataset = models.DatasetBuilder(constants.REGIONS[region], "https://assets.invalid").build({"MasterEvent": rows})
+        payload, skipped = calendar_mod.build_ranking_events(dataset.items_for("event"))
+        assert skipped == 1
+        assert [event["eventId"] for event in payload] == [42, 43]
+        assert [event["rankingEnabled"] for event in payload] == [True, False]
+        assert all(type(event["rankingEnabled"]) is bool for event in payload)
+        expected_start = int(datetime(2026, 9, 30, utc_hour, tzinfo=timezone.utc).timestamp())
+        assert [event["startAt"] for event in payload] == [expected_start, expected_start]
+        assert [event["endAt"] for event in payload] == [expected_start + 3600] * 2
+        assert [event["displayEndAt"] for event in payload] == [expected_start + 7200, 0]
+
+
+def test_import_preserves_an_aware_timestamp() -> None:
+    aware = datetime(2026, 9, 30, 12, tzinfo=timezone.utc)
+    payload, skipped = calendar_mod.build_ranking_events([_event(start_dt=aware)])
+    assert not skipped and payload[0]["startAt"] == int(aware.timestamp())
 
 
 def test_sync_commands_route_without_becoming_a_kind() -> None:
@@ -183,30 +218,59 @@ def test_sync_commands_route_without_becoming_a_kind() -> None:
     assert match is not None and match.group("region") == "jp"
 
 
-def test_cloud_client_posts_the_calendar() -> None:
-    client = CloudClient("http://cloud.invalid", "key")
-    calls: list[tuple[str, dict]] = []
+def test_cloud_client_posts_the_calendar_with_cloud_bearer() -> None:
+    # Capture at the HTTP boundary without contacting any server.
+    token = "fixture-" + "credential"
+    calls = []
 
-    async def fake_post_json(path, body):
-        calls.append((path, body))
-        return {"upserted": 2}
+    class Response:
+        status = 200
+        headers = {"content-type": "application/json"}
 
-    client.post_json = fake_post_json  # type: ignore[assignment]
-    result = asyncio.run(
-        client.sync_ranking_events("tw", [{"eventId": 1, "startAt": 1, "endAt": 2}])
-    )
-    assert result == {"upserted": 2}
-    path, body = calls[0]
-    assert path == "/v1/ranking/events/sync"
-    assert body["region"] == "tw" and body["source"] == "plugin-masterdata"
-    assert body["events"][0]["eventId"] == 1
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_):
+            return None
+
+        async def read(self):
+            return b'{"upserted": 2}'
+
+    def request(method, url, *, params, json, headers):
+        calls.append((method, url, params, json, headers))
+        return Response()
+
+    client = CloudClient("https://cloud.invalid", token, session=SimpleNamespace(closed=False, request=request))
+    events = [{"eventId": 1, "startAt": 1, "endAt": 2, "rankingEnabled": False}]
+    assert asyncio.run(client.sync_ranking_events("tw", events)) == {"upserted": 2}
+    assert calls == [(
+        "POST", "https://cloud.invalid/v1/ranking/events/sync", None,
+        {"region": "tw", "source": "plugin-masterdata", "events": events},
+        {"Accept": "application/json", "Authorization": f"Bearer {token}"},
+    )]
 
 
-def test_handler_requires_admin() -> None:
-    plugin = plugin_main.BdonPlugin(None, {"auto_sync": False})
-    event = _FakeEvent(admin=False)
-    results = asyncio.run(_collect(plugin._handle_ranking_sync(event, "")))
+@pytest.mark.parametrize("command", [f"/jp {alias.upper()}" for alias in constants.RANKING_SYNC_COMMANDS])
+def test_dispatch_denies_non_admin_without_touching_cloud_or_masterdata(command) -> None:
+    plugin = plugin_main.BdonPlugin.__new__(plugin_main.BdonPlugin)
+    event = _FakeEvent(command, admin=False)
+    results = asyncio.run(_collect(plugin.on_bdon_message(event)))
+    # This instance lacks config and manager; touching either would raise.
+    assert event.stopped and len(results) == 1
     assert results[0][0] == "plain" and "管理员" in results[0][1]
+
+
+@pytest.mark.parametrize("args", ["jp", "unexpected", "--help"])
+def test_dispatch_with_trailing_args_does_not_sync(args) -> None:
+    plugin = plugin_main.BdonPlugin(None, {"auto_sync": False})
+    cloud = _FakeCloud()
+    plugin._get_cloud_client = lambda: cloud
+    plugin.manager = _FakeManager({region: [_event()] for region in constants.REGIONS})
+    event = _FakeEvent(f"榜线同步 {args}")
+    results = asyncio.run(_collect(plugin.on_bdon_message(event)))
+    assert event.stopped and len(results) == 1
+    assert "用法" in results[0][1] and "jp 同步榜线活动" in results[0][1]
+    assert not plugin.manager.calls and not cloud.calls
 
 
 def test_handler_requires_cloud() -> None:
@@ -217,16 +281,24 @@ def test_handler_requires_cloud() -> None:
     assert "cloud" in results[0][1].lower() or "云端" in results[0][1]
 
 
-def test_handler_syncs_one_region_with_prefix() -> None:
+@pytest.mark.parametrize("command, region, script", [
+    ("jp 同步榜线活动", "jp", "traditional"),
+    ("cn 同步榜線活動", "tw", "simplified"),
+    ("hk 榜線同步", "tw", "traditional"),
+    ("韓服 榜线同步", "kr", "traditional"),
+    ("/en RANKING-SYNC", "en", "traditional"),
+])
+def test_dispatch_syncs_one_region_with_prefix(command, region, script) -> None:
     plugin = plugin_main.BdonPlugin(None, {"auto_sync": False})
     cloud = _FakeCloud()
-    plugin._get_cloud_client = lambda: cloud  # type: ignore[assignment]
-    plugin.manager = _FakeManager({"jp": [_event(id=7)]})  # type: ignore[assignment]
-    results = asyncio.run(_collect(plugin._handle_ranking_sync(_FakeEvent(), "jp")))
-    assert results[0][0] == "plain"
-    assert "日服" in results[0][1] and "1 个活动" in results[0][1]
-    assert [call[0] for call in cloud.calls] == ["jp"]
-    assert plugin.manager.calls == [("jp", "traditional")]
+    plugin._get_cloud_client = lambda: cloud
+    plugin.manager = _FakeManager({region: [_event(id=7)]})
+    event = _FakeEvent(command)
+    results = asyncio.run(_collect(plugin.on_bdon_message(event)))
+    assert event.stopped and results[0][0] == "plain"
+    assert constants.REGIONS[region].label in results[0][1] and "1 个活动" in results[0][1]
+    assert [call[0] for call in cloud.calls] == [region]
+    assert plugin.manager.calls == [(region, script)]
 
 
 def test_handler_syncs_all_regions_and_reports_skips() -> None:
@@ -241,11 +313,14 @@ def test_handler_syncs_all_regions_and_reports_skips() -> None:
             "en": [_event(id=4)],
         }
     )
-    results = asyncio.run(_collect(plugin._handle_ranking_sync(_FakeEvent(), "")))
+    event = _FakeEvent()
+    results = asyncio.run(_collect(plugin.on_bdon_message(event)))
+    assert event.stopped
     text = results[0][1]
     assert "榜线活动同步完成" in text
-    assert "繁中服：1 个活动" in text and "跳过 1 个无日期活动" in text
-    assert "日服：没有带起止时间的活动" in text
+    assert "繁中服：1 个活动" in text and "跳过 1 个活动" in text
+    assert "日服：没有有效的活动" in text
+    assert [key for key, _ in plugin.manager.calls] == list(constants.REGIONS)
     assert {call[0] for call in cloud.calls} == {"tw", "kr", "en"}
     # rankingEnabled=false still travels so the service can skip it.
     kr_payload = dict(cloud.calls)["kr"]

@@ -1,9 +1,6 @@
 {% extends "base.html" %}
 {% block styles %}
-<style>
-  /* Ranking line page: one row per sampled tier. The page is data-dense but
-     bounded — at most MAX_RANKS (100) rows, and the plugin never asks for more
-     than the ladder the service actually samples. */
+  /* Ranking line page: one row per displayed tier. */
   .ranking-page .page-head{margin-bottom:14px}
   .ranking-page .rank-summary{
     display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;
@@ -78,7 +75,6 @@
     color:var(--muted);font-size:14px;line-height:1.55;
   }
   .ranking-page .tier-note b{color:var(--text);font-weight:600}
-</style>
 {% endblock %}
 {% block content %}
 <div class="ranking-page">
@@ -90,7 +86,7 @@
   </div>
   <div class="page-side">
     <div class="count-block"><b>{{ tiers | length }}</b><span>个档位</span></div>
-    <div class="page-hint"><b>{{ region_prefix }}查榜 {{ event_id }}</b> 当前榜线 · <b>{{ region_prefix }}榜线历史 {{ event_id }}</b> 历史曲线</div>
+    <div class="page-hint"><b>{{ region_prefix }}查榜 {{ event_id }}</b> 当前榜线 · <b>{{ region_prefix }}榜线历史 {{ event_id }}</b> 历史记录</div>
   </div>
 </header>
 
@@ -105,7 +101,10 @@
 <div class="notice warn">⚠ 当前线可能已过期{% if stale_seconds %}（{{ stale_seconds }} 秒前成功采样）{% endif %}，请以游戏内为准。</div>
 {% endif %}
 {% if mode == 'snapshot' %}
-<div class="notice info">这是实时快照（榜线服务不可用时的降级结果），没有 1 小时增量与时速；玩家名{{ '已显示' if show_names else '默认隐藏' }}。</div>
+<div class="notice info">这是实时快照（榜线服务不可用时的降级结果），没有 1 小时增量与时速；玩家名{{ '允许显示' if show_names else '默认隐藏' }}。</div>
+{% endif %}
+{% if tier_total > tiers | length %}
+<div class="notice warn">结果过多：共 {{ tier_total }} 档，图片仅展示前 {{ tiers | length }} 档。请指定更少的名次，例如 <b>{{ region_prefix }}查榜 {{ event_id }} 1-10</b>。</div>
 {% endif %}
 
 <div class="tier-table">
@@ -139,7 +138,7 @@
     <span class="num muted">—</span>
     {% endif %}
     {% if tier.gap is not none %}
-    <span class="num muted">{{ tier.gap | num }}</span>
+    <span class="num muted">{{ tier.gap_label }}</span>
     {% else %}
     <span class="num muted">—</span>
     {% endif %}
@@ -150,8 +149,8 @@
 </div>
 
 <div class="tier-note">
-  <b>说明</b>：点数与增量来自榜线服务的定时采样；缺失档位显示“暂无采样”，不会用相邻档位顶替。
-  默认不显示玩家名，<b>{{ region_prefix }}查榜</b> 的文本结果仍会显示实时快照。
+  <b>相邻档差</b>：本档点数减上一档点数，按图中顺序计算；任一档没有数据时不计算。
+  文字结果不显示玩家名。
 </div>
 </div>
 {% endblock %}

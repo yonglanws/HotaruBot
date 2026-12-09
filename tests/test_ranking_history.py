@@ -221,8 +221,8 @@ def test_format_ranking_history() -> None:
         "gaps": [{"from": 1, "to": 2}],
         "gapsAvailable": True,
         "series": [
-            {"rank": 100, "points": [{"t": 1, "score": 1000}, {"t": 2, "score": 1500}]},
             {"rank": 1000, "points": []},
+            {"rank": 100, "points": [{"t": 1, "score": 1000}, {"t": 2, "score": 1500}]},
         ],
     }
     text = plugin_main.BdonPlugin._format_ranking_history("tw", "42", data)
@@ -230,6 +230,7 @@ def test_format_ranking_history() -> None:
     assert "断档 1 段" in text
     assert "1,000 → 1,500" in text and "+500" in text
     assert "#1000  暂无数据" in text
+    assert [line.split()[0] for line in text.splitlines() if line.startswith("#")] == ["#100", "#1000"]
 
 
 def test_ranking_history_commands_route() -> None:
@@ -260,14 +261,16 @@ def test_handler_falls_back_to_snapshot_text() -> None:
     plugin.renderer = _FailingRenderer()  # type: ignore[assignment]
     cloud = _FakeCloud(
         line_error=CloudError("down", status=503),
-        snapshot={"ranking": [{"rank": 1, "point": 100, "profile": {"name": "A"}}]},
+        snapshot={"ranking": [{"rank": 1, "point": 100, "profile": {"name": "synthetic-name", "profileId": "synthetic-id"}}]},
     )
     plugin._get_cloud_client = lambda: cloud  # type: ignore[assignment]
     results = asyncio.run(
         _collect(plugin._handle_cloud_query(_FakeEvent(), "tw", "", "ranking", "42 100"))
     )
     assert results[0][0] == "plain"
-    assert "#1" in results[0][1] and "A" in results[0][1]
+    text = results[0][1]
+    assert "#1" in text and "100" in text
+    assert "synthetic-name" not in text and "synthetic-id" not in text
     assert cloud.snapshot_calls == 1
 
 
