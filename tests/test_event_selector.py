@@ -12,6 +12,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from PIL import Image
 
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT.parent) not in sys.path:
@@ -350,8 +351,11 @@ def test_deck_uses_the_target_region_timezone_not_jst() -> None:
     (["jp 查榜 当前 100", "jp 榜線歷史 當期 100 5m", "jp 查卡組 本期 test-player", "jp 活動", "组卡 当前 100001"], 2),
     (["jp sk线 ＋１ 100", "jp 查线历史 下期 100 1d", "jp 查卡组 下一期 test-player", "jp 查活动 下期", "组卡 +1 100001 jp"], 3),
 ])
-def test_real_dispatch_selects_from_the_same_regional_calendar(commands, expected_id) -> None:
+def test_real_dispatch_selects_from_the_same_regional_calendar(commands, expected_id, tmp_path) -> None:
     plugin = plugin_main.BdonPlugin(None, {"auto_sync": False, "deck_wait_seconds": 0})
+    screenshot = tmp_path / "fixture.png"
+    with Image.new("RGB", (4, 4)) as image:
+        image.save(screenshot)
     # The MasterData anchor is the *nearest upcoming* row during a gap.
     events = [
         _event(1, NOW - timedelta(days=2), NOW - timedelta(days=1)),
@@ -386,6 +390,7 @@ def test_real_dispatch_selects_from_the_same_regional_calendar(commands, expecte
         async def render(self, template, context, **_):
             if template == "event_detail.html":
                 calls.append(("event", context["region"].key, context["event"].id))
+                return screenshot
             return "fixture.jpg"
 
     async def get_binding(event, cloud, region):
@@ -409,6 +414,8 @@ def test_real_dispatch_selects_from_the_same_regional_calendar(commands, expecte
         event = _FakeEvent(command)
         replies = asyncio.run(_collect(plugin.on_bdon_message(event)))
         assert event.stopped and replies, command
+        if "jp 活動" == command or command.startswith("jp 查活动 "):
+            assert replies == [("image", str(screenshot))]
     assert calls == [(kind, "jp", expected_id) for kind in ("line", "history", "event_deck", "event", "job")]
     assert plugin.manager.calls == [("jp", "traditional")] * 5
     assert binding_regions == (["jp"] if commands[-1].endswith(" jp") else [None])

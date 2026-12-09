@@ -9,6 +9,7 @@ from __future__ import annotations
 import difflib
 import re
 import unicodedata
+from collections import Counter
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field, replace
 from typing import Any
@@ -239,45 +240,96 @@ def _fuzzy_suggestions(items: Sequence[Any], query: str, limit: int = 5) -> list
     ][:limit]
 
 
+def unique_by_id(items: Sequence[Any]) -> list[Any]:
+    """Keep the first row per raw MasterData ID in one region and kind."""
+    unique: dict[int, Any] = {}
+    for item in items:
+        unique.setdefault(item.id, item)
+    return list(unique.values())
+
+
+def public_id_overrides(items: Sequence[Any], visible: Sequence[Any]) -> dict[int, str]:
+    """Give colliding display IDs an exact, round-trippable public selector."""
+    counts = Counter(key for item in items for key in {str(item.id), _display_id(item)})
+    return {
+        item.id: f"#{item.id}" if counts[str(item.id)] == 1 else f"#raw:{item.id}"
+        for item in visible
+        if counts[_display_id(item)] > 1
+    }
+
+
+def _list_result(items: Sequence[Any], query: str, page: int, page_size: int) -> Resolved:
+    total = len(items)
+    pages = max(1, (total + page_size - 1) // page_size)
+    page = min(page, pages)
+    start = (page - 1) * page_size
+    return Resolved(
+        mode="list", query=query, items=list(items[start : start + page_size]),
+        total=total, page=page, pages=pages,
+    )
+
+
 def resolve(
     items: Sequence[Any],
     raw_query: str,
     page_size: int = 10_000,
     kind: str = "",
+    *,
+    public: bool = False,
 ) -> Resolved:
-    query, page = parse_page(raw_query or "")
-    # NFKC folds full-width digits/letters typed with a Chinese IME, and a
-    # leading "#" is how the list shows IDs, so "查卡 #64" resolves like "查卡 64".
-    query = unicodedata.normalize("NFKC", query).strip().lstrip("#＃").strip()
+    """Resolve public catalog searches or keep legacy scoring for asset routes.
+
+    Public callers pass rows unique by raw ID. Their ``#ID`` matches either
+    numbering scheme exactly, while ``#raw:ID`` selects only the original row.
+    Bare numbers still fall through to keyword scoring if there is no exact ID.
+    """
+    hash_query = unicodedata.normalize("NFKC", raw_query or "").strip() if public else ""
+    id_only = hash_query.startswith("#")
+    if id_only:
+        query, page = hash_query, 1
+    else:
+        query, page = parse_page(raw_query or "")
+        query = unicodedata.normalize("NFKC", query).strip()
     page_size = max(1, int(page_size))
-    total_items = len(items)
+
+    if public:
+        raw_only = False
+        number = query
+        if id_only:
+            # Do not parse a page suffix or fuzz a malformed explicit selector.
+            selector = re.fullmatch(r"#(?:(raw):)?([0-9]+)", query, re.IGNORECASE | re.ASCII)
+            if selector is None:
+                return Resolved(mode="list", query=query)
+            scheme, number = selector.groups()
+            raw_only = scheme is not None
+        if number.isdigit():
+            matches = [
+                item for item in items
+                if str(item.id) == number or (not raw_only and _display_id(item) == number)
+            ]
+            if len(matches) == 1:
+                return Resolved(mode="detail", query=query, item=matches[0], total=1, exact=True)
+            if matches:
+                matches.sort(key=lambda item: item.id)
+                return _list_result(matches, query, page, page_size)
+        if id_only:
+            return Resolved(mode="list", query=query)
+    else:
+        # Outside public search the asset, chart and gacha paths retain their
+        # existing lookup and keyword interpretation.
+        query = query.lstrip("#").strip()
+        if query.isdigit():
+            exact = next(
+                (item for item in items if str(item.id) == query or _display_id(item) == query),
+                None,
+            )
+            if exact is not None:
+                return Resolved(mode="detail", query=query, item=exact, total=1, exact=True)
 
     if not query:
-        pages = max(1, (total_items + page_size - 1) // page_size)
-        page = min(page, pages)
-        start = (page - 1) * page_size
-        return Resolved(
-            mode="list",
-            items=list(items[start : start + page_size]),
-            total=total_items,
-            page=page,
-            pages=pages,
-        )
+        return _list_result(items, query, page, page_size)
 
-    # An exact ID always opens the detail view.
-    if query.isdigit():
-        exact = next(
-            (
-                item
-                for item in items
-                if str(item.id) == query or _display_id(item) == query
-            ),
-            None,
-        )
-        if exact is not None:
-            return Resolved(mode="detail", query=query, item=exact, total=1, exact=True)
-
-    tokens = [token for token in normalise(query).split(" ") if token]
+    tokens = normalise(query).split()
     # Build the candidate vocabulary per resolve call so concurrent queries
     # never share or race on rival terms.
     rivals = _rival_vocabulary(items)
@@ -290,19 +342,14 @@ def resolve(
 
     if not scored:
         return Resolved(
-            mode="list",
-            query=query,
-            total=0,
-            page=1,
-            pages=1,
-            suggestions=_fuzzy_suggestions(items, query),
+            mode="list", query=query,
+            suggestions=[] if public else _fuzzy_suggestions(items, query),
         )
 
-    # A unique exact-title hit is more useful as a detail page than as a one-item grid.
     top_score, top_item = scored[0]
     title_exact = normalise(getattr(top_item, "title_for_search", "")) == normalise(query)
-    unique_top = len(scored) == 1 or scored[1][0] < top_score
-    if unique_top and (len(scored) == 1 or title_exact):
+    # Only the legacy paths may prefer a leading exact title over other hits.
+    if len(scored) == 1 or (not public and title_exact and scored[1][0] < top_score):
         return Resolved(
             mode="detail",
             query=query,
@@ -311,15 +358,4 @@ def resolve(
             exact=title_exact,
         )
 
-    filtered = [item for _, item in scored]
-    pages = max(1, (len(filtered) + page_size - 1) // page_size)
-    page = min(page, pages)
-    start = (page - 1) * page_size
-    return Resolved(
-        mode="list",
-        query=query,
-        items=filtered[start : start + page_size],
-        total=len(filtered),
-        page=page,
-        pages=pages,
-    )
+    return _list_result([item for _, item in scored], query, page, page_size)

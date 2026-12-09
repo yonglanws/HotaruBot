@@ -449,6 +449,8 @@ def test_plugin() -> None:
             )
             dataset = await manager.get_dataset("tw", "simplified")
             traditional = await manager.get_dataset("tw", "traditional")
+            from PIL import Image
+
             captured: list[tuple[str, dict]] = []
             widths: list[int] = []
 
@@ -468,7 +470,8 @@ def test_plugin() -> None:
                 captured.append((template, context))
                 widths.append(width)
                 path = output.parent / f"route-{len(captured)}.png"
-                path.write_bytes(b"test")
+                with Image.new("RGB", (4, 4)) as image:
+                    image.save(path)
                 return path
 
             plugin.manager.get_dataset = fake_get  # type: ignore[assignment]

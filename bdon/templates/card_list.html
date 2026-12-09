@@ -9,7 +9,7 @@
   </div>
   <div class="page-side">
     <div class="count-block"><b>{{ browse.total if browse else resolved.total }}</b><span>张卡牌</span></div>
-    <div class="page-hint">{% if browse %}<b>{{ region_prefix }}查卡 关键词</b> 搜索全部卡牌{% else %}<b>{{ region_prefix }}card #ID</b> 原图 · <b>{{ region_prefix }}查卡 #ID</b> 详情{% endif %}</div>
+    <div class="page-hint">{% if browse %}<b>{{ region_prefix }}查卡 关键词</b> 搜索全部卡牌{% else %}{% if not id_overrides %}<b>{{ region_prefix }}card #ID</b> 原图 · {% endif %}<b>{{ region_prefix }}查卡 #ID</b> 详情{% endif %}</div>
   </div>
 </header>
 
@@ -21,7 +21,7 @@
     <div class="item-cover square">
       <div class="corner-badge">{{ attr_chip(card.type_label, card.type_color, card.type_icon, false) }}</div>
       {% if card.is_new %}<div class="corner-badge right"><span class="new-badge">NEW</span></div>{% endif %}
-      <span class="id-tag">#{{ card.display_id }}</span>
+      <span class="id-tag">{{ (id_overrides | default({})).get(card.id, '#' ~ card.display_id) }}</span>
       {{ rarity_mark(card.rarity_icon, card.rarity_label) }}
       {{ picture(card.thumb_url, card.thumb_fallback, card.title, '', card.character_name[:1] or '✦') }}
     </div>
