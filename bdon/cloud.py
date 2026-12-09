@@ -9,6 +9,7 @@ from urllib.parse import quote
 
 import aiohttp
 
+from .owner import Actor, SaveAccess
 from .profile import (
     EventDeck,
     PlayerProfile,
@@ -121,6 +122,8 @@ class CloudClient:
         params: dict[str, Any] | None = None,
         json_body: dict[str, Any] | None = None,
         accept: str = "application/json",
+        actor: Actor | None = None,
+        region: str | None = None,
     ) -> Any:
         if not self.configured:
             raise CloudError("尚未配置 ournotes-cloud 地址（cloud_base）", code="not_configured")
@@ -128,9 +131,13 @@ class CloudClient:
         headers: dict[str, str] = {"Accept": accept}
         if self.api_key:
             headers["Authorization"] = f"Bearer {self.api_key}"
+        options = {}
+        if actor is not None:
+            headers.update(actor.headers(region))
+            options["allow_redirects"] = False
         try:
             async with self._get_session().request(
-                method, url, params=params, json=json_body, headers=headers
+                method, url, params=params, json=json_body, headers=headers, **options
             ) as response:
                 raw = await response.read()
                 content_type = response.headers.get("content-type", "")
@@ -298,42 +305,70 @@ class CloudClient:
 
     # -- binding / save / deck endpoints --------------------------------------
 
-    async def list_bindings(self, platform: str, user_id: str) -> list[dict[str, Any]]:
-        payload = await self.get_json(
-            f"/v1/bindings/{quote(platform, safe='')}/{quote(user_id, safe='')}"
+    async def list_bindings(
+        self, platform: str, user_id: str, *, actor: Actor | None = None, region: str | None = None
+    ) -> list[dict[str, Any]]:
+        payload = await self.request(
+            "GET", f"/v1/bindings/{quote(platform, safe='')}/{quote(user_id, safe='')}",
+            actor=actor, region=region,
         )
-        rows = payload.get("bindings") if isinstance(payload, dict) else None
-        return [row for row in rows if isinstance(row, dict)] if isinstance(rows, list) else []
+        if isinstance(payload, dict) and "bindings" in payload:
+            rows = payload["bindings"]
+            if rows is None:
+                return []
+            if isinstance(rows, list) and all(isinstance(row, dict) for row in rows):
+                return rows
+        raise CloudError("ournotes-cloud 返回了无法识别的绑定列表", code="protocol")
 
     async def create_binding(
-        self, platform: str, user_id: str, region: str, profile_id: str
+        self, platform: str, user_id: str, region: str, profile_id: str, *, actor: Actor | None = None
     ) -> dict[str, Any]:
-        payload = await self.post_json(
-            "/v1/bindings",
-            {
+        payload = await self.request(
+            "POST", "/v1/bindings",
+            json_body={
                 "platform": platform,
                 "platformUserId": user_id,
                 "region": region,
                 "profileId": profile_id,
             },
+            actor=actor, region=region,
         )
         return payload if isinstance(payload, dict) else {}
 
-    async def delete_binding(self, binding_id: int) -> None:
-        await self.request("DELETE", f"/v1/bindings/{int(binding_id)}")
+    async def delete_binding(
+        self, binding_id: int, *, actor: Actor | None = None, region: str | None = None
+    ) -> None:
+        await self.request("DELETE", f"/v1/bindings/{int(binding_id)}", actor=actor, region=region)
 
-    async def import_save(self, binding_id: int) -> dict[str, Any]:
-        payload = await self.post_json("/v1/saves/import", {"bindingId": int(binding_id)})
+    async def save_access(self, binding_id: int, *, actor: Actor, region: str) -> SaveAccess:
+        payload = await self.request(
+            "GET", f"/v1/bindings/{int(binding_id)}/save-access", actor=actor, region=region
+        )
+        access = SaveAccess.from_response(payload, binding_id, region)
+        if access is None:
+            raise CloudError("无法核验当前存档归属", status=403, code="proof_required")
+        return access
+
+    async def import_save(
+        self, binding_id: int, *, actor: Actor | None = None, region: str | None = None
+    ) -> dict[str, Any]:
+        payload = await self.request(
+            "POST", "/v1/saves/import", json_body={"bindingId": int(binding_id)},
+            actor=actor, region=region,
+        )
         return payload if isinstance(payload, dict) else {}
 
     async def save_progression(
-        self, binding_id: int, *, refresh: bool = False, auto_import: bool = True
+        self, binding_id: int, *, refresh: bool = False, auto_import: bool = True,
+        actor: Actor | None = None, region: str | None = None,
     ) -> dict[str, Any]:
         params = {
             "refresh": "1" if refresh else "0",
             "autoImport": "1" if auto_import else "0",
         }
-        payload = await self.get_json(f"/v1/saves/progression/{int(binding_id)}", params=params)
+        payload = await self.request(
+            "GET", f"/v1/saves/progression/{int(binding_id)}", params=params, actor=actor, region=region
+        )
         return payload if isinstance(payload, dict) else {}
 
     async def deck_catalog(self, region: str) -> dict[str, Any]:
@@ -348,19 +383,26 @@ class CloudClient:
         song_id: int,
         difficulty: str,
         goal: dict[str, Any],
+        actor: Actor | None = None,
+        region: str | None = None,
     ) -> dict[str, Any]:
-        payload = await self.post_json(
-            "/v1/deck/jobs",
-            {
+        payload = await self.request(
+            "POST", "/v1/deck/jobs",
+            json_body={
                 "bindingId": int(binding_id),
                 "eventId": int(event_id),
                 "songId": int(song_id),
                 "difficulty": difficulty,
                 "goal": goal,
             },
+            actor=actor, region=region,
         )
         return payload if isinstance(payload, dict) else {}
 
-    async def get_deck_job(self, job_id: str) -> dict[str, Any]:
-        payload = await self.get_json(f"/v1/deck/jobs/{quote(str(job_id), safe='')}")
+    async def get_deck_job(
+        self, job_id: str, *, actor: Actor | None = None, region: str | None = None
+    ) -> dict[str, Any]:
+        payload = await self.request(
+            "GET", f"/v1/deck/jobs/{quote(str(job_id), safe='')}", actor=actor, region=region
+        )
         return payload if isinstance(payload, dict) else {}
