@@ -1,9 +1,7 @@
-"""Render budget and quick-win regressions (rendering.md A1-A5, A7, A8).
+"""Render budget and quick-win regressions (rendering.md A1–A5, A7, A8).
 
-Measured against the bundled sample MasterData so the numbers reflect real card
-rows rather than hand-written stubs. That fixture lives in ``tests/.data/`` and
-is gitignored, so the measurements skip on a clean checkout; every other test in
-this file runs without it.
+Synthetic card rows exercise the actual list template and bundled assets, even
+on a clean CI checkout without downloaded MasterData.
 """
 
 from __future__ import annotations
@@ -31,29 +29,33 @@ search = importlib.import_module("astrbot_plugin_bdon.bdon.search")
 
 from astrbot_plugin_bdon.bdon.render import PageRenderer, _inject_icons  # noqa: E402
 
-SAMPLE_DIR = ROOT / "tests" / ".data" / "masterdata" / "hk-tw-mo"
 DATA_URI = "data:image/(?:png|webp);base64,"
 
-# The sample MasterData is not committed; a clean checkout has no cards to
-# render, so the size and dedup measurements skip instead of failing.
-needs_sample = pytest.mark.skipif(
-    not (SAMPLE_DIR / "MasterMemberCard.json").is_file(),
-    reason="sample MasterData is not downloaded (tests/.data is gitignored)",
-)
 
-
-def _dataset():
-    from astrbot_plugin_bdon.bdon.masterdata import DatasetBuilder
-
-    tables: dict[str, dict] = {}
-    for name in constants.ALL_TABLES:
-        path = SAMPLE_DIR / f"{name}.json"
-        tables[name] = (
-            json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {"_allData": []}
-        )
-    return DatasetBuilder(
-        constants.REGIONS["tw"], "https://example.invalid", script="simplified"
-    ).build(tables)
+def _cards(count: int, *, varied: bool = False) -> list[models.Card]:
+    cards = []
+    attributes = list(constants.ATTRIBUTES)
+    rarities = list(constants.MEMBER_RARITIES)
+    for index in range(count):
+        attribute = attributes[index % len(attributes)] if varied else 1
+        rarity = rarities[index % len(rarities)] if varied else 4
+        attr_label, _, attr_color = constants.ATTRIBUTES[attribute]
+        rarity_label, rarity_color = constants.MEMBER_RARITIES[rarity]
+        thumb = f"https://example.invalid/成员卡/card-{index}/thumb.webp"
+        title = f"星光舞台・きらめく & 夢の続き <{index}>"
+        cards.append(models.Card(
+            id=index + 1, asset_id=index + 1, title=title,
+            character_name="测试角色", character_id=1, band_id=1,
+            band_name="测试乐队", band_color="#4C9DF0", rarity=rarity,
+            rarity_label=rarity_label, rarity_color=rarity_color,
+            type_label=attr_label, type_color=attr_color,
+            performance=10000, technic=11000, visual=12000, total_power=33000,
+            art_url="", art_fallback="", thumb_url=thumb, thumb_fallback=thumb,
+            face_url="", face_fallback="", skills=[], start_at="", start_dt=None,
+            search_text=title, rarity_icon=icons.rarity_icon("card", rarity),
+            type_icon=icons.attribute_icon(attribute), type_id=attribute,
+        ))
+    return cards
 
 
 def _renderer() -> PageRenderer:
@@ -62,10 +64,10 @@ def _renderer() -> PageRenderer:
     return renderer
 
 
-def _card_context(dataset, count: int) -> dict:
-    cards = dataset.cards[:count]
-    resolved = search.Resolved(
-        mode="list", items=list(cards), total=len(cards), query="", suggestions=[]
+def _card_context(cards: list[models.Card], query: str = "") -> dict:
+    resolved = search.cap_items(
+        search.resolve(cards, query, page_size=constants.LIST_PAGE_SIZE, kind="card"),
+        constants.LIST_ITEM_LIMIT,
     )
     profile = constants.REGIONS["tw"]
     return {
@@ -83,15 +85,14 @@ def _card_context(dataset, count: int) -> dict:
     }
 
 
-def _card_page(renderer: PageRenderer, dataset, count: int) -> str:
-    return _inject_icons(renderer.html("card_list.html", _card_context(dataset, count)))
+def _card_page(renderer: PageRenderer, cards: list[models.Card]) -> str:
+    return _inject_icons(renderer.html("card_list.html", _card_context(cards)))
 
 
-@needs_sample
 def test_icon_payloads_appear_once_per_page() -> None:
     """A4: the same icon must not be inlined once per row."""
     renderer = _renderer()
-    html = _card_page(renderer, _dataset(), 20)
+    html = _card_page(renderer, _cards(20))
     uris = re.findall(rf"{DATA_URI}[A-Za-z0-9+/=]+", html)
     assert uris, "expected the page to carry at least one icon"
     assert len(uris) == len(set(uris)), "an icon payload is inlined more than once"
@@ -101,23 +102,20 @@ def test_icon_payloads_appear_once_per_page() -> None:
     assert "bdon-ic-" in html
 
 
-@needs_sample
 def test_icon_rules_cover_exactly_the_classes_used() -> None:
     renderer = _renderer()
-    html = _card_page(renderer, _dataset(), 20)
+    html = _card_page(renderer, _cards(20, varied=True))
     used = set(re.findall(r"\bbdon-ic-[a-z0-9-]+\b", html))
     # Every used class must have a rule, and no unused rule may be injected.
-    style = html[html.index("</head>") - 4000 : html.index("</head>")]
     for cls in used:
         assert f".{cls}{{" in html, cls
     assert len(re.findall(r"background-image:url\(", html)) == len(used)
 
 
-@needs_sample
 def test_twenty_card_page_stays_under_the_budget() -> None:
     """A3: 20 cards must fit in 150 KiB of HTML."""
     renderer = _renderer()
-    html = _card_page(renderer, _dataset(), 20)
+    html = _card_page(renderer, _cards(20))
     size = len(html.encode("utf-8"))
     assert size <= 150 * 1024, f"20-card page is {size} bytes"
 
@@ -153,14 +151,10 @@ def test_unbundled_icon_still_renders_as_img() -> None:
     assert "<img" in out and 'src="https://x.invalid/a.png"' in out
 
 
-@needs_sample
 def test_jinja_rendering_does_not_block_the_event_loop() -> None:
-    """A5: a large page must not stall the loop for more than a few ms."""
+    """A5: rendering a full page off-thread lets the event loop run."""
     renderer = _renderer()
-    dataset = _dataset()
-    if not dataset.cards:
-        return
-    context = _card_context(dataset, len(dataset.cards))
+    context = _card_context(_cards(constants.LIST_ITEM_LIMIT))
 
     async def run() -> float:
         worst = 0.0
@@ -251,42 +245,33 @@ def test_cap_items_truncates_and_records_overflow() -> None:
     assert search.cap_items(detail, constants.LIST_ITEM_LIMIT) is detail
 
 
-@needs_sample
 def test_overflow_note_renders_only_when_rows_were_dropped() -> None:
     renderer = _renderer()
-    dataset = _dataset()
-    context = _card_context(dataset, 20)
+    context = _card_context(_cards(20), "星光")
     html = renderer.html("card_list.html", context)
     assert "结果过多" not in html
 
-    resolved = search.cap_items(
-        search.Resolved(mode="list", items=list(dataset.cards), total=len(dataset.cards)),
-        constants.LIST_ITEM_LIMIT,
-    )
-    context["resolved"] = resolved
-    context["columns"] = constants.list_columns("card", len(resolved.items))
+    context = _card_context(_cards(200), "星光")
     html = renderer.html("card_list.html", context)
-    assert "overflow-note" in html
-    assert "结果过多" in html
-    assert str(len(dataset.cards)) in html
+    assert 'class="overflow-note"' in html
+    assert "结果过多：共匹配 <b>200</b> 条，仅展示前 <b>40</b> 条" in html
 
 
-@needs_sample
-def test_capped_list_page_stays_within_the_body_budget() -> None:
-    """A1/A2: the worst list request must stay under 2.0 MiB."""
+@pytest.mark.parametrize("count", [40, 100, 500, 2000])
+def test_capped_list_page_stays_within_the_body_budget(count: int) -> None:
+    """A1/A2: a broad query must stay under 2.0 MiB with the real font."""
+    context = _card_context(_cards(count, varied=True), "星光")
     renderer = _renderer()
-    dataset = _dataset()
-    resolved = search.cap_items(
-        search.Resolved(mode="list", items=list(dataset.cards), total=len(dataset.cards)),
-        constants.LIST_ITEM_LIMIT,
-    )
-    context = _card_context(dataset, len(resolved.items))
-    context["resolved"] = resolved
     html = _inject_icons(renderer.html("card_list.html", context))
-    assert len(resolved.items) <= constants.LIST_ITEM_LIMIT
-    # Worst case: the page plus the 1.5 MB embedded font still fits the service
-    # limit by a wide margin.
-    assert len(html.encode("utf-8")) + 1_553_080 < 2 * 1024 * 1024
+    assert context["resolved"].total == count
+    assert html.count('class="item-card"') == constants.LIST_ITEM_LIMIT
+    assert len(re.findall(r"<img\s[^>]*\bsrc=", html)) == constants.LIST_ITEM_LIMIT
+    font = (ROOT / "res" / "noto-subset.b64.txt").read_text(encoding="ascii").strip()
+    assert font
+    html = render_mod._inject_font_face(html, font)
+    options = render_mod.screenshot_options(1080, "jpeg", 90, "normal", 120)
+    body = json.dumps({"html": html, "options": options}).encode("utf-8")
+    assert len(body) <= 2 * 1024 * 1024, f"{count} hits: {len(body)}-byte render request"
 
 
 class _RecordingFallback:
