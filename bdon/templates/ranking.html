@@ -91,8 +91,8 @@
 </header>
 
 <div class="rank-summary">
-  <div class="sum-cell"><div class="k">采样时间</div><div class="v">{{ sampled_label or '暂无' }}</div></div>
-  <div class="sum-cell"><div class="k">数据状态</div><div class="v">{{ '可能过期' if stale else ('实时采样' if mode == 'line' else '实时快照') }}</div></div>
+  <div class="sum-cell"><div class="k">{{ "查看时间" if mode == "snapshot" else "采样时间" }}</div><div class="v">{{ sampled_label or '暂无' }}</div></div>
+  <div class="sum-cell"><div class="k">数据状态</div><div class="v">{{ '可能过期' if stale else ('当前线' if mode == 'line' else '实时快照') }}</div></div>
   <div class="sum-cell"><div class="k">活动窗口</div><div class="v">{{ window_label or '未知' }}</div></div>
   <div class="sum-cell"><div class="k">展示档位</div><div class="v">{{ tiers | length }} 档</div></div>
 </div>
@@ -101,7 +101,10 @@
 <div class="notice warn">⚠ 当前线可能已过期{% if stale_seconds %}（{{ stale_seconds }} 秒前成功采样）{% endif %}，请以游戏内为准。</div>
 {% endif %}
 {% if mode == 'snapshot' %}
-<div class="notice info">这是实时快照（榜线服务不可用时的降级结果），没有 1 小时增量与时速；玩家名{{ '允许显示' if show_names else '默认隐藏' }}。</div>
+<div class="notice info">榜线服务不可用，以下为快照（可能来自缓存）；查看时间不是采样时间。没有 1 小时增量与时速；玩家名{{ '允许显示' if show_names else '默认隐藏' }}。</div>
+{% endif %}
+{% if supplemented %}
+<div class="notice info">缺档仅补实际取得的快照档位。快照可能来自缓存，时间表示查看时间，不是历史采样。</div>
 {% endif %}
 {% if tier_total > tiers | length %}
 <div class="notice warn">结果过多：共 {{ tier_total }} 档，图片仅展示前 {{ tiers | length }} 档。请指定更少的名次，例如 <b>{{ region_prefix }}查榜 {{ event_id }} 1-10</b>。</div>
@@ -114,7 +117,7 @@
     <span>1h 增量</span>
     <span>时速</span>
     <span>相邻档差</span>
-    <span>采样时间</span>
+    <span>采样 / 查看</span>
   </div>
   {% for tier in tiers %}
   <div class="tier-row{% if tier.missing %} missing{% endif %}{% if tier.rank <= 10 %} top{% endif %}">
@@ -142,14 +145,14 @@
     {% else %}
     <span class="num muted">—</span>
     {% endif %}
-    <span class="sample-time">{{ tier.sampled_label or '—' }}</span>
+    <span class="sample-time">{% if tier.snapshot %}快照 · {% endif %}{{ tier.sampled_label or '—' }}</span>
     {% endif %}
   </div>
   {% endfor %}
 </div>
 
 <div class="tier-note">
-  <b>相邻档差</b>：本档点数减上一档点数，按图中顺序计算；任一档没有数据时不计算。
+  <b>相邻档差</b>：本档点数减上一档点数，按图中顺序计算；任一档没有数据或数据来源不同时不计算。
   文字结果不显示玩家名。
 </div>
 </div>

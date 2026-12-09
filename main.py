@@ -239,31 +239,55 @@ COMMAND_RE = _build_command_pattern()
 _RANKING_FALLBACK_STATUS = frozenset({0, 502, 503, 504})
 
 
+_RANKING_SNAPSHOT_BUDGET = 2.0
+
+
 async def _ranking_line_or_snapshot(
     cloud: CloudClient, region: str, event_id: int, ranks: str
 ) -> tuple[str, dict[str, Any]]:
-    """Fetch the current line, falling back to the realtime snapshot.
-
-    The history service is optional. 400/404 are definitive (bad parameters or
-    an unknown event) and must not be masked by a fallback; transport errors and
-    502/503/504 mean "history unavailable", so the old snapshot is still shown.
-    """
+    """Keep sampled scores, supplement documented holes once, and never write history."""
     try:
         line = await cloud.ranking_line(region, event_id, ranks)
     except CloudError as exc:
         if exc.status not in _RANKING_FALLBACK_STATUS:
             raise
         try:
-            snapshot = await cloud.event_ranking(region, event_id, ranks)
+            async with asyncio.timeout(_RANKING_SNAPSHOT_BUDGET):
+                snapshot = await cloud.event_ranking(region, event_id, ranks)
+        except TimeoutError as timed_out:
+            raise CloudError("榜线历史服务不可用，实时快照也超时。", status=504, code="snapshot_timeout") from timed_out
         except CloudError as fallback_exc:
             raise CloudError(
                 f"榜线历史服务不可用，实时榜线也失败：{fallback_exc}",
-                status=fallback_exc.status,
-                code=fallback_exc.code,
-                retry_after=fallback_exc.retry_after,
+                status=fallback_exc.status, code=fallback_exc.code, retry_after=fallback_exc.retry_after,
             ) from fallback_exc
-        return "snapshot", snapshot
-    return "line", line
+        return "snapshot", {**snapshot, "snapshotObservedAt": int(time.time())}
+
+    tiers = line.get("tiers")
+    requested = {_ranking_int(value) for value in ranks.split(",")}
+    missing = {
+        rank for rank, row in _ordered_ranking_rows(tiers)
+        if rank in requested and row.get("missing") is True
+    }
+    if not missing:
+        return "line", line
+    try:
+        async with asyncio.timeout(_RANKING_SNAPSHOT_BUDGET):
+            snapshot = await cloud.event_ranking(region, event_id, format_rank_spec(sorted(missing)))
+    except (CloudError, TimeoutError):
+        return "line", line
+    scores: dict[int, int] = {}
+    for rank, row in _ordered_ranking_rows(snapshot.get("ranking")):
+        score = _ranking_int(row.get("point"))
+        if rank in missing and score is not None and score >= 0 and not row.get("missing"):
+            scores.setdefault(rank, score)
+    if not scores:
+        return "line", line
+    merged = []
+    for row in tiers:
+        rank = _ranking_int(row.get("rank")) if isinstance(row, dict) and row.get("missing") is True else None
+        merged.append({"rank": rank, "score": scores[rank], "source": "snapshot"} if rank in scores else row)
+    return "line", {**line, "tiers": merged, "snapshotObservedAt": int(time.time())}
 
 
 def _ranking_int(value: Any) -> int | None:
@@ -2965,6 +2989,7 @@ class BdonPlugin(Star):
         rows = _ordered_ranking_rows(data.get("tiers" if line else "ranking"))
         tiers: list[dict[str, Any]] = []
         previous: int | None = None
+        previous_sample = False
 
         def time_label(value: Any) -> str:
             seconds = _ranking_int(value)
@@ -2977,11 +3002,11 @@ class BdonPlugin(Star):
 
         for rank, row in rows[:LIST_ITEM_LIMIT]:
             score = None if row.get("missing") else _ranking_int(row.get("score" if line else "point"))
-            delta = _ranking_int(row.get("delta")) if line else None
-            speed = _ranking_int(row.get("speedPerHour")) if line else None
-            gap = score - previous if score is not None and previous is not None else None
-            # A missing displayed tier breaks adjacency, even when its payload includes a score.
-            previous = score
+            sampled = line and row.get("source") != "snapshot"
+            delta = _ranking_int(row.get("delta")) if sampled else None
+            speed = _ranking_int(row.get("speedPerHour")) if sampled else None
+            gap = score - previous if score is not None and previous is not None and sampled == previous_sample else None
+            previous, previous_sample = score, sampled
             tier = {
                 "rank": rank,
                 "score": score,
@@ -2992,7 +3017,8 @@ class BdonPlugin(Star):
                 "gap": gap,
                 "gap_label": f"{gap:+,}" if gap is not None else "",
                 "missing": score is None,
-                "sampled_label": time_label(row.get("sampledAt")) if line else "",
+                "sampled_label": time_label(row.get("sampledAt")) if sampled else time_label(data.get("snapshotObservedAt")),
+                "snapshot": not sampled,
             }
             if show_names and score is not None and isinstance(row.get("profile"), dict):
                 name = row["profile"].get("name")
@@ -3013,7 +3039,8 @@ class BdonPlugin(Star):
                 "mode_label": "当前线" if line else "实时快照",
                 "tiers": tiers,
                 "tier_total": len(rows),
-                "sampled_label": time_label(data.get("sampledAt")) or ("" if line else "实时"),
+                "sampled_label": time_label(data.get("sampledAt") if line else data.get("snapshotObservedAt")),
+                "supplemented": line and bool(data.get("snapshotObservedAt")),
                 "stale": bool(data.get("stale")),
                 "stale_seconds": max(0, _ranking_int(data.get("staleSeconds")) or 0),
                 "window_label": f"{window_start} ~ {window_end}" if window_start and window_end else "",
@@ -3028,7 +3055,10 @@ class BdonPlugin(Star):
         label = REGIONS[region].label if region in REGIONS else region
         if not rows:
             return f"活动 {event_id}（{label}）暂无榜线数据。"
-        lines = [f"活动 {event_id} · {label} 榜线（实时快照）"]
+        lines = [f"活动 {event_id} · {label} 榜线（当前线不可用，显示快照）"]
+        observed = _ranking_int(data.get("snapshotObservedAt")) or 0
+        if observed > 0:
+            lines.append(f"查看时间：{format_timestamp(observed, REGIONS[region].timezone)}（可能来自缓存）")
         for rank, row in rows[:MAX_RANKS]:
             point = None if row.get("missing") else _ranking_int(row.get("point"))
             lines.append(f"#{rank}  {point:,}" if point is not None else f"#{rank}  暂无数据")
@@ -3056,10 +3086,16 @@ class BdonPlugin(Star):
                 lines.append(f"⚠ 数据可能已过期（{stale_seconds} 秒前）")
             else:
                 lines.append("⚠ 数据可能已过期")
+        observed = _ranking_int(data.get("snapshotObservedAt")) or 0
+        if observed > 0:
+            lines.append(f"快照补档 · 查看于 {format_timestamp(observed, tz)}（可能来自缓存，不是历史采样）")
         for rank, tier in tiers[:MAX_RANKS]:
             score = None if tier.get("missing") else _ranking_int(tier.get("score"))
             if score is None:
                 lines.append(f"#{rank}  暂无采样")
+                continue
+            if tier.get("source") == "snapshot":
+                lines.append(f"#{rank}  {score:,}（快照）")
                 continue
             details: list[str] = []
             delta = _ranking_int(tier.get("delta"))
