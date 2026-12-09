@@ -70,6 +70,7 @@ def _card_context(cards: list[models.Card], query: str = "") -> dict:
         constants.LIST_ITEM_LIMIT,
     )
     profile = constants.REGIONS["tw"]
+    columns = constants.list_columns("card", len(resolved.items))
     return {
         "region": profile,
         "script": "simplified",
@@ -77,11 +78,11 @@ def _card_context(cards: list[models.Card], query: str = "") -> dict:
         "region_prefix": "",
         "command_label": constants.KIND_COMMANDS["card"],
         "accent": "#B86BD8",
-        "page_width": constants.LIST_WIDTH,
+        "page_width": constants.list_width("card", columns),
         "page_title": f"{profile.label} · 查卡 · 汐见萤Bot",
         "resolved": resolved,
         "kind": "card",
-        "columns": constants.list_columns("card", len(cards)),
+        "columns": columns,
     }
 
 
@@ -266,10 +267,15 @@ def test_capped_list_page_stays_within_the_body_budget(count: int) -> None:
     assert context["resolved"].total == count
     assert html.count('class="item-card"') == constants.LIST_ITEM_LIMIT
     assert len(re.findall(r"<img\s[^>]*\bsrc=", html)) == constants.LIST_ITEM_LIMIT
+    uris = re.findall(rf"{DATA_URI}[A-Za-z0-9+/=]+", html)
+    assert uris and len(uris) == len(set(uris))
     font = (ROOT / "res" / "noto-subset.b64.txt").read_text(encoding="ascii").strip()
     assert font
     html = render_mod._inject_font_face(html, font)
-    options = render_mod.screenshot_options(1080, "jpeg", 90, "normal", 120)
+    options = render_mod.screenshot_options(
+        context["page_width"], "jpeg", constants.LIST_JPEG_QUALITY, constants.LIST_SCALE, 120,
+    )
+    assert options["viewport_width"] == 1080
     body = json.dumps({"html": html, "options": options}).encode("utf-8")
     assert len(body) <= 2 * 1024 * 1024, f"{count} hits: {len(body)}-byte render request"
 

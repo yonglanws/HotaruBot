@@ -1,13 +1,7 @@
 {% extends "base.html" %}
 {% from "_macros.html" import picture, attr_chip, empty_state %}
+{% block page_class %} ordinary-list{% endblock %}
 {% block styles %}
-  .band-corner-pill{
-    display:inline-flex;align-items:center;gap:5px;max-width:168px;
-    padding:3px 8px;border-radius:6px;
-    background:rgba(16,20,26,.72);color:#fff;font-size:13px;font-weight:600;
-    white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
-  }
-  .band-corner-pill i{width:7px;height:7px;border-radius:50%;background:var(--band,#4c9df0);flex:0 0 7px}
   .corner-bottom-right{position:absolute;right:8px;bottom:8px;z-index:2}
 {% endblock %}
 {% block content %}
@@ -24,20 +18,18 @@
 </header>
 
 {% if resolved.items %}
-<div class="list-grid" style="--card-w:250px;--card-width:calc({{ (100 / columns) | round(4) }}% - {{ (((columns - 1) * 14 / columns) | round(2)) + 0.1 }}px)">
+<div class="list-grid{% if columns == 1 %} list-grid-single{% endif %}" style="--columns:{{ columns }}">
   {% for song in resolved.items %}
   <div class="item-card">
     <div class="item-cover square">
-      {% if song.band_name %}<div class="corner-badge"><span class="band-corner-pill" style="--band:{{ song.band_color }}"><i></i>{{ song.band_name }}</span></div>{% endif %}
-      <div class="corner-badge right">{{ attr_chip(song.type_label, song.type_color, song.type_icon, false) }}</div>
+      <div class="corner-badge">{{ attr_chip(song.type_label, song.type_color, song.type_icon, false) }}</div>
       {% if song.is_new %}<div class="corner-bottom-right"><span class="new-badge">NEW</span></div>{% endif %}
       <span class="id-tag">{{ (id_overrides | default({})).get(song.id, '#' ~ song.display_id) }}</span>
       {{ picture(song.jacket_url, song.jacket_fallback, song.title, '', '♪') }}
     </div>
     <div class="item-body">
       <div class="item-title">{{ song.title }}</div>
-      {% set song_sub = song.composer or ('' if song.band_name else '—') %}
-      {% if song_sub %}<div class="item-sub">{{ song_sub }}</div>{% endif %}
+      <div class="item-sub">{{ song.band_name }}{% if song.band_name and song.composer %} · {% endif %}{{ song.composer }}{% if not song.band_name and not song.composer %}—{% endif %}</div>
       <div class="item-foot diffs">
         {% for diff in song.difficulties %}
         <span class="mini-diff diff-{{ diff.key }}"><span class="diff-dot"></span>{{ diff.label }} <b>{{ diff.display_level }}</b></span>

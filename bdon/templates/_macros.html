@@ -14,7 +14,14 @@
 {% macro picture(src, fb='', alt='', cls='', fallback='♪') -%}
 <div class="pic {{ cls }}">
   <div class="pic-fallback"><span>{{ fallback }}</span></div>
-  {{ img(src, fb, alt, 'pic-img') }}
+  {% if src or fb %}{{ img(src or fb, fb if src and fb != src else '', alt, 'pic-img') }}{% endif %}
+</div>
+{%- endmacro %}
+
+{% macro primary_metric(label, value) -%}
+<div class="detail-primary">
+  <div class="stat-label">{{ label }}</div>
+  <div class="detail-primary-value">{{ value }}</div>
 </div>
 {%- endmacro %}
 

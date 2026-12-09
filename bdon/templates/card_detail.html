@@ -1,77 +1,70 @@
 {% extends "base.html" %}
-{% from "_macros.html" import img, picture, attr_chip, band_pill, rarity_badge, rarity_mark, strap_head, power_row, section_title, skill_card %}
+{% from "_macros.html" import picture, attr_chip, band_pill, rarity_badge, strap_head, primary_metric, power_row, section_title, skill_card, img %}
 {% set perf = card.growth.performance if card.growth else card.performance %}
 {% set tech = card.growth.technic if card.growth else card.technic %}
 {% set vis = card.growth.visual if card.growth else card.visual %}
 {% set total = card.growth.total_power if card.growth else card.total_power %}
 {% set max_power = ([perf, tech, vis] | max) or 1 %}
+{% block page_class %} ordinary-detail{% endblock %}
 {% block content %}
 <div class="detail-grid">
   <div class="detail-media">
     <div class="art-card portrait">
-      <div class="art-badge">
-        {% if card.is_new %}<span class="new-badge">NEW</span>{% endif %}
-      </div>
-      <div class="art-badge right">{{ attr_chip(card.type_label, card.type_color, card.type_icon) }}</div>
-      {{ rarity_mark(card.rarity_icon, card.rarity_label) }}
       {{ picture(card.art_url, card.art_fallback, card.title, '', card.character_name[:1] or '✦') }}
-      <div class="art-caption">{{ card.character_name }}</div>
     </div>
   </div>
 
   <div class="info-panel">
     {{ strap_head('成员卡牌', card.title, '', '', card.character_color or card.band_color, card.character_sub_color) }}
+    <div class="meta-row">
+      <span class="char-chip">
+        {% if card.face_url or card.face_fallback %}{{ img(card.face_url or card.face_fallback, card.face_fallback if card.face_url else '', '', 'char-face') }}{% endif %}
+        {{ card.character_name }}
+      </span>
+      {{ band_pill(card.band_name, card.band_color) }}
+      <span class="chip mono id-chip">#{{ card.display_id }}</span>
+      {{ rarity_badge(card.rarity_label, card.rarity_color) }}
+      {{ attr_chip(card.type_label, card.type_color, card.type_icon) }}
+      {% if card.is_new %}<span class="new-badge">NEW</span>{% endif %}
+      <span class="chip tabular">实装 {{ card.start_at or '—' }}</span>
+      {% for tag in card.best_music_tags %}<span class="chip">{{ tag }}</span>{% endfor %}
+    </div>
+
+    {{ primary_metric('满觉醒综合力' if card.growth else '满级综合力', total | num) }}
+    {{ power_row('表演', perf, max_power, card.type_color) }}
+    {{ power_row('技巧', tech, max_power, card.type_color) }}
+    {{ power_row('视觉', vis, max_power, card.type_color) }}
+    {% if card.growth %}
+    <div class="stat-grid">
+      <div class="stat">
+        <div class="stat-label">等级上限</div>
+        <div class="stat-value">Lv.{{ card.growth.max_level }}</div>
+      </div>
+      <div class="stat">
+        <div class="stat-label">特训 / 觉醒</div>
+        <div class="stat-value">{{ card.growth.max_awake }}<small> / {{ card.growth.max_rank }}</small></div>
+      </div>
+    </div>
+    <div class="power-note">
+      {% if card.total_power != total %}基础满级综合力 <b>{{ card.total_power | num }}</b>。{% endif %}
+      队长技能等级与觉醒次数联动（上限 Lv.{{ card.growth.leader_skill_level }}），Live / 击奏技能上限 Lv.5。
+    </div>
+    {% endif %}
     {% if card.gacha_voice %}
     <div class="voice-quote">
       <div class="voice-quote-label">抽卡台词</div>
       <div>「{{ card.gacha_voice }}」</div>
     </div>
     {% endif %}
-    <div class="meta-row">
-      <span class="chip mono id-chip">#{{ card.display_id }}</span>
-      {{ rarity_badge(card.rarity_label, card.rarity_color) }}
-      {{ attr_chip(card.type_label, card.type_color, card.type_icon) }}
-      <span class="chip tabular">实装 {{ card.start_at or '—' }}</span>
-      {% if card.best_music_tags %}
-        {% for tag in card.best_music_tags %}<span class="chip">{{ tag }}</span>{% endfor %}
-      {% endif %}
-    </div>
-
-    <div class="divider"></div>
-    <div class="stat-grid">
-      <div class="stat">
-        <div class="stat-label">{% if card.growth %}满觉醒综合力{% else %}满级综合力{% endif %}</div>
-        <div class="stat-value">{{ total | num }}</div>
-      </div>
-      <div class="stat">
-        <div class="stat-label">等级上限</div>
-        <div class="stat-value">{% if card.growth %}Lv.{{ card.growth.max_level }}{% else %}—{% endif %}</div>
-      </div>
-      <div class="stat">
-        <div class="stat-label">特训 / 觉醒</div>
-        <div class="stat-value">{% if card.growth %}{{ card.growth.max_awake }}<small> / {{ card.growth.max_rank }}</small>{% else %}—{% endif %}</div>
-      </div>
-    </div>
-
-    <div class="divider"></div>
-    {{ power_row('表演', perf, max_power, card.type_color) }}
-    {{ power_row('技巧', tech, max_power, card.type_color) }}
-    {{ power_row('视觉', vis, max_power, card.type_color) }}
-    {% if card.growth %}
-    <div class="power-note">
-      基础满级综合力 <b>{{ card.total_power | num }}</b>，满特训 + 满觉醒后 <b>{{ total | num }}</b>；队长技能等级与觉醒次数联动（上限 Lv.{{ card.growth.leader_skill_level }}），Live / 击奏技能上限 Lv.5。
-    </div>
-    {% endif %}
-
-    <div class="identity-row">
-      <span class="char-chip">
-        {{ img(card.face_url, card.face_fallback, card.character_name, 'char-face') }}
-        <span>{{ card.character_name }}</span>
-      </span>
-      {{ band_pill(card.band_name, card.band_color) }}
-    </div>
   </div>
 </div>
+
+{% if card.skills %}
+{{ section_title('技能详情', '等级 1–5 的完整数值') }}
+<div class="skill-stack">
+  {% for skill in card.skills %}{{ skill_card(skill) }}{% endfor %}
+</div>
+{% endif %}
 
 {% if card.materials %}
 {{ section_title('养成材料', '特训 · 觉醒 · 技能合计消耗') }}
@@ -100,13 +93,6 @@
   </div>
   {% endif %}
   {% endfor %}
-</div>
-{% endif %}
-
-{% if card.skills %}
-{{ section_title('技能详情', '等级 1–5 的完整数值') }}
-<div class="skill-stack">
-  {% for skill in card.skills %}{{ skill_card(skill) }}{% endfor %}
 </div>
 {% endif %}
 {% endblock %}
