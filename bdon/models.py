@@ -197,6 +197,8 @@ class Character:
     face_fallback: str
     search_names: str = ""
     sub_color: str = "#FFFFFF"
+    display_order: int = 0
+    is_non_playable: bool = False
 
 
 @dataclass
@@ -1286,6 +1288,17 @@ class Dataset:
     gachas: list[Gacha] = field(default_factory=list)
     perfect_timings: dict[int, tuple[float, float]] = field(default_factory=dict)
     just_types: set[int] = field(default_factory=set)
+    # 乐队评级门槛 (rank, value)、高分评级段位 (bandId, grade, step, rating)
+    # 与激奏舞台段位名称 / LP 门槛，供玩家资料卡使用。
+    band_ranks: list[tuple[int, int]] = field(default_factory=list)
+    band_high_score_ratings: list[tuple[int, int, int, int]] = field(
+        default_factory=list
+    )
+    total_high_score_ratings: list[tuple[int, int, int]] = field(
+        default_factory=list
+    )
+    arena_rank_names: dict[tuple[int, int, int], str] = field(default_factory=dict)
+    arena_rank_lp: dict[tuple[int, int, int], int] = field(default_factory=dict)
 
     def items_for(self, kind: str) -> list[Any]:
         return {
@@ -1540,6 +1553,40 @@ class DatasetBuilder:
         perfect_timings, just_types = self._build_judgement_timings(
             rows(tables.get("MasterLiveJudgementTiming"))
         )
+        band_ranks = sorted(
+            (int(row.get("_rank") or 0), int(row.get("_value") or 0))
+            for row in rows(tables.get("MasterBandRank"))
+            if int(row.get("_rank") or 0) > 0
+        )
+        band_high_score_ratings = sorted(
+            (
+                int(row.get("_bandId") or 0),
+                int(row.get("_grade") or 0),
+                int(row.get("_step") or 0),
+                int(row.get("_rating") or 0),
+            )
+            for row in rows(tables.get("MasterLiveBandHighScoreRating"))
+        )
+        total_high_score_ratings = sorted(
+            (
+                int(row.get("_grade") or 0),
+                int(row.get("_step") or 0),
+                int(row.get("_rating") or 0),
+            )
+            for row in rows(tables.get("MasterLiveTotalHighScoreRating"))
+        )
+        arena_rank_names: dict[tuple[int, int, int], str] = {}
+        arena_rank_lp: dict[tuple[int, int, int], int] = {}
+        for row in rows(tables.get("MasterArenaRank")):
+            band_id = int(row.get("_bandId") or 0)
+            rank = int(row.get("_rank") or 0)
+            division = int(row.get("_division") or 0)
+            if band_id <= 0 or rank <= 0 or division <= 0:
+                continue
+            name = self.text(str(row.get("_nameTextId") or ""))
+            if name:
+                arena_rank_names[(band_id, rank, division)] = name
+            arena_rank_lp[(band_id, rank, division)] = int(row.get("_lp") or 0)
 
         return Dataset(
             region=self.region,
@@ -1555,6 +1602,11 @@ class DatasetBuilder:
             gachas=gachas,
             perfect_timings=perfect_timings,
             just_types=just_types,
+            band_ranks=band_ranks,
+            band_high_score_ratings=band_high_score_ratings,
+            total_high_score_ratings=total_high_score_ratings,
+            arena_rank_names=arena_rank_names,
+            arena_rank_lp=arena_rank_lp,
         )
 
     # -- text ------------------------------------------------------------------
@@ -1663,7 +1715,9 @@ class DatasetBuilder:
                 continue
             band_id = int(row.get("_bandID") or 0)
             band = self.bands.get(band_id)
-            face, face_fb = self.assets.character_face(character_id)
+            face, face_fb = self.assets.derivative(
+                f"Character/Image/{character_id}/character_face_icon"
+            )
             name_text_id = str(row.get("_nameTextID") or "")
             short_text_id = str(row.get("_shortNameTextID") or "")
             result[character_id] = Character(
@@ -1676,6 +1730,8 @@ class DatasetBuilder:
                 sub_color=(row.get("_subColorCode") or "#FFFFFF").strip(),
                 face_url=face,
                 face_fallback=face_fb,
+                display_order=int(row.get("_displayOrder") or 0),
+                is_non_playable=bool(row.get("_isNonPlayable")),
                 search_names=(
                     f"{self.all_text(name_text_id)} {self.all_text(short_text_id)}"
                     f" {' '.join(character_aliases(character_id))}"

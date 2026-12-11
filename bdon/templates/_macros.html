@@ -1,18 +1,95 @@
 {# Shared image, chip, badge, and detail-section helpers. #}
-{% macro img(src, fb='', alt='', cls='') -%}
-<img class="{{ cls }}" src="{{ src }}" alt="{{ alt }}" loading="eager"
-     {%- if fb %} data-fb="{{ fb }}" onerror="if(this.dataset.fb){this.src=this.dataset.fb;this.removeAttribute('data-fb')}else{this.style.display='none'}"{% else %} onerror="this.style.display='none'"{% endif %}>
+{% macro img(src, fb='', alt='', cls='', fb2='') -%}
+{% set primary = src or fb or fb2 %}
+{% set next1 = fb if (fb and fb != primary) else (fb2 if (fb2 and fb2 != primary) else '') %}
+{% set next2 = fb2 if (fb2 and fb2 != primary and fb2 != next1) else '' %}
+<img class="{{ cls }}" src="{{ primary }}" alt="{{ alt }}" loading="eager"
+     {%- if next1 %} data-fb="{{ next1 }}"{% endif %}
+     {%- if next2 %} data-fb2="{{ next2 }}"{% endif %}
+     {%- if next1 or next2 %} onerror="if(this.dataset.fb){var u=this.dataset.fb;this.removeAttribute('data-fb');this.src=u}else if(this.dataset.fb2){var u=this.dataset.fb2;this.removeAttribute('data-fb2');this.src=u}else{this.style.display='none'}"{% else %} onerror="this.style.display='none'"{% endif %}>
+{%- endmacro %}
+
+{# Bundled icons are referenced by CSS class so their base64 payload appears
+   once per page instead of once per row; PageRenderer injects the rules.
+   An icon URI that is not one of the bundled files falls back to a plain img. #}
+{% macro icon_el(src, cls, alt='') -%}
+{% if src %}{% set ic = src|icon_class %}{% if ic %}<i class="{{ cls }} {{ ic }}" role="img" aria-label="{{ alt }}"></i>{% else %}<img class="{{ cls }}" src="{{ src }}" alt="{{ alt }}" loading="eager" onerror="this.style.display='none'">{% endif %}{% endif %}
 {%- endmacro %}
 
 {% macro picture(src, fb='', alt='', cls='', fallback='♪') -%}
 <div class="pic {{ cls }}">
   <div class="pic-fallback"><span>{{ fallback }}</span></div>
-  {{ img(src, fb, alt, 'pic-img') }}
+  {% if src or fb %}{{ img(src or fb, fb if src and fb != src else '', alt, 'pic-img') }}{% endif %}
+</div>
+{%- endmacro %}
+
+{# Card thumbnail: the picture fallback chain plus the bdon.moe corners —
+   attribute icon top-left and an optional NEW badge top-right. The icon goes
+   through icon_el so the payload is injected once per page; a missing icon or
+   flag renders nothing. #}
+{% macro card_art(src, fb='', alt='', cls='', icon='', icon_label='', new=false) -%}
+<div class="pic {{ cls }}">
+  <div class="pic-fallback"><span>♪</span></div>
+  {% if src or fb %}{{ img(src or fb, fb if src and fb != src else '', alt, 'pic-img') }}{% endif %}
+  {% if icon %}{{ icon_el(icon, 'attr-icon', icon_label) }}{% endif %}
+  {% if new %}<span class="corner-badge right"><span class="new-badge">NEW</span></span>{% endif %}
+</div>
+{%- endmacro %}
+
+{# Unified 5-layer card thumbnail (CardVisualContract):
+   z:0 placeholder -> z:1 artwork (CDN + data-fb + face fallback) -> z:2 PNG frame
+   -> z:3 top-left attr / bottom-right rank / bottom-left level -> z:4 status badges. #}
+{% macro card_thumb(
+    src='', fb='', face_fb='', alt='', aspect='portrait', cls='',
+    fallback='♪', accent='', frame='', attr='', attr_label='',
+    rank_icon_uri='', level=none, leader=false, leader_text='LEADER',
+    new=false, pickup=false, guaranteed=false, compact=false,
+    art_top=false, empty_text='', title='', view=none
+) -%}
+{% set v_src = src or (view.artUrl if view and view.artUrl is defined else (view.art_url if view and view.art_url is defined else '')) %}
+{% set v_fb = fb or (view.artFallback if view and view.artFallback is defined else (view.art_fallback if view and view.art_fallback is defined else '')) %}
+{% set v_face = face_fb or (view.faceFallback if view and view.faceFallback is defined else (view.face_fallback if view and view.face_fallback is defined else '')) %}
+{% set v_aspect = (view.aspect if view and view.aspect is defined and view.aspect else aspect) %}
+{% set aspect_cls = v_aspect if v_aspect in ['portrait', 'square', 'wide'] else 'portrait' %}
+{% set v_fallback = (view.fallbackGlyph if view and view.fallbackGlyph is defined and view.fallbackGlyph else (view.fallback_glyph if view and view.fallback_glyph is defined and view.fallback_glyph else fallback)) %}
+{% set v_accent = accent or (view.accentColor if view and view.accentColor is defined else (view.accent_color if view and view.accent_color is defined else '')) %}
+{% set v_frame = frame or (view.frameIcon if view and view.frameIcon is defined else (view.frame_icon if view and view.frame_icon is defined else '')) %}
+{% set v_attr = attr or (view.attrIcon if view and view.attrIcon is defined else (view.attr_icon if view and view.attr_icon is defined else '')) %}
+{% set v_attr_label = attr_label or (view.attrLabel if view and view.attrLabel is defined else (view.attr_label if view and view.attr_label is defined else '')) %}
+{% set v_rank = rank_icon_uri or (view.rankIcon if view and view.rankIcon is defined else (view.rank_icon if view and view.rank_icon is defined else '')) %}
+{% set v_level = level if level is not none else (view.level if view and view.level is defined else none) %}
+{% set v_leader = leader or (view.isLeader if view and view.isLeader is defined else (view.is_leader if view and view.is_leader is defined else false)) %}
+{% set v_new = new or (view.isNew if view and view.isNew is defined else (view.is_new if view and view.is_new is defined else false)) %}
+{% set v_pickup = pickup or (view.isPickup if view and view.isPickup is defined else (view.is_pickup if view and view.is_pickup is defined else false)) %}
+{% set v_guaranteed = guaranteed or (view.isGuaranteed if view and view.isGuaranteed is defined else (view.is_guaranteed if view and view.is_guaranteed is defined else false)) %}
+<div class="card-thumb is-{{ aspect_cls }}{% if compact %} is-compact{% endif %}{% if art_top %} is-top{% endif %}{% if cls %} {{ cls }}{% endif %}"{% if v_accent %} style="--thumb-accent:{{ v_accent }}"{% endif %}{% if title %} title="{{ title }}"{% endif %}>
+  <div class="thumb-bg pic-fallback">{% if not (v_src or v_fb or v_face) and empty_text %}<span class="thumb-slot-empty">{{ empty_text }}</span>{% else %}<span>{{ v_fallback }}</span>{% endif %}</div>
+  {% if v_src or v_fb or v_face %}{{ img(v_src, v_fb, alt, 'thumb-art pic-img', v_face) }}{% endif %}
+  {% if v_frame %}{{ icon_el(v_frame, 'thumb-frame', '') }}{% endif %}
+  {% if v_attr %}{{ icon_el(v_attr, 'thumb-attr attr-icon', v_attr_label) }}{% endif %}
+  {% if v_rank %}{{ icon_el(v_rank, 'thumb-rank' ~ (' is-no-level' if (v_level is none or v_level == '') else ''), '') }}{% endif %}
+  {% if v_level is not none and v_level != '' %}<span class="thumb-level">Lv.{{ v_level }}</span>{% endif %}
+  {% if v_leader %}<span class="thumb-leader">{{ leader_text }}</span>{% endif %}
+  {% if v_new or v_pickup or v_guaranteed %}
+  <div class="thumb-badges-tr">
+    {% if v_guaranteed %}<span class="guarantee-badge">保底</span>{% endif %}
+    {% if v_pickup %}<span class="pickup-badge">PICK UP</span>{% endif %}
+    {% if v_new %}<span class="new-badge">NEW</span>{% endif %}
+  </div>
+  {% endif %}
+  {% if caller %}{{ caller() }}{% endif %}
+</div>
+{%- endmacro %}
+
+{% macro primary_metric(label, value) -%}
+<div class="detail-primary">
+  <div class="stat-label">{{ label }}</div>
+  <div class="detail-primary-value">{{ value }}</div>
 </div>
 {%- endmacro %}
 
 {% macro attr_chip(label, color, icon='', show_text=true) -%}
-{% if label %}<span class="chip attr-chip" style="--attr:{{ color }}" title="{{ label }}">{% if icon %}<img class="attr-icon" src="{{ icon }}" alt="{{ label }}" loading="eager" onerror="this.style.display='none'">{% else %}<i class="dot"></i>{% endif %}{% if show_text or not icon %}{{ label }}{% endif %}</span>{% endif %}
+{% if label %}<span class="chip attr-chip" style="--attr:{{ color }}" title="{{ label }}">{% if icon %}{{ icon_el(icon, 'attr-icon', label) }}{% else %}<i class="dot"></i>{% endif %}{% if show_text or not icon %}{{ label }}{% endif %}</span>{% endif %}
 {%- endmacro %}
 
 {% macro rarity_badge(label, color) -%}
@@ -21,7 +98,7 @@
 
 {# Neon rarity mark bdon.moe overlays on the thumbnail's lower-right corner. #}
 {% macro rarity_mark(icon, alt='') -%}
-{% if icon %}<img class="rarity-mark" src="{{ icon }}" alt="{{ alt }}" loading="eager" onerror="this.style.display='none'">{% endif %}
+{{ icon_el(icon, 'rarity-mark', alt) }}
 {%- endmacro %}
 
 {% macro band_pill(name, color) -%}
@@ -107,7 +184,8 @@
 </div>
 {%- endmacro %}
 
-{# One skill with every level's real values, as bdon.moe's detail page shows. #}
+{# One skill with every level's real values; consecutive levels with identical
+   wording merge into one line with inline value progression. #}
 {% macro skill_card(skill) -%}
 <article class="skill-card">
   <div class="skill-head">
@@ -119,11 +197,88 @@
     {% if skill.levels %}<span class="skill-level-tag">Lv.{{ skill.levels[0].level }}–{{ skill.levels[-1].level }}</span>{% endif %}
   </div>
   {% if skill.levels %}
+  {% set parsed = namespace(items=[]) %}
+  {% for lv in skill.levels %}
+    {% set raw = lv.description or '—' %}
+    {% set tok = namespace(statics=[], nums=[], buf='', i=0, n=raw | length) %}
+    {% for _ in range(tok.n) %}
+      {% if tok.i < tok.n %}
+        {% set ch = raw[tok.i] %}
+        {% if ch in '0123456789' %}
+          {% set tok.statics = tok.statics + [tok.buf] %}
+          {% set tok.buf = '' %}
+          {% set num_ns = namespace(val='', j=tok.i, has_dot=false) %}
+          {% for _ in range(tok.n - tok.i) %}
+            {% if num_ns.j < tok.n %}
+              {% set c = raw[num_ns.j] %}
+              {% if c in '0123456789' %}
+                {% set num_ns.val = num_ns.val ~ c %}
+                {% set num_ns.j = num_ns.j + 1 %}
+              {% elif c == '.' and not num_ns.has_dot and (num_ns.j + 1) < tok.n and raw[num_ns.j + 1] in '0123456789' %}
+                {% set num_ns.val = num_ns.val ~ c %}
+                {% set num_ns.has_dot = true %}
+                {% set num_ns.j = num_ns.j + 1 %}
+              {% else %}
+                {% set num_ns.j = tok.n + 1 %}
+              {% endif %}
+            {% endif %}
+          {% endfor %}
+          {% set end_idx = tok.i + (num_ns.val | length) %}
+          {% if end_idx < tok.n and raw[end_idx] == '%' %}
+            {% set num_ns.val = num_ns.val ~ '%' %}
+            {% set end_idx = end_idx + 1 %}
+          {% endif %}
+          {% set tok.nums = tok.nums + [num_ns.val] %}
+          {% set tok.i = end_idx %}
+        {% else %}
+          {% set tok.buf = tok.buf ~ ch %}
+          {% set tok.i = tok.i + 1 %}
+        {% endif %}
+      {% endif %}
+    {% endfor %}
+    {% set tok.statics = tok.statics + [tok.buf] %}
+    {% set parsed.items = parsed.items + [{'level': lv.level, 'raw': raw, 'statics': tok.statics, 'nums': tok.nums}] %}
+  {% endfor %}
+
+  {% set grp = namespace(groups=[], cur=[]) %}
+  {% for item in parsed.items %}
+    {% if not grp.cur %}
+      {% set grp.cur = [item] %}
+    {% elif grp.cur[0].statics == item.statics %}
+      {% set grp.cur = grp.cur + [item] %}
+    {% else %}
+      {% set grp.groups = grp.groups + [grp.cur] %}
+      {% set grp.cur = [item] %}
+    {% endif %}
+  {% endfor %}
+  {% if grp.cur %}{% set grp.groups = grp.groups + [grp.cur] %}{% endif %}
+
   <div class="level-table">
-    {% for level in skill.levels %}
-    <div class="level-row{% if loop.last %} is-max{% endif %}">
-      <span class="level-chip">Lv.{{ level.level }}</span>
-      <span class="level-desc">{{ level.description or '—' }}</span>
+    {% for group in grp.groups %}
+    {% set is_last_group = loop.last %}
+    {% set first_lv = group[0].level %}
+    {% set last_lv = group[-1].level %}
+    <div class="level-row{% if is_last_group %} is-max{% endif %}">
+      <span class="level-chip">{% if group | length == 1 %}Lv.{{ first_lv }}{% else %}Lv.{{ first_lv }}–{{ last_lv }}{% endif %}</span>
+      <span class="level-desc">
+        {%- if group | length == 1 -%}
+          {{ group[0].raw }}
+        {%- else -%}
+          {%- set statics = group[0].statics -%}
+          {%- set num_count = group[0].nums | length -%}
+          {{- statics[0] -}}
+          {%- for idx in range(num_count) -%}
+            {%- set vals = namespace(list=[]) -%}
+            {%- for g in group -%}{% set vals.list = vals.list + [g.nums[idx]] %}{%- endfor -%}
+            {%- if (vals.list | unique | list | length) == 1 -%}
+              {{- vals.list[0] -}}
+            {%- else -%}
+              <span class="level-vals">{% for v in vals.list %}{% if not loop.first %}<span class="level-sep">/</span>{% endif %}<b class="level-val{% if loop.last and is_last_group %} is-max{% endif %}">{{ v }}</b>{% endfor %}</span>
+            {%- endif -%}
+            {{- statics[idx + 1] -}}
+          {%- endfor -%}
+        {%- endif -%}
+      </span>
     </div>
     {% endfor %}
   </div>

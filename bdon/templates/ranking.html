@@ -1,0 +1,250 @@
+{% extends "base.html" %}
+{% block styles %}
+  /* Ranking line page: one row per displayed tier. */
+  .ranking-page .page-head{margin-bottom:14px}
+  .ranking-page .page-title{font-size:34px;line-height:1.2}
+  .ranking-page .rank-summary{
+    display:grid;grid-template-columns:minmax(0,.85fr) minmax(0,.78fr) minmax(0,1.62fr) minmax(0,.75fr);gap:10px;
+    margin:0 0 12px;
+  }
+  .ranking-page .sum-cell{
+    background:var(--surface);border:1px solid var(--outline);
+    border-radius:var(--radius-md);padding:9px 13px;box-shadow:var(--shadow-soft);
+    min-width:0;
+  }
+  .ranking-page .sum-cell .k{font-size:14px;font-weight:600;color:var(--faint);letter-spacing:0}
+  .ranking-page .sum-cell .v{
+    font-size:19px;font-weight:700;color:var(--text);line-height:1.25;margin-top:2px;
+    font-variant-numeric:tabular-nums;white-space:nowrap;
+    overflow:hidden;text-overflow:ellipsis;
+  }
+  .ranking-page .notice{
+    margin:0 0 12px;padding:10px 14px;border-radius:var(--radius-md);
+    font-size:14.5px;line-height:1.5;border:1px solid transparent;
+  }
+  .ranking-page .notice.warn{
+    background:var(--warning-soft);color:var(--warning-deep);
+    border-color:color-mix(in srgb,var(--warning) 24%, #ffffff);
+  }
+  .ranking-page .notice.info{
+    background:var(--primary-soft);color:var(--primary-deep);
+    border-color:color-mix(in srgb,var(--primary) 20%, #ffffff);
+  }
+  .ranking-page .tier-table{
+    background:var(--surface);border:1px solid var(--outline);
+    border-radius:var(--radius-lg);overflow:hidden;box-shadow:var(--shadow-soft);
+  }
+  .ranking-page .tier-head,
+  .ranking-page .tier-row{
+    display:grid;
+    grid-template-columns:96px minmax(0,1.3fr) minmax(0,1fr) minmax(0,1fr) minmax(0,1.05fr) 138px;
+    align-items:center;gap:8px;padding:8px 14px;
+  }
+  .ranking-page .tier-head{
+    background:var(--surface-2);border-bottom:1px solid var(--outline);
+    font-size:14.5px;font-weight:600;color:var(--faint);letter-spacing:0;
+  }
+  .ranking-page .tier-row{border-bottom:1px solid var(--outline-soft);font-size:18px}
+  .ranking-page .tier-row:last-child{border-bottom:0}
+  .ranking-page .tier-row:nth-child(even){background:var(--surface-low)}
+  .ranking-page .tier-row.missing{color:var(--faint)}
+  .ranking-page .rank-badge{
+    display:inline-flex;align-items:center;justify-content:center;
+    min-width:64px;padding:3px 9px;border-radius:var(--radius-sm);
+    background:var(--surface-3);color:var(--text);
+    font-weight:700;font-size:16px;font-variant-numeric:tabular-nums;
+  }
+  .ranking-page .tier-row.top .rank-badge{
+    background:var(--primary-soft);color:var(--primary-deep);
+  }
+  .ranking-page .num{
+    font-variant-numeric:tabular-nums;font-weight:700;color:var(--text);
+    white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
+  }
+  .ranking-page .num.muted{font-weight:600;color:var(--muted)}
+  .ranking-page .player-name{
+    display:block;font-size:14px;font-weight:500;color:var(--faint);
+    white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
+  }
+  .ranking-page .delta.up{color:var(--success-deep);font-weight:600}
+  .ranking-page .delta.down{color:var(--error-deep);font-weight:600}
+  .ranking-page .delta.flat{color:var(--faint);font-weight:500}
+  .ranking-page .sample-time{font-size:15px;color:var(--faint);font-variant-numeric:tabular-nums;white-space:nowrap}
+  .ranking-page .tier-note{
+    margin-top:12px;padding:10px 14px;border-radius:var(--radius-md);
+    background:var(--surface-low);border:1px solid var(--outline);
+    color:var(--muted);font-size:15px;line-height:1.55;
+  }
+  .ranking-page .tier-note b{color:var(--text);font-weight:600}
+  .ranking-page .chart-section{margin-top:14px}
+  .ranking-page .chart-card{
+    background:var(--surface);border:1px solid var(--outline);
+    border-radius:var(--radius-lg);padding:13px 16px 10px;
+    box-shadow:var(--shadow-soft);margin-top:10px;
+  }
+  .ranking-page .chart-card-head{
+    display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;
+    gap:8px 14px;margin-bottom:8px;
+  }
+  .ranking-page .chart-card-title{display:flex;align-items:center;gap:8px}
+  .ranking-page .chart-card-title .bar{width:4px;height:17px;border-radius:2px;background:var(--accent)}
+  .ranking-page .chart-card-title b{font-size:18.5px;font-weight:700;color:var(--text)}
+  .ranking-page .chart-card-title span{font-size:14px;color:var(--faint)}
+  .ranking-page .chart-legend-pills{display:flex;flex-wrap:wrap;gap:6px;align-items:center}
+  .ranking-page .legend-pill{
+    display:inline-flex;align-items:center;gap:6px;
+    padding:3px 10px;border-radius:999px;
+    background:var(--surface-low);border:1px solid var(--outline);
+    font-size:14px;font-weight:700;color:var(--text);
+    font-variant-numeric:tabular-nums;white-space:nowrap;
+  }
+  .ranking-page .legend-pill .sw{width:9px;height:9px;border-radius:50%;flex:0 0 9px}
+  .ranking-page .legend-pill small{color:var(--muted);font-weight:600;font-size:13.5px}
+  .ranking-page .curve-svg{display:block;width:100%;height:auto;overflow:visible}
+  .ranking-page .curve-grid-line{stroke:var(--outline-soft);stroke-width:1;stroke-dasharray:3 3}
+  .ranking-page .curve-axis-line{stroke:var(--outline);stroke-width:1.2}
+  .ranking-page .curve-tick-y{font-size:14px;font-weight:600;fill:var(--muted);font-variant-numeric:tabular-nums}
+  .ranking-page .curve-tick-x{font-size:13.5px;font-weight:500;fill:var(--muted);font-variant-numeric:tabular-nums}
+  .ranking-page .curve-gap{fill:rgba(217,119,6,.10);stroke:rgba(217,119,6,.35);stroke-width:1;stroke-dasharray:3 2}
+  .ranking-page .curve-gap-label{font-size:12.5px;fill:var(--warning-deep);font-weight:700}
+{% endblock %}
+{% block content %}
+<div class="ranking-page">
+<header class="page-head">
+  <div class="head-main">
+    <h1 class="page-title">活动 {{ event_id }}{% if event_name %} · {{ event_name }}{% endif %}</h1>
+    <div class="page-sub">{{ region.label }} · {{ mode_label }}{% if window_label %} · {{ window_label }}{% endif %}</div>
+  </div>
+  <div class="page-side">
+    <div class="count-block"><b>{{ tiers | length }}</b><span>个档位</span></div>
+    <div class="page-hint"><b>{{ region_prefix }}查榜 {{ event_id }} 1-10</b> 指定档位 · <b>5m / 1h / 1d</b> 切换曲线粒度</div>
+  </div>
+</header>
+
+<div class="rank-summary">
+  <div class="sum-cell"><div class="k">{{ "查看时间" if mode == "snapshot" else "采样时间" }}</div><div class="v">{{ sampled_label or '暂无' }}</div></div>
+  <div class="sum-cell"><div class="k">数据状态</div><div class="v">{{ '可能过期' if stale else ('当前线' if mode == 'line' else '实时快照') }}</div></div>
+  <div class="sum-cell"><div class="k">活动窗口</div><div class="v">{{ window_label or '未知' }}</div></div>
+  <div class="sum-cell"><div class="k">展示档位</div><div class="v">{{ tiers | length }} 档</div></div>
+</div>
+
+{% if stale %}
+<div class="notice warn">⚠ 当前线可能已过期{% if stale_seconds %}（{{ stale_seconds }} 秒前成功采样）{% endif %}，请以游戏内为准。</div>
+{% endif %}
+{% if mode == 'snapshot' %}
+<div class="notice info">榜线服务不可用，以下为快照（可能来自缓存）；查看时间不是采样时间。没有 1 小时增量与时速；玩家名{{ '允许显示' if show_names else '默认隐藏' }}。</div>
+{% endif %}
+{% if supplemented %}
+<div class="notice info">缺档仅补实际取得的快照档位。快照可能来自缓存，时间表示查看时间，不是历史采样。</div>
+{% endif %}
+{% if tier_total > tiers | length %}
+<div class="notice warn">结果过多：共 {{ tier_total }} 档，图片仅展示前 {{ tiers | length }} 档。请指定更少的名次，例如 <b>{{ region_prefix }}查榜 {{ event_id }} 1-10</b>。</div>
+{% endif %}
+
+<div class="tier-table">
+  <div class="tier-head">
+    <span>档位</span>
+    <span>点数</span>
+    <span>1h 增量</span>
+    <span>时速</span>
+    <span>相邻档差</span>
+    <span>采样 / 查看</span>
+  </div>
+  {% for tier in tiers %}
+  <div class="tier-row{% if tier.missing %} missing{% endif %}{% if tier.rank <= 10 %} top{% endif %}">
+    <span><span class="rank-badge">#{{ tier.rank }}</span></span>
+    {% if tier.missing %}
+    <span class="num muted">暂无采样</span>
+    <span class="num muted">—</span>
+    <span class="num muted">—</span>
+    <span class="num muted">—</span>
+    <span class="sample-time">—</span>
+    {% else %}
+    <span class="num">{{ tier.score | num }}{% if mode == 'snapshot' and show_names and tier.name %}<span class="player-name">{{ tier.name }}</span>{% endif %}</span>
+    {% if tier.delta is not none %}
+    <span class="num delta {{ 'up' if tier.delta > 0 else ('down' if tier.delta < 0 else 'flat') }}">{{ tier.delta_label }}</span>
+    {% else %}
+    <span class="num muted">—</span>
+    {% endif %}
+    {% if tier.speed is not none %}
+    <span class="num delta {{ 'up' if tier.speed > 0 else ('down' if tier.speed < 0 else 'flat') }}">{{ tier.speed_label }}</span>
+    {% else %}
+    <span class="num muted">—</span>
+    {% endif %}
+    {% if tier.gap is not none %}
+    <span class="num muted">{{ tier.gap_label }}</span>
+    {% else %}
+    <span class="num muted">—</span>
+    {% endif %}
+    <span class="sample-time">{% if tier.snapshot %}快照 · {% endif %}{{ tier.sampled_label or '—' }}</span>
+    {% endif %}
+  </div>
+  {% endfor %}
+</div>
+
+<div class="tier-note">
+  <b>相邻档差</b>：本档点数减上一档点数，按图中顺序计算；任一档没有数据或数据来源不同时不计算。
+  文字结果不显示玩家名。
+</div>
+
+{% if history_charts %}
+<div class="chart-section">
+  {% for chart in history_charts %}
+  {% if chart and chart.curves %}
+  <section class="chart-card">
+    <div class="chart-card-head">
+      <div class="chart-card-title">
+        <span class="bar"></span>
+        <b>{{ chart.title }}</b>
+        <span>{{ chart.subtitle }}</span>
+      </div>
+      <div class="chart-legend-pills">
+        {% for c in chart.curves %}
+        <span class="legend-pill">
+          <span class="sw" style="background:{{ c.color }}"></span>
+          <span>#{{ c.rank }}</span>
+          <small>{{ c.latest_label }}</small>
+        </span>
+        {% endfor %}
+      </div>
+    </div>
+    <svg class="curve-svg" viewBox="0 0 {{ chart.width }} {{ chart.height }}" xmlns="http://www.w3.org/2000/svg">
+      {% for g in chart.gaps %}
+      <rect class="curve-gap" x="{{ g.x }}" y="{{ chart.pad_t }}" width="{{ g.w }}" height="{{ chart.plot_h }}"/>
+      {% if g.w >= 26 %}
+      <text class="curve-gap-label" x="{{ g.x + g.w / 2 }}" y="{{ chart.pad_t + 13 }}" text-anchor="middle">断档</text>
+      {% endif %}
+      {% endfor %}
+      {% for tick in chart.y_ticks %}
+      <line class="curve-grid-line" x1="{{ chart.pad_l }}" y1="{{ tick.y }}" x2="{{ chart.width - chart.pad_r }}" y2="{{ tick.y }}"/>
+      <text class="curve-tick-y" x="{{ chart.pad_l - 8 }}" y="{{ tick.y + 4 }}" text-anchor="end">{{ tick.label }}</text>
+      {% endfor %}
+      <line class="curve-axis-line" x1="{{ chart.pad_l }}" y1="{{ chart.pad_t }}" x2="{{ chart.pad_l }}" y2="{{ chart.pad_t + chart.plot_h }}"/>
+      <line class="curve-axis-line" x1="{{ chart.pad_l }}" y1="{{ chart.pad_t + chart.plot_h }}" x2="{{ chart.width - chart.pad_r }}" y2="{{ chart.pad_t + chart.plot_h }}"/>
+      {% for tick in chart.x_ticks %}
+      <text class="curve-tick-x" x="{{ tick.x }}" y="{{ chart.height - 10 }}" text-anchor="{{ tick.anchor }}">{{ tick.label }}</text>
+      {% endfor %}
+      {% for c in chart.curves %}
+        {% for seg in c.segments %}
+          {% if seg.area_d %}
+          <path d="{{ seg.area_d }}" fill="{{ c.color }}" fill-opacity="0.07" stroke="none"/>
+          {% endif %}
+          {% if seg.path_d %}
+          <path d="{{ seg.path_d }}" fill="none" stroke="{{ c.color }}" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
+          {% endif %}
+        {% endfor %}
+        {% for dot in c.dots %}
+        <circle cx="{{ dot.cx }}" cy="{{ dot.cy }}" r="3.2" fill="{{ c.color }}" stroke="#ffffff" stroke-width="1.3"/>
+        {% endfor %}
+        {% if c.end_dot %}
+        <circle cx="{{ c.end_dot.cx }}" cy="{{ c.end_dot.cy }}" r="4.2" fill="{{ c.color }}" stroke="#ffffff" stroke-width="1.7"/>
+        {% endif %}
+      {% endfor %}
+    </svg>
+  </section>
+  {% endif %}
+  {% endfor %}
+</div>
+{% endif %}
+</div>
+{% endblock %}

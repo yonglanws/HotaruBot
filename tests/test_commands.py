@@ -6,9 +6,14 @@ import asyncio
 import importlib
 import json
 import logging
+import re
 import sys
 import types
+from datetime import datetime, timezone
 from pathlib import Path
+
+import pytest
+from PIL import Image
 
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT.parent) not in sys.path:
@@ -145,6 +150,105 @@ def test_command_re_covers_all_aliases() -> None:
         ev = _FakeEvent(non_cmd)
         res = asyncio.run(_collect(plugin.on_bdon_message(ev)))
         assert res == [] and not ev.stopped, non_cmd
+
+
+def test_haruki_compat_aliases() -> None:
+    """Haruki's alias-only commands route to the pages we already have."""
+    new_aliases = {
+        "查bpm": "song",
+        "卡牌列表": "card",
+        "cards": "card",
+        "card-list": "card",
+        "个人信息": "profile",
+        "個人信息": "profile",
+        "个人中心": "profile",
+        "個人中心": "profile",
+        "打歌进度": "song_progress",
+        "打歌進度": "song_progress",
+        "打歌信息": "song_progress",
+        "progress": "song_progress",
+    }
+    for alias, kind in new_aliases.items():
+        assert constants.COMMAND_ALIASES.get(alias) == kind, alias
+        # Every alias reuses a registered page; no new handler was added.
+        assert kind in constants.KIND_COMMANDS, kind
+
+    cases = {
+        "查bpm 迷星叫": ("查bpm", "迷星叫", "song"),
+        # The handler falls back to the lowercased command for ASCII letters.
+        "查BPM 迷星叫": ("查BPM", "迷星叫", "song"),
+        "卡牌列表": ("卡牌列表", "", "card"),
+        "cards": ("cards", "", "card"),
+        "card-list 64": ("card-list", "64", "card"),
+        "个人信息": ("个人信息", "", "profile"),
+        "jp 个人信息 123456789": ("个人信息", "123456789", "profile"),
+        "个人中心": ("个人中心", "", "profile"),
+        "打歌进度": ("打歌进度", "", "song_progress"),
+        "progress": ("progress", "", "song_progress"),
+    }
+    for raw, expected in cases.items():
+        match = plugin_main.COMMAND_RE.match(raw)
+        assert match is not None, raw
+        cmd = match.group("cmd") or ""
+        kind = constants.COMMAND_ALIASES.get(cmd) or constants.COMMAND_ALIASES.get(
+            cmd.lower()
+        )
+        actual = (cmd, (match.group("args") or "").strip(), kind)
+        assert actual == expected, (raw, actual, expected)
+
+    # Longer existing commands still win over the new prefixes.
+    for raw, expected in {
+        "查个人信息 21111111111": "查个人信息",
+        "查卡牌 64": "查卡牌",
+        "查歌曲进度": "查歌曲进度",
+    }.items():
+        match = plugin_main.COMMAND_RE.match(raw)
+        assert match is not None, raw
+        assert match.group("cmd") == expected, raw
+
+
+def test_haruki_aliases_round_two() -> None:
+    """sk线 plus the two deck variants that needed a default goal."""
+    new_aliases = {
+        "sk线": "ranking",
+        "sk線": "ranking",
+        "挑战组卡": "deck_challenge",
+        "挑戰組卡": "deck_challenge",
+        "deck-challenge": "deck_challenge",
+        "长草组卡": "deck_power",
+        "長草組卡": "deck_power",
+        "综合力组卡": "deck_power",
+        "deck-power": "deck_power",
+    }
+    for alias, kind in new_aliases.items():
+        assert constants.COMMAND_ALIASES.get(alias) == kind, alias
+        assert kind in constants.KIND_LABELS, kind
+        assert kind in constants.KIND_COMMANDS, kind
+
+    cases = {
+        "sk线 4": ("sk线", "4", "ranking"),
+        "SK线 4 1-10": ("SK线", "4 1-10", "ranking"),
+        "挑战组卡": ("挑战组卡", "", "deck_challenge"),
+        "挑战组卡 当前 100109 ex": ("挑战组卡", "当前 100109 ex", "deck_challenge"),
+        "长草组卡": ("长草组卡", "", "deck_power"),
+        "jp 长草组卡 无支援": ("长草组卡", "无支援", "deck_power"),
+    }
+    for raw, expected in cases.items():
+        match = plugin_main.COMMAND_RE.match(raw)
+        assert match is not None, raw
+        cmd = match.group("cmd") or ""
+        kind = constants.COMMAND_ALIASES.get(cmd) or constants.COMMAND_ALIASES.get(
+            cmd.lower()
+        )
+        actual = (cmd, (match.group("args") or "").strip(), kind)
+        assert actual == expected, (raw, actual, expected)
+
+    # The shorter 组卡 must not steal the longer variant, and a bare "sk" must
+    # not match at all.
+    match = plugin_main.COMMAND_RE.match("组卡 当前 迷星叫 ex")
+    assert match is not None and match.group("cmd") == "组卡"
+    for non_cmd in ("sk", "skl", "sk 4", "今天sk线真不错".replace("sk线", "sk")):
+        assert plugin_main.COMMAND_RE.match(non_cmd) is None, non_cmd
 
 
 def test_catalog_subkinds() -> None:
@@ -666,3 +770,443 @@ def test_support_list_browse_flag(tmp_path) -> None:
 
 async def _collect(gen):
     return [item async for item in gen]
+
+
+_PUBLIC_SEARCH_COMMANDS = [
+    ("card", "卡牌列表"), ("support", "看支援卡"), ("song", "查bpm"), ("event", "活動"),
+]
+_PUBLIC_LIST_COMMANDS = [
+    ("card", "查图鉴 卡牌"), ("support", "查图鉴 支援卡"), ("song", "查图鉴 歌曲"),
+    ("event", "查图鉴 活动"), ("event", "活动一览"),
+]
+_SEARCH_TABLES = {
+    "card": ("MasterMemberCard", "_subtitleTextID"),
+    "support": ("MasterSupportCard", "_descriptionTextID"),
+    "song": ("MasterLiveMusic", "_titleTextID"),
+    "event": ("MasterEvent", "_nameTextId"),
+    "stamp": ("MasterStamp", "_nameTextId"),
+    "comic": ("MasterLoadingComics", "_nameTextId"),
+}
+
+
+def _search_dataset(kind, entries, region="jp"):
+    from astrbot_plugin_bdon.bdon.models import DatasetBuilder
+
+    table, name_field = _SEARCH_TABLES[kind]
+    # Include repeated raw rows as separate model objects; share an asset ID
+    # even across distinct cards so the search cannot use it as row identity.
+    texts = [{"_id": str(item_id), "_japanese": name} for item_id, name in entries]
+    rows = [
+        {"_id": item_id, name_field: str(item_id), "_rarity": 4, "_assetID": 9001,
+         "_jacketAssetName": "fixture", "_stampAsset": "fixture", "_imageAsset": "fixture"}
+        for item_id, _ in entries
+    ]
+    return DatasetBuilder(constants.REGIONS[region], "https://assets.invalid", "traditional").build(
+        {"MasterText": texts, table: rows}
+    )
+
+
+@pytest.fixture
+def public_query(tmp_path, monkeypatch):
+    monkeypatch.setattr(plugin_main, "_data_dir", lambda _: tmp_path / "plugin")
+    plugin = plugin_main.BdonPlugin(None, {"render_endpoint": "https://render.invalid/text2img"})
+    plugin.renderer.font_face = ""
+    active = None
+    screenshots = []
+    capture = tmp_path / "capture.png"
+    with Image.new("RGB", (4, 4)) as image:
+        image.save(capture)
+
+    async def get_dataset(region, script):
+        assert (region, script) == (active.region.key, active.script)
+        return active
+
+    async def capture_html(html, data, **_):
+        screenshots.append(html)
+        return capture
+
+    async def unexpected_render_post(_):
+        raise AssertionError("configure a synthetic direct response before using this backend")
+
+    monkeypatch.setattr(plugin.manager, "has_required_data", lambda _: True)
+    monkeypatch.setattr(plugin.manager, "get_dataset", get_dataset)
+    monkeypatch.setattr(plugin.renderer.service, "render_func", capture_html)
+    monkeypatch.setattr(plugin.renderer.service.fallback, "_post", unexpected_render_post)
+
+    def send(command, dataset):
+        nonlocal active
+        active = dataset
+        event = _FakeEvent(command)
+        reply, = asyncio.run(_collect(plugin.on_bdon_message(event)))
+        assert event.stopped
+        return reply
+
+    return plugin, send, screenshots
+
+
+def _candidate_ids(html):
+    return re.findall(r'class="(?:id-tag|event-id)">(#[^<]+)</span>', html)
+
+
+def _detail_id(html, kind, display_id):
+    if kind == "event":
+        return f'<b>#{display_id}</b><span>活动 ID</span>' in html
+    return f'class="chip mono id-chip">#{display_id}</span>' in html
+
+
+@pytest.mark.parametrize("kind, alias", _PUBLIC_SEARCH_COMMANDS)
+@pytest.mark.parametrize("matches", [0, 1, 2], ids=["no-hit", "detail", "same-name-tie"])
+def test_public_keyword_dispatch(public_query, kind, alias, matches):
+    _, send, screenshots = public_query
+    dataset = _search_dataset(kind, [(137, "编号陷阱")] + [(200 + i, "合成标题") for i in range(matches)])
+    result, body = send(f"jp {alias} 合成标题", dataset)
+
+    if matches == 0:
+        assert result == "plain" and "没有找到" in body
+        assert "合成标题" in body and f"jp {constants.KIND_COMMANDS[kind]} #ID" in body
+        assert "关键词" in body and "同步" not in body
+        assert not screenshots
+    elif matches == 1:
+        assert result == "image" and _detail_id(screenshots[-1], kind, 200)
+        assert "合成标题" in screenshots[-1]
+    else:
+        assert result == "image" and _candidate_ids(screenshots[-1]) == ["#200", "#201"]
+        assert "Designed by yonglanws" in screenshots[-1]
+
+
+@pytest.mark.parametrize("kind, alias", _PUBLIC_SEARCH_COMMANDS)
+def test_public_fullwidth_hash_miss_never_matches_prefix(public_query, kind, alias):
+    _, send, screenshots = public_query
+    dataset = _search_dataset(kind, [(137, "编号陷阱")])
+    result, body = send(f"jp {alias} ＃１３", dataset)
+    assert result == "plain" and "#13" in body and "没有找到" in body
+    assert "137" not in body and not screenshots
+
+
+@pytest.mark.parametrize("kind, alias", _PUBLIC_SEARCH_COMMANDS)
+@pytest.mark.parametrize("query", ["１３", "＃１３７"], ids=["bare-prefix", "exact-hash"])
+def test_public_compatible_numeric_forms(public_query, kind, alias, query):
+    _, send, screenshots = public_query
+    dataset = _search_dataset(kind, [(137, "合成标题")])
+    assert send(f"jp {alias} {query}", dataset)[0] == "image"
+    assert _detail_id(screenshots[-1], kind, 137)
+
+
+@pytest.mark.parametrize("kind, alias", _PUBLIC_SEARCH_COMMANDS)
+def test_public_repeated_source_row_is_one_entity(public_query, kind, alias):
+    _, send, screenshots = public_query
+    dataset = _search_dataset(kind, [(137, "合成标题"), (137, "合成标题")])
+    first, repeated = dataset.items_for(kind)
+    assert first is not repeated and first.id == repeated.id
+    assert send(f"jp {alias} 合成标题", dataset)[0] == "image"
+    assert _detail_id(screenshots[-1], kind, 137)
+
+
+@pytest.mark.parametrize("kind, alias", _PUBLIC_SEARCH_COMMANDS[:3])
+@pytest.mark.parametrize("query, expected", [
+    ("7", {"#raw:7": "短号行", "#raw:100007": "中间行"}),
+    ("＃１００００７", {"#raw:100007": "中间行", "#200007": "长号行"}),
+])
+def test_public_colliding_numeric_labels_resolve_to_each_original_row(public_query, kind, alias, query, expected):
+    _, send, screenshots = public_query
+    dataset = _search_dataset(kind, [(7, "短号行"), (100007, "中间行"), (200007, "长号行")])
+    assert send(f"jp {alias} {query}", dataset)[0] == "image"
+    labels = _candidate_ids(screenshots[-1])
+    assert set(labels) == expected.keys() and len(labels) == len(expected)
+    for label in labels:
+        assert send(f"jp {alias} {label}", dataset)[0] == "image"
+        assert expected[label] in screenshots[-1] and not _candidate_ids(screenshots[-1])
+
+
+@pytest.mark.parametrize("kind, alias", _PUBLIC_SEARCH_COMMANDS)
+def test_public_empty_region_is_not_a_search_miss(public_query, kind, alias):
+    _, send, screenshots = public_query
+    result, body = send(f"jp {alias} 合成标题", _search_dataset(kind, []))
+    assert result == "plain" and constants.REGIONS["jp"].label in body
+    assert "数据" in body and "同步" in body and "没有找到" not in body
+    assert not screenshots
+
+
+@pytest.mark.parametrize("kind, command", [
+    ("card", "查卡"), ("support", "查支援卡"), ("song", "查歌"),
+    ("event", "活动一览"), ("event", "查图鉴 活动"), ("song", "查图鉴 歌曲"),
+])
+def test_public_single_row_browse_and_explicit_list_stay_lists(public_query, kind, command):
+    _, send, screenshots = public_query
+    dataset = _search_dataset(kind, [(137, "合成标题")])
+    assert send(f"jp {command}", dataset)[0] == "image"
+    assert _candidate_ids(screenshots[-1]) == ["#137"]
+    assert not _detail_id(screenshots[-1], kind, 137)
+
+
+@pytest.mark.parametrize("kind, alias", _PUBLIC_SEARCH_COMMANDS[:3])
+def test_public_browse_keeps_twenty_unique_rows_but_searches_all(public_query, kind, alias):
+    _, send, screenshots = public_query
+    dataset = _search_dataset(kind, [(1, "最早收录")] + [(i, "合成标题") for i in range(2, 26)] + [(25, "合成标题")])
+    assert send(f"jp {alias}", dataset)[0] == "image"
+    assert _candidate_ids(screenshots[-1]) == [f"#{i}" for i in range(25, 5, -1)]
+    assert "共 25" in screenshots[-1] and "20" in screenshots[-1]
+    assert send(f"jp {alias} 最早收录", dataset)[0] == "image"
+    assert _detail_id(screenshots[-1], kind, 1)
+
+
+@pytest.mark.parametrize("kind, alias", _PUBLIC_SEARCH_COMMANDS)
+def test_public_cap_keeps_true_match_count_in_jinja(public_query, kind, alias):
+    _, send, screenshots = public_query
+    dataset = _search_dataset(kind, [(i, "合成标题") for i in range(1, 46)])
+    assert send(f"jp {alias} 合成标题", dataset)[0] == "image"
+    assert _candidate_ids(screenshots[-1]) == [f"#{i}" for i in range(1, 41)]
+    assert "共匹配 <b>45</b> 条，仅展示前 <b>40</b> 条" in screenshots[-1]
+
+
+def test_public_candidate_is_not_detail_when_cap_is_one(public_query, monkeypatch):
+    _, send, screenshots = public_query
+    monkeypatch.setattr(plugin_main, "LIST_ITEM_LIMIT", 1)
+    dataset = _search_dataset("event", [(1, "合成标题"), (2, "合成标题")])
+    assert send("jp 查活动 合成标题", dataset)[0] == "image"
+    assert _candidate_ids(screenshots[-1]) == ["#1"]
+    assert "共匹配 <b>2</b> 条，仅展示前 <b>1</b> 条" in screenshots[-1]
+
+
+def test_public_event_template_distinguishes_empty_calendar_from_no_matches(public_query):
+    plugin, _, _ = public_query
+    context = plugin._base_context("jp", "traditional", "jp", "查活动", "#123456", 900)
+    empty = plugin.renderer.html("event_list.html", {**context, "resolved": plugin_main.Resolved(mode="list")})
+    miss = plugin.renderer.html("event_list.html", {
+        **context, "resolved": plugin_main.Resolved(mode="list", query="<合成标题>"),
+    })
+    assert "暂无活动" in empty and "同步 MasterData" in empty
+    assert "没有找到" in miss and "jp 查活动 #ID" in miss and "同步 MasterData" not in miss
+    assert "&lt;合成标题&gt;" in miss and "<合成标题>" not in miss
+
+
+@pytest.mark.parametrize("selector, expected", [("", 1), ("當期", 1), ("＋１", 2), ("上期", 137), ("137", 137)])
+def test_public_event_calendar_preserves_relative_and_numeric_selectors(public_query, monkeypatch, selector, expected):
+    _, send, screenshots = public_query
+    calendar = importlib.import_module("astrbot_plugin_bdon.bdon.calendar")
+    monkeypatch.setattr(calendar, "_utc_now", lambda: datetime(2026, 12, 9, tzinfo=timezone.utc))
+    dataset = _search_dataset("event", [(137, "旧期"), (1, "本期"), (1, "本期"), (2, "新期")])
+    for item in dataset.events:
+        start_day = {137: 1, 1: 8, 2: 15}[item.id]
+        item.start_dt = datetime(2026, 12, start_day, tzinfo=timezone.utc)
+        item.end_dt = datetime(2026, 12, start_day + 3, tzinfo=timezone.utc)
+    assert send(f"jp 活動 {selector}", dataset)[0] == "image"
+    assert _detail_id(screenshots[-1], "event", expected)
+
+
+@pytest.mark.parametrize("kind, alias, asset_field", [
+    ("card", "card", "art_url"), ("support", "scard", "art_url"),
+    ("song", "查曲绘", "jacket_url"), ("stamp", "查贴纸", "image_url"),
+    ("comic", "查漫画", "image_url"),
+])
+def test_public_original_asset_routes_stay_direct(public_query, monkeypatch, tmp_path, kind, alias, asset_field):
+    plugin, send, screenshots = public_query
+    dataset = _search_dataset(kind, [(137, "合成标题")])
+    asset = getattr(dataset.items_for(kind)[0], asset_field)
+    assert asset.startswith("https://assets.invalid/")
+    calls = []
+    output = tmp_path / "capture.png"
+
+    async def fetch(url):
+        calls.append(url)
+        return output
+
+    monkeypatch.setattr(plugin, "_fetch_image", fetch)
+    assert send(f"jp {alias} #137", dataset) == ("image", str(output))
+    assert calls == [asset] and not screenshots
+
+
+@pytest.mark.parametrize("kind, alias", _PUBLIC_SEARCH_COMMANDS)
+def test_public_exact_title_with_prefix_match_stays_candidates_before_cap(public_query, monkeypatch, kind, alias):
+    _, send, screenshots = public_query
+    dataset = _search_dataset(kind, [(1, "Orbit"), (2, "Orbital")])
+    command = f"jp {alias} Orbit"
+    assert send(command, dataset)[0] == "image"
+    assert _candidate_ids(screenshots[-1]) == ["#1", "#2"]
+    monkeypatch.setattr(plugin_main, "LIST_ITEM_LIMIT", 1)
+    assert send(command, dataset)[0] == "image"
+    assert _candidate_ids(screenshots[-1]) == ["#1"]
+    assert "共匹配 <b>2</b> 条，仅展示前 <b>1</b> 条" in screenshots[-1]
+
+
+@pytest.mark.parametrize("kind, alias, field", [
+    ("card", "card", "art_url"), ("support", "scard", "art_url"), ("song", "查曲绘", "jacket_url"),
+])
+def test_public_original_asset_keeps_nearest_first_on_exact_title(public_query, monkeypatch, kind, alias, field):
+    plugin, send, screenshots = public_query
+    dataset = _search_dataset(kind, [(1, "Orbit"), (2, "Orbital")])
+    for item in dataset.items_for(kind):
+        setattr(item, field, f"https://assets.invalid/{item.id}.webp")
+
+    async def fetch(url):
+        return url
+
+    monkeypatch.setattr(plugin, "_fetch_image", fetch)
+    assert send(f"jp {alias} Orbit", dataset) == ("image", "https://assets.invalid/1.webp")
+    assert not screenshots
+
+
+@pytest.mark.parametrize("selector", [
+    "＃＃１３７", "# 137", "#raw: 137", "#137x", "#137 -p2", "#p2", "#-1",
+    pytest.param("#137 -p" + "9" * 5000, id="excessive-page-digits"),
+])
+def test_public_malformed_hash_selectors_cannot_open_detail_or_browse(public_query, selector):
+    _, send, screenshots = public_query
+    dataset = _search_dataset("card", [(137, "合成标题")])
+    result, body = send(f"jp 查卡 {selector}", dataset)
+    assert result == "plain" and "没有找到" in body and not screenshots
+
+
+@pytest.mark.parametrize("kind, command", _PUBLIC_LIST_COMMANDS)
+@pytest.mark.parametrize("failure", ["bad-image", "exception"])
+def test_public_explicit_list_has_one_actionable_fallback(public_query, monkeypatch, tmp_path, kind, command, failure):
+    plugin, send, _ = public_query
+    dataset = _search_dataset(kind, [(137, "合成标题")])
+    invalid = tmp_path / "invalid.png"
+    invalid.write_bytes(b"backend did not return an image")
+
+    async def render(*args, **kwargs):
+        if failure == "exception":
+            raise RuntimeError("synthetic internal failure")
+        return invalid
+
+    monkeypatch.setattr(plugin.renderer, "render", render)
+    result, body = send(f"jp {command}", dataset)
+    assert result == "plain" and "图片渲染失败" in body and "合成标题" in body
+    assert f"jp {constants.KIND_COMMANDS[kind]} #137" in body
+    assert "synthetic internal failure" not in body
+
+
+@pytest.mark.parametrize("kind, command", _PUBLIC_LIST_COMMANDS[:3])
+def test_public_explicit_catalog_dedups_and_round_trips_both_ids(public_query, monkeypatch, kind, command):
+    _, send, screenshots = public_query
+    dataset = _search_dataset(kind, [(7, "Orbit"), (100007, "Orbital"), (100007, "Orbital")])
+    assert send(f"jp {command}", dataset)[0] == "image"
+    labels = _candidate_ids(screenshots[-1])
+    assert sorted(labels) == ["#100007", "#raw:7"]
+    for label, title in [("#raw:7", "Orbit"), ("#100007", "Orbital")]:
+        assert send(f"jp {constants.KIND_COMMANDS[kind]} {label}", dataset)[0] == "image"
+        assert f">{title}</h1>" in screenshots[-1] and not _candidate_ids(screenshots[-1])
+    # A collision outside the visible rows must still get a usable alias.
+    monkeypatch.setattr(plugin_main, "LIST_ITEM_LIMIT", 1)
+    assert send(f"jp {command}", dataset)[0] == "image"
+    assert _candidate_ids(screenshots[-1]) == labels[:1]
+
+
+@pytest.mark.parametrize("kind, command", _PUBLIC_LIST_COMMANDS[3:])
+def test_public_explicit_event_list_dedups_but_stays_a_list(public_query, kind, command):
+    _, send, screenshots = public_query
+    dataset = _search_dataset(kind, [(137, "合成标题"), (137, "合成标题")])
+    assert send(f"jp {command}", dataset)[0] == "image"
+    assert _candidate_ids(screenshots[-1]) == ["#137"]
+    assert not _detail_id(screenshots[-1], kind, 137)
+
+
+@pytest.mark.parametrize("kind, alias", _PUBLIC_SEARCH_COMMANDS)
+@pytest.mark.parametrize("count", [1, 2], ids=["detail", "candidates"])
+@pytest.mark.parametrize("failure", ["both-fail", "invalid-images"])
+def test_public_screenshot_failure_delivers_one_actionable_public_reply(
+    public_query, monkeypatch, tmp_path, kind, alias, count, failure,
+):
+    plugin, send, _ = public_query
+    dataset = _search_dataset(kind, [(i, f"合成标题 {i}") for i in range(1, count + 1)])
+    for item in dataset.items_for(kind):
+        item.private_note = "PRIVATE_FIXTURE_FIELD"
+    service = plugin.renderer.service
+    calls = []
+    corrupt = tmp_path / "not-image.png"
+    corrupt.write_bytes(b"not a screenshot")
+
+    async def builtin(html, data, **_):
+        calls.append("builtin")
+        assert "合成标题" in html
+        if failure == "both-fail":
+            raise RuntimeError("PRIVATE_BUILTIN_FAILURE")
+        return corrupt
+
+    async def direct(payload):
+        calls.append("direct")
+        assert "合成标题" in payload["html"]
+        if failure == "both-fail":
+            raise plugin_main.RenderError("PRIVATE_DIRECT_FAILURE")
+        # A WebP signature by itself is not proof of a usable screenshot.
+        return b"RIFF\x08\x00\x00\x00WEBPnot-a-picture", "image/webp"
+
+    monkeypatch.setattr(service, "render_func", builtin)
+    monkeypatch.setattr(service.fallback, "_post", direct)
+    result, body = send(f"jp {alias} 合成标题", dataset)
+    assert calls == ["builtin", "direct"]
+    assert result == "plain" and "图片渲染失败" in body
+    assert "PRIVATE_" not in body and str(tmp_path) not in body
+    for i in range(1, count + 1):
+        assert f"合成标题 {i}" in body and f"#{i}" in body
+    assert f"jp {constants.KIND_COMMANDS[kind]} #1" in body
+
+
+def test_command_registry_prevents_prefix_preemption() -> None:
+    commands_mod = importlib.import_module("astrbot_plugin_bdon.bdon.commands")
+
+    cases = {
+        "查卡池 招募": ("查卡池", "gacha", "招募"),
+        "查卡组 4 player1": ("查卡组", "event_deck", "4 player1"),
+        "查卡牌 64": ("查卡牌", "card", "64"),
+        "查卡 64": ("查卡", "card", "64"),
+        "查歌曲进度 u2": ("查歌曲进度", "song_progress", "u2"),
+        "查歌曲 迷星叫": ("查歌曲", "song", "迷星叫"),
+        "查歌 u2": ("查歌", "song", "u2"),
+        "绑定存档 21111111111": ("绑定存档", "bind_save", "21111111111"),
+        "绑定列表": ("绑定列表", "list_bindings", ""),
+        "绑定 21111111111": ("绑定", "bind_save", "21111111111"),
+        "解绑存档 u2": ("解绑存档", "unbind_save", "u2"),
+        "解绑": ("解绑", "unbind_save", ""),
+        "切换账号 u2": ("切换账号", "switch_binding", "u2"),
+        "默认区服 jp": ("默认区服", "default_region", "jp"),
+        "组卡歌曲 迷星叫": ("组卡歌曲", "deck_songs", "迷星叫"),
+        "组卡活动": ("组卡活动", "deck_events", ""),
+        "组卡结果 job-1": ("组卡结果", "deck_result", "job-1"),
+        "挑战组卡 当前": ("挑战组卡", "deck_challenge", "当前"),
+        "长草组卡": ("长草组卡", "deck_power", ""),
+        "组卡 u2 当前 迷星叫 ex": ("组卡", "deck", "u2 当前 迷星叫 ex"),
+        "查线历史 42 100 1h": ("查线历史", "ranking", "42 100 1h"),
+        "查线 42": ("查线", "ranking", "42"),
+        "deck-challenge": ("deck-challenge", "deck_challenge", ""),
+        "card-list 64": ("card-list", "card", "64"),
+    }
+    for raw, (expected_cmd, expected_kind, expected_args) in cases.items():
+        match = commands_mod.COMMAND_RE.match(raw)
+        assert match is not None, raw
+        assert match.group("cmd") == expected_cmd, (raw, match.group("cmd"))
+        spec = commands_mod.resolve_command_spec(match.group("cmd"))
+        assert spec is not None and spec.kind == expected_kind, (raw, spec)
+        assert (match.group("args") or "").strip() == expected_args, raw
+
+
+def test_account_slot_preparse_pipeline() -> None:
+    commands_mod = importlib.import_module("astrbot_plugin_bdon.bdon.commands")
+    help_mod = importlib.import_module("astrbot_plugin_bdon.bdon.help")
+
+    assert commands_mod.extract_account_slot("u1") == (1, "")
+    assert commands_mod.extract_account_slot("Ｕ２ 2") == (2, "2")
+    assert commands_mod.extract_account_slot("u10 当前 迷星叫 ex") == (10, "当前 迷星叫 ex")
+    # Ordinary English words and numeric tokens must never be stripped.
+    assert commands_mod.extract_account_slot("yuri unit1 u2024 mu1 u0") == (None, "yuri unit1 u2024 mu1 u0")
+
+    with pytest.raises(commands_mod.SlotArgumentError):
+        commands_mod.extract_account_slot("u1 u2")
+
+    # Multi-account command strips u2; song search keeps u2 intact.
+    parsed_profile = commands_mod.parse_command("jp 查资料 u2", help_checker=help_mod.is_help_arg)
+    assert parsed_profile is not None
+    assert parsed_profile.region_prefix == "jp"
+    assert parsed_profile.kind == "profile"
+    assert parsed_profile.account_slot == 2
+    assert parsed_profile.args == ""
+
+    parsed_song = commands_mod.parse_command("查歌 u2", help_checker=help_mod.is_help_arg)
+    assert parsed_song is not None
+    assert parsed_song.kind == "song"
+    assert parsed_song.account_slot is None
+    assert parsed_song.args == "u2"
+
+    parsed_help = commands_mod.parse_command("默认区服 help", help_checker=help_mod.is_help_arg)
+    assert parsed_help is not None and parsed_help.is_help and parsed_help.kind == "default_region"

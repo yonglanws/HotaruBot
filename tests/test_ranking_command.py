@@ -1,0 +1,194 @@
+"""Ranking command behaviour: rank-spec parsing, defaults and text output."""
+
+from __future__ import annotations
+
+import asyncio
+import importlib
+import logging
+import sys
+import types
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT.parent) not in sys.path:
+    sys.path.insert(0, str(ROOT.parent))
+
+
+def _ensure_astrbot_stubs() -> None:
+    if "astrbot.api.star" in sys.modules:
+        return
+
+    astrbot = types.ModuleType("astrbot")
+    api = types.ModuleType("astrbot.api")
+    api.logger = logging.getLogger("test.bdon.ranking")
+    api.AstrBotConfig = dict
+
+    event_module = types.ModuleType("astrbot.api.event")
+
+    class AstrMessageEvent:
+        pass
+
+    class _Filter:
+        def regex(self, pattern):
+            def decorator(function):
+                function.__regex_pattern__ = pattern
+                return function
+
+            return decorator
+
+    event_module.AstrMessageEvent = AstrMessageEvent
+    event_module.filter = _Filter()
+
+    star_module = types.ModuleType("astrbot.api.star")
+
+    class Star:
+        def __init__(self, context, config=None):
+            self.context = context
+
+        async def initialize(self):
+            return None
+
+        async def terminate(self):
+            return None
+
+        async def html_render(self, tmpl, data, return_url=True, options=None, umo=None):
+            return ""
+
+    class Context:
+        pass
+
+    star_module.Star = Star
+    star_module.Context = Context
+
+    sys.modules.update(
+        {
+            "astrbot": astrbot,
+            "astrbot.api": api,
+            "astrbot.api.event": event_module,
+            "astrbot.api.star": star_module,
+        }
+    )
+
+
+_ensure_astrbot_stubs()
+
+plugin_main = importlib.import_module("astrbot_plugin_bdon.main")
+params = importlib.import_module("astrbot_plugin_bdon.bdon.params")
+
+
+class _FakeEvent:
+    def plain_result(self, text: str):
+        return ("plain", text)
+
+    def image_result(self, path: str):
+        return ("image", path)
+
+
+class _FailingRenderer:
+    """Keeps these assertions on the text formatter; X-04 covers images."""
+
+    async def render(self, *args, **kwargs):
+        raise RuntimeError("t2i down")
+
+
+class _FakeCloud:
+    def __init__(self) -> None:
+        self.calls: list[tuple[str, int, str]] = []
+        self.snapshot_calls: list[tuple[str, int, str]] = []
+
+    async def ranking_line(self, region: str, event_id: int, ranks: str = "1,10,100"):
+        self.calls.append((region, event_id, ranks))
+        wanted = [int(v) for v in ranks.split(",") if v]
+        return {"tiers": [{"rank": rank, "score": 1000 - rank} for rank in wanted]}
+
+    async def event_ranking(self, region: str, event_id: int, ranks: str = "1,10,100"):
+        self.snapshot_calls.append((region, event_id, ranks))
+        wanted = [int(v) for v in ranks.split(",") if v]
+        return {
+            "ranking": [
+                {"rank": rank, "point": 1000 - rank, "profile": {"name": f"P{rank}"}}
+                for rank in wanted
+            ]
+        }
+
+
+async def _collect(gen):
+    return [item async for item in gen]
+
+
+def _run_ranking(plugin, cloud, args: str):
+    plugin.renderer = _FailingRenderer()  # type: ignore[assignment]
+    plugin._get_cloud_client = lambda: cloud  # type: ignore[assignment]
+    return asyncio.run(
+        _collect(plugin._handle_cloud_query(_FakeEvent(), "tw", "", "ranking", args))
+    )
+
+
+def test_ranking_defaults_to_haruki_ladder() -> None:
+    plugin = plugin_main.BdonPlugin(None, {"auto_sync": False})
+    cloud = _FakeCloud()
+    results = _run_ranking(plugin, cloud, "42")
+    assert results and results[0][0] == "plain"
+    assert cloud.calls == [("tw", 42, params.DEFAULT_RANK_SPEC)]
+    # Every default tier is rendered, not just the first 20.
+    assert len(results[0][1].splitlines()) == 1 + len(params.DEFAULT_RANKS)
+
+
+def test_ranking_accepts_haruki_style_space_separated_ranks() -> None:
+    plugin = plugin_main.BdonPlugin(None, {"auto_sync": False})
+    cloud = _FakeCloud()
+    _run_ranking(plugin, cloud, "42 100 1000")
+    assert cloud.calls == [("tw", 42, "100,1000")]
+
+
+def test_ranking_accepts_range_and_unit_syntax() -> None:
+    plugin = plugin_main.BdonPlugin(None, {"auto_sync": False})
+    cloud = _FakeCloud()
+    _run_ranking(plugin, cloud, "42 1-10,20,1k")
+    assert cloud.calls == [("tw", 42, "1,2,3,4,5,6,7,8,9,10,20,1000")]
+
+
+def test_ranking_rejects_bad_rank_spec_without_calling_cloud() -> None:
+    plugin = plugin_main.BdonPlugin(None, {"auto_sync": False})
+    cloud = _FakeCloud()
+    results = _run_ranking(plugin, cloud, "42 0")
+    assert results and results[0][0] == "plain"
+    assert "名次参数有误" in results[0][1]
+    assert cloud.calls == []
+
+    results = _run_ranking(plugin, cloud, "42 1-101")
+    assert "名次参数有误" in results[0][1]
+    assert cloud.calls == []
+
+
+def test_ranking_requires_positive_event_id() -> None:
+    plugin = plugin_main.BdonPlugin(None, {"auto_sync": False})
+    cloud = _FakeCloud()
+    results = _run_ranking(plugin, cloud, "abc")
+    assert results and "活动 ID 必须是正整数" in results[0][1]
+    assert cloud.calls == []
+
+
+def test_ranking_usage_mentions_default_and_limit() -> None:
+    plugin = plugin_main.BdonPlugin(None, {"auto_sync": False})
+    cloud = _FakeCloud()
+    results = _run_ranking(plugin, cloud, "")
+    text = results[0][1]
+    assert "用法" in text
+    assert str(len(params.DEFAULT_RANKS)) in text
+    assert str(params.MAX_RANKS) in text
+    assert cloud.calls == []
+
+
+def test_format_ranking_renders_every_row() -> None:
+    rows = {"ranking": [{"rank": i, "point": i, "profile": {"name": f"N{i}"}} for i in range(1, 31)]}
+    text = plugin_main.BdonPlugin._format_ranking("tw", "7", rows)
+    assert text.splitlines()[0].startswith("活动 7")
+    assert len(text.splitlines()) == 31
+    assert "#30" in text
+
+    # Over the cap the tail is summarised instead of printed.
+    rows = {"ranking": [{"rank": i, "point": i} for i in range(1, params.MAX_RANKS + 11)]}
+    text = plugin_main.BdonPlugin._format_ranking("tw", "7", rows)
+    assert len(text.splitlines()) == 1 + params.MAX_RANKS + 1
+    assert "共" in text.splitlines()[-1]

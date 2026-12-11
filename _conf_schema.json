@@ -38,6 +38,18 @@
     "slider": { "min": 20, "max": 300, "step": 5 },
     "hint": "长列表或 2D 谱面大图渲染耗时较长，如频繁超时可适当调高。"
   },
+  "render_metrics_enabled": {
+    "description": "启用本机渲染指标（Prometheus）",
+    "type": "bool",
+    "default": false,
+    "hint": "默认关闭。仅在 IPv4 回环地址提供 GET /metrics，导出渲染结果计数、耗时与缓存统计；不包含用户或请求内容。重载插件后生效。"
+  },
+  "render_metrics_port": {
+    "description": "本机渲染指标端口",
+    "type": "int",
+    "default": 9469,
+    "hint": "开启 render_metrics_enabled 后，抓取 http://127.0.0.1:<端口>/metrics（1–65535，默认 9469）。Prometheus 需在同一主机的同一网络命名空间；不要映射到公网。"
+  },
   "image_timeout": {
     "description": "原图与谱面 JSON 下载超时（秒）",
     "type": "int",
@@ -51,6 +63,58 @@
     "default": 60,
     "slider": { "min": 10, "max": 300, "step": 5 },
     "hint": "单个 MasterData JSON 表（如 MasterText）较大，网络较慢时可适当调高。"
+  },
+  "moenotes_client_id": {
+    "description": "MoeNotes Open Platform Client ID",
+    "type": "string",
+    "default": "",
+    "hint": "在 https://bdon.moe/open-platform 创建应用后获得。用于「绑定存档」回复里的授权邀请链接 https://bdon.moe/account?invite=<CLIENT_ID>；不填只影响邀请链接的自动拼接。"
+  },
+  "moenotes_client_secret": {
+    "description": "MoeNotes Open Platform Secret",
+    "type": "string",
+    "default": "",
+    "hint": "玩家资料 / 存档功能的唯一凭据，只保存在服务端。请勿提交仓库或发到群里；留空时「查资料」「绑定存档」不可用。"
+  },
+  "moenotes_api_base": {
+    "description": "Open Platform 接口地址",
+    "type": "string",
+    "default": "https://passport.bdon.moe/api/open/v1",
+    "hint": "一般无需修改。玩家资料、资料卡图片与存档下载都走这个地址。"
+  },
+  "moenotes_timeout": {
+    "description": "Open Platform 请求超时（秒）",
+    "type": "int",
+    "default": 25,
+    "slider": { "min": 5, "max": 120, "step": 5 },
+    "hint": "单次资料或存档请求的超时；存档最大 8 MiB，网络较慢时可调高。"
+  },
+  "profile_cache_minutes": {
+    "description": "玩家资料缓存时间（分钟）",
+    "type": "int",
+    "default": 10,
+    "slider": { "min": 1, "max": 60, "step": 1 },
+    "hint": "同一资料与资料卡背景在该时间内复用，避免重复调用 Open Platform（限流 100 次/分钟）。"
+  },
+  "save_cache_minutes": {
+    "description": "存档解析缓存时间（分钟）",
+    "type": "int",
+    "default": 10,
+    "slider": { "min": 1, "max": 60, "step": 1 },
+    "hint": "角色 Rank 与歌曲达成只在内存中缓存解析结果，不保存原始存档；重新查询前可等待该时间或重启插件。"
+  },
+  "profile_cooldown_seconds": {
+    "description": "玩家资料指令冷却（秒）",
+    "type": "int",
+    "default": 10,
+    "slider": { "min": 0, "max": 120, "step": 5 },
+    "hint": "同一用户两次「查资料 / 查歌曲进度」之间的最小间隔，0 表示不限制。"
+  },
+  "profile_public_card_fallback": {
+    "description": "资料卡背景使用公开榜线兜底",
+    "type": "bool",
+    "default": true,
+    "hint": "Open Platform 资料卡接口不可用时，尝试用 api.bdon.moe 的公开榜线图片作背景；只影响背景，不影响资料数据。"
   },
   "asset_base": {
     "description": "游戏素材站点",
@@ -70,5 +134,70 @@
     ],
     "items": { "type": "string" },
     "hint": "默认依次尝试 GitHub API、GitHub Raw、jsDelivr 加速；API 配额用尽时自动改用 Raw。可替换为自己搭建的镜像或本地 HTTP 服务。"
+  },
+  "cloud_base": {
+    "description": "ournotes-cloud 后端地址（可选）",
+    "type": "string",
+    "default": "",
+    "hint": "填写 HotaruBot / ournotes-cloud 地址（如 http://127.0.0.1:8081）后，查资料/绑定存档改为走云端网关与加密存档，并解锁查榜、公告、查卡组与 Haneoka 组卡；留空则使用插件直连 Open Platform。"
+  },
+  "cloud_api_key": {
+    "description": "ournotes-cloud API Key",
+    "type": "string",
+    "default": "",
+    "hint": "对应云端的 CLOUD_API_KEY，作为 Authorization: Bearer 发送；只保存在服务端，不要发到群里。"
+  },
+  "cloud_timeout": {
+    "description": "ournotes-cloud 请求超时（秒）",
+    "type": "int",
+    "default": 20,
+    "slider": { "min": 3, "max": 120, "step": 1 },
+    "hint": "单次 ournotes-cloud 请求超时；导入存档与组卡建议不低于 15 秒。"
+  },
+  "ranking_show_names": {
+    "description": "榜线图显示玩家名",
+    "type": "bool",
+    "default": false,
+    "hint": "默认关闭：榜线图只显示档位与点数。开启后，榜线服务不可用时的实时快照才会在点数下方显示玩家名；当前线采样本身不含玩家名。"
+  },
+  "invite_base": {
+    "description": "存档授权邀请链接前缀",
+    "type": "string",
+    "default": "https://bdon.moe/account",
+    "hint": "当云端未返回邀请链接时，按 <前缀>?invite=<Client ID> 拼接；授权面板在 /account，不是 /open-platform。"
+  },
+  "deck_vip_rank": {
+    "description": "组卡使用的 VIP Rank",
+    "type": "int",
+    "default": 1,
+    "slider": { "min": 1, "max": 21, "step": 1 },
+    "hint": "存档不含 VIP Rank；Haneoka 组卡需要它计算加成，默认 1。"
+  },
+  "deck_image": {
+    "description": "组卡结果用图片发送",
+    "type": "bool",
+    "default": true,
+    "hint": "开启后「组卡」会在任务完成后直接发送结果图；渲染失败自动降级为纯文本。"
+  },
+  "deck_wait_seconds": {
+    "description": "组卡提交后等待结果秒数",
+    "type": "int",
+    "default": 20,
+    "slider": { "min": 0, "max": 120, "step": 5 },
+    "hint": "提交后最多等待这么久，完成就直接发结果图；0 表示不等待，只返回任务 ID。"
+  },
+  "deck_render_width": {
+    "description": "组卡结果图宽度（像素）",
+    "type": "int",
+    "default": 1200,
+    "slider": { "min": 720, "max": 1440, "step": 40 },
+    "hint": "默认 1200，与 MoeNotes 分享卡一致。"
+  },
+  "deck_render_scale": {
+    "description": "组卡结果图清晰度",
+    "type": "string",
+    "default": "high",
+    "options": ["normal", "high", "ultra"],
+    "hint": "对应 t2i 的 device_scale_factor_level；high 已足够。"
   }
 }

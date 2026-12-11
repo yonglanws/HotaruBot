@@ -55,6 +55,14 @@ def all_aliases() -> dict[int, tuple[str, ...]]:
     return dict(_load())
 
 
+def clear_cache() -> None:
+    """Clear in-memory alias caches on plugin unload/reload."""
+    global _cache
+    with _lock:
+        _cache = None
+    all_aliases.cache_clear()
+
+
 def character_aliases(character_id: int) -> tuple[str, ...]:
     """Aliases for one character; empty when the file has no entry."""
     return _load().get(int(character_id or 0), ())

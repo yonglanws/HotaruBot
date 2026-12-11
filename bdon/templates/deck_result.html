@@ -1,0 +1,458 @@
+{% from "_macros.html" import card_thumb, icon_el %}
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=1200">
+<title>{{ page_title or '组卡结果 · 汐见萤Bot' }}</title>
+<style>
+:root{
+  /* bdon.moe / StarMoe Material 3 cool-grey tonal stage (#4C9DF0 seed) */
+  --bg:#f4f5f6;--surface:#ffffff;--surface-low:#f8f9f9;--surface-2:#eff0f1;
+  --surface-3:#e9eaec;--surface-4:#e2e4e6;
+  --text:#17181a;--muted:#474b52;--faint:#646971;
+  --outline:#dddfe2;--outline-soft:color-mix(in srgb,#dddfe2 70%,transparent);
+  --primary:#0072c2;--primary-deep:#00528e;--primary-container:#4c9df0;
+  --primary-soft:#e6f1fd;
+  --tertiary:#8f57b6;--tertiary-soft:#f6edfb;--tertiary-deep:#6d3693;
+  --success:#006d38;--success-soft:#dbebe3;--success-deep:#00552a;
+  --warning:#7e5700;--warning-soft:#ede7db;--warning-deep:#664500;
+  --error:#ba1a1a;--error-soft:#f5dfdf;--error-deep:#98000a;
+  --accent:{{ accent or '#0072c2' }};
+  --radius-xl:20px;--radius-lg:16px;--radius-md:12px;--radius-sm:8px;--radius-xs:4px;
+  --shadow:0 0 0 1px rgba(20,26,38,.06),0 2px 4px -1px rgba(20,26,38,.06),0 10px 22px -8px rgba(20,26,38,.14);
+  --shadow-soft:0 0 0 1px rgba(20,26,38,.05),0 1px 2px 0 rgba(20,26,38,.05),0 4px 12px -4px rgba(20,26,38,.10);
+}
+*{box-sizing:border-box}
+html,body{margin:0;padding:0}
+body{
+  width:100%;color:var(--text);background:var(--bg);
+  font-family:"NotoSansSCEmbedded","Noto Sans SC","Noto Sans CJK SC","Source Han Sans SC","PingFang SC","Microsoft YaHei",sans-serif;
+  font-size:16px;font-weight:400;line-height:1.6;letter-spacing:0;
+  -webkit-font-smoothing:antialiased;
+}
+.page{width:1200px;max-width:none;margin:0 auto;padding:18px 20px 14px;background:var(--bg)}
+.tabular{font-variant-numeric:tabular-nums}
+
+/* ---------- shared chips ---------- */
+.chip{
+  display:inline-flex;align-items:center;gap:6px;padding:5px 11px;border-radius:var(--radius-sm);
+  background:var(--surface-low);border:1px solid var(--outline);
+  font-size:15px;font-weight:500;color:var(--muted);white-space:nowrap;
+}
+.chip .dot{width:7px;height:7px;border-radius:50%;background:var(--band,var(--primary));flex:0 0 7px}
+.band-chip{
+  color:color-mix(in srgb,var(--band) 74%,#17181a);
+  background:color-mix(in srgb,var(--band) 8%,#ffffff);
+  border-color:color-mix(in srgb,var(--band) 24%,#ffffff);
+}
+.chip.is-ok{background:var(--success-soft);border-color:color-mix(in srgb,var(--success) 26%,transparent);color:var(--success-deep)}
+.chip.is-warn{background:var(--warning-soft);border-color:color-mix(in srgb,var(--warning) 26%,transparent);color:var(--warning-deep)}
+.chip.is-primary{background:var(--primary-soft);border-color:color-mix(in srgb,var(--primary) 24%,transparent);color:var(--primary-deep)}
+
+/* unified difficulty chips */
+.diff-easy{--diff:#06b6d4;--diff-bg:#ecfeff;--diff-border:#a5f3fc;--diff-text:#0e7490}
+.diff-normal{--diff:#10b981;--diff-bg:#ecfdf5;--diff-border:#a7f3d0;--diff-text:#047857}
+.diff-hard{--diff:#f59e0b;--diff-bg:#fffbeb;--diff-border:#fde68a;--diff-text:#b45309}
+.diff-expert{--diff:#f43f5e;--diff-bg:#fff1f2;--diff-border:#fecdd3;--diff-text:#be123c}
+.diff-chip{
+  display:inline-flex;align-items:center;gap:5px;padding:3px 9px;border-radius:var(--radius-sm);
+  background:var(--diff-bg,var(--surface-2));border:1px solid var(--diff-border,var(--outline));
+  color:var(--diff-text,var(--text));font-size:14.5px;font-weight:600;white-space:nowrap;
+  font-variant-numeric:tabular-nums;
+}
+.diff-dot{width:7px;height:7px;border-radius:50%;background:var(--diff);flex:0 0 7px}
+
+/* ---------- page header ---------- */
+.page-head{display:flex;align-items:flex-end;justify-content:space-between;gap:20px;margin:2px 2px 16px}
+.head-main{min-width:0}
+.kicker{font-size:13px;letter-spacing:.04em;color:var(--primary);font-weight:600}
+.page-title{font-size:38px;line-height:1.2;font-weight:700;margin:0;letter-spacing:-.01em}
+.page-sub{font-size:16px;color:var(--muted);margin-top:4px}
+.page-sub b{color:var(--text);font-weight:600}
+.page-side{flex:0 0 auto;text-align:right;padding-bottom:2px;max-width:520px}
+.count-block{
+  display:inline-flex;align-items:baseline;gap:7px;padding:6px 14px;border-radius:var(--radius-md);
+  background:var(--surface);border:1px solid var(--outline);box-shadow:var(--shadow-soft);
+}
+.count-block b{font-size:22px;line-height:1.1;font-weight:600;font-variant-numeric:tabular-nums;color:var(--primary)}
+.count-block span{font-size:14px;color:var(--muted)}
+.page-hint{font-size:15px;color:var(--muted);margin-top:7px;line-height:1.5}
+.page-hint b{color:var(--primary);font-weight:600}
+
+/* ---------- subject ---------- */
+.pic{position:relative;overflow:hidden;background:var(--surface-3)}
+.pic-img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;display:block}
+.pic-fallback{
+  position:absolute;inset:0;display:grid;place-items:center;
+  background:linear-gradient(145deg,color-mix(in srgb,var(--accent) 14%,#ffffff),color-mix(in srgb,var(--accent) 28%,var(--surface-3)));
+  color:color-mix(in srgb,var(--accent) 65%,#17181a);font-size:32px;font-weight:600;
+}
+.subject{
+  display:flex;align-items:center;gap:14px;background:var(--surface);
+  border:1px solid var(--outline);border-radius:var(--radius-lg);padding:12px 14px;
+  box-shadow:var(--shadow-soft);
+}
+.subject-pic{width:94px;height:94px;flex:0 0 94px;border-radius:var(--radius-md)}
+.subject-main{min-width:0;flex:1}
+.subject-title{font-size:22px;font-weight:600;line-height:1.35;letter-spacing:0}
+.subject-sub{font-size:16px;color:var(--muted);margin-top:2px}
+.subject-meta{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}
+.subject-side{
+  flex:0 0 auto;align-self:stretch;display:flex;flex-direction:column;justify-content:center;
+  min-width:168px;padding-left:18px;border-left:1px solid var(--outline-soft);text-align:right;
+}
+.subject-side .k{font-size:13.5px;color:var(--faint)}
+.subject-side .goal{font-size:18px;color:var(--text);font-weight:600;line-height:1.45}
+.subject-side .note{margin-top:1px;font-size:14px;color:var(--muted)}
+.subject-side .note b{color:var(--primary);font-weight:600;font-variant-numeric:tabular-nums}
+
+/* ---------- section headings ---------- */
+.section-head{display:flex;align-items:center;gap:9px;margin:22px 2px 12px}
+.section-bar{width:4px;height:19px;border-radius:3px;background:var(--accent);flex:0 0 4px}
+.section-title{font-size:22px;font-weight:600;margin:0;letter-spacing:0}
+.section-sub{margin-left:auto;font-size:15px;color:var(--faint);font-variant-numeric:tabular-nums}
+
+/* ---------- best deck ---------- */
+.best-card{
+  display:grid;grid-template-columns:156px minmax(0,1fr) 205px;gap:16px;
+  background:var(--surface);border:1px solid var(--outline);border-radius:var(--radius-xl);
+  padding:18px 20px;box-shadow:var(--shadow);
+}
+.best-lead{display:flex;flex-direction:column;justify-content:flex-start;min-width:0;padding-top:2px}
+.rank-badge{
+  display:inline-flex;align-items:center;justify-content:center;align-self:flex-start;
+  height:28px;padding:0 12px;border-radius:var(--radius-sm);
+  background:var(--primary-soft);color:var(--primary-deep);font-size:15px;font-weight:600;
+  font-variant-numeric:tabular-nums;
+}
+.metric-label{margin-top:16px;font-size:15px;color:var(--faint)}
+.metric-value{margin-top:2px;font-size:29px;line-height:1.15;font-weight:600;color:var(--primary);font-variant-numeric:tabular-nums;letter-spacing:-.01em}
+.metric-sub{margin-top:4px;font-size:16px;color:var(--muted)}
+.best-deck{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:10px;min-width:0}
+.member-card{
+  min-width:0;display:flex;flex-direction:column;gap:5px;padding:8px;
+  background:var(--surface-low);border:1px solid var(--outline);
+  border-radius:var(--radius-md);
+}
+.member-card.leader{border-color:var(--primary);box-shadow:0 0 0 1px var(--primary)}
+.member-card .member-thumb{--thumb-radius:var(--radius-sm)}
+.member-card .member-thumb .rarity-mark{position:absolute;right:5px;bottom:5px;z-index:3;width:26px;height:auto;display:block;filter:drop-shadow(0 1px 3px rgba(0,0,0,.38))}
+.member-card .snap-thumb{--thumb-radius:6px}
+.member-meta,.snap-meta{display:flex;align-items:center;justify-content:space-between;gap:4px;min-width:0;font-size:11.5px;font-weight:600;line-height:1.25;color:var(--muted);font-variant-numeric:tabular-nums}
+.meta-left,.meta-right{display:flex;align-items:center;gap:4px;min-width:0}
+.card-id-tag{font-family:"SFMono-Regular",Consolas,"Noto Sans Mono",monospace;font-size:11.5px;font-weight:700;color:var(--text);white-space:nowrap}
+.sk-pill{flex:0 0 auto;padding:1px 5px;border-radius:4px;background:var(--primary-soft);color:var(--primary-deep);font-size:10.5px;font-weight:700;font-variant-numeric:tabular-nums;white-space:nowrap}
+.snap-meta.is-empty{min-height:18px}
+.best-stats{display:flex;flex-direction:column;justify-content:space-between;padding-left:18px;padding-top:2px;border-left:1px solid var(--outline-soft)}
+.stat-row{display:flex;align-items:baseline;justify-content:space-between;gap:10px;padding:9px 0;border-bottom:1px solid var(--outline-soft)}
+.stat-row:last-child{border-bottom:0}
+.stat-k{font-size:15.5px;color:var(--muted);white-space:nowrap}
+.stat-v{font-size:21px;font-weight:600;color:var(--text);font-variant-numeric:tabular-nums;white-space:nowrap}
+
+/* ---------- candidates ---------- */
+.cand-panel{
+  background:var(--surface);border:1px solid var(--outline);border-radius:var(--radius-lg);
+  box-shadow:var(--shadow-soft);overflow:hidden;
+}
+.cand-head,.cand-row{display:grid;gap:12px;align-items:center;padding:10px 16px}
+.cand-head{font-size:18px;color:var(--faint);font-weight:600;background:var(--surface-low);border-bottom:1px solid var(--outline)}
+.cand-head span{white-space:nowrap}
+.cand-head .num{text-align:right}
+.cand-head .center{text-align:center}
+.cand-head .stats-start,.cand-row>.stats-start{
+  align-self:stretch;display:flex;align-items:center;justify-content:flex-end;
+  border-left:1px solid var(--outline-soft);padding-left:12px;
+}
+.cand-row{border-bottom:1px solid var(--outline-soft)}
+.cand-row:last-child{border-bottom:0}
+.cand-row.is-next{background:color-mix(in srgb,var(--primary-soft) 42%,var(--surface))}
+.cand-rank{display:flex;justify-content:center}
+.cand-rank b{
+  min-width:38px;height:32px;padding:0 8px;border-radius:var(--radius-sm);display:grid;place-items:center;
+  background:var(--surface-2);color:var(--muted);font-size:16px;font-weight:600;
+  font-variant-numeric:tabular-nums;
+}
+.cand-row.is-next .cand-rank b{background:var(--primary-soft);color:var(--primary-deep)}
+.cand-metric{display:flex;flex-direction:column;align-items:flex-start;gap:1px;min-width:0;text-align:left}
+.cand-metric b{font-size:23px;font-weight:600;white-space:nowrap;font-variant-numeric:tabular-nums}
+.cand-metric .behind{font-size:14px;color:var(--faint);white-space:nowrap;font-variant-numeric:tabular-nums}
+.cand-deck{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:8px;min-width:0}
+.cand-face{min-width:0;display:flex;flex-direction:column;gap:3px}
+.cand-face .cf-thumb{--thumb-radius:var(--radius-sm)}
+.cand-face .cf-snap-thumb{--thumb-radius:5px}
+.cand-face .thumb-slot-empty{color:var(--faint);font-weight:600}
+.cf-meta,.cf-snap-meta{display:flex;align-items:center;justify-content:space-between;gap:3px;min-width:0;font-size:10px;font-weight:600;line-height:1.2;color:var(--muted);font-variant-numeric:tabular-nums}
+.cf-meta .card-id-tag,.cf-snap-meta .card-id-tag{font-size:10.5px}
+.cf-meta .sk-pill,.cf-snap-meta .sk-pill{font-size:9.5px;padding:0 4px}
+.thumb-sr-fallback{position:absolute;right:3px;bottom:3px;z-index:4;padding:0 4px;border-radius:3px;background:rgba(16,20,26,.72);color:#fff;font-size:10.5px;font-weight:600;line-height:14px}
+.cand-stat{font-size:24px;font-weight:600;text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums}
+.cand-stat.dim{color:var(--muted);font-weight:500}
+
+/* ---------- empty & footer ---------- */
+.empty{padding:48px 32px;text-align:center;background:var(--surface);border:1px dashed var(--outline);border-radius:var(--radius-xl);margin-top:14px}
+.empty-icon{font-size:32px;color:var(--primary);opacity:.8}
+.empty-title{font-size:22px;font-weight:600;margin-top:5px}
+.empty-text{font-size:16px;color:var(--muted);margin-top:4px}
+.footer{
+  margin-top:18px;padding:12px 2px 0;border-top:1px solid var(--outline);
+  display:flex;align-items:flex-end;justify-content:space-between;gap:24px;
+  font-size:13.5px;color:var(--faint);
+}
+.footer b{color:var(--muted);font-weight:600}
+.footer .attr{font-size:14px;color:var(--muted);font-weight:500}
+.footer .fine{margin-top:4px;font-size:13.5px}
+.footer .fine.warn{color:var(--warning-deep)}
+.footer .meta{text-align:right;white-space:nowrap;line-height:1.7;font-variant-numeric:tabular-nums}
+{% include "_thumb_styles.html" %}
+</style>
+</head>
+<body>
+<div class="page">
+  <header class="page-head">
+    <div class="head-main">
+      <h1 class="page-title">组卡结果</h1>
+      <div class="page-sub">{{ pageSub }}</div>
+    </div>
+    <div class="page-side">
+      <div class="count-block"><b>{{ teamCount }}</b><span>组候选</span></div>
+      <div class="page-hint">
+        {{ proofBadge }}{% if not teams %} · 没有可用队伍{% endif %}{% if elapsedText %} · 耗时 <b>{{ elapsedText }}</b>{% endif %}
+      </div>
+    </div>
+  </header>
+
+  <section class="subject">
+    <div class="pic subject-pic">
+      <div class="pic-fallback"><span>♪</span></div>
+      {% if jacket %}
+      <img class="pic-img" src="{{ jacket }}" alt="" loading="eager" {% if jacketFallback %}onerror="this.onerror=null;this.src='{{ jacketFallback }}'"{% endif %}>
+      {% endif %}
+    </div>
+    <div class="subject-main">
+      <div class="subject-title">{{ title }}</div>
+      <div class="subject-sub">{{ eventLabel or modeLabel }}</div>
+      <div class="subject-meta">
+        {% if bandName %}
+        <span class="chip band-chip" style="--band:{{ bandColor }}"><i class="dot"></i>{{ bandName }}</span>
+        {% endif %}
+        {% if difficulty %}
+        <span class="diff-chip diff-{{ difficulty }}"><span class="diff-dot"></span>{{ difficultyUpper }}</span>
+        {% endif %}
+        {% for setting in settings %}
+        <span class="chip">{{ setting }}</span>
+        {% endfor %}
+        <span class="chip {{ 'is-ok' if proven else 'is-warn' }}">{{ proofBadge }}</span>
+        {% if coverageText %}
+        <span class="chip">{{ coverageText }}</span>
+        {% endif %}
+        {% if not coversAllOwnedCards %}
+        <span class="chip is-warn">存档未覆盖全部持有卡</span>
+        {% endif %}
+      </div>
+    </div>
+    <div class="subject-side">
+      <span class="k">目标</span>
+      <b class="goal">{{ goalLabel }}</b>
+      <span class="note">
+        {% if teams %}
+          {% if metricLabel == '综合力' %}最佳 <b>{{ metricValue }}</b>{% else %}最佳 {{ metricLabel }} <b>{{ metricValue }}</b>{% endif %}
+        {% else %}
+          没有可用队伍
+        {% endif %}
+      </span>
+    </div>
+  </section>
+
+  <div class="section-head">
+    <span class="section-bar"></span>
+    <h2 class="section-title">推荐卡组</h2>
+    <span class="section-sub">{% if teams %}{{ teamCount }} 组 · 按 {{ metricLabel }} 从高到低{% else %}0 组{% endif %}</span>
+  </div>
+
+  {% if teams %}
+  <section class="best-card">
+    <div class="best-lead">
+      <span class="rank-badge">{{ top.rankText }}</span>
+      <div class="metric-label">{{ metricLabel }}</div>
+      <div class="metric-value">{{ metricValue }}</div>
+      {% if goalSub %}<div class="metric-sub">{{ goalSub }}</div>{% endif %}
+    </div>
+    <div class="best-deck">
+      {% for member, snap in top.slots %}
+      {% set parsed = parse_member_meta(member.meta|default(''), member.level if member.level is defined else none, member.skill if member.skill is defined else (member.skillLevel if member.skillLevel is defined else (member.skill_level if member.skill_level is defined else none)), member.rank if member.rank is defined else none) %}
+      {% set m_frame = resolve_frame_icon('card', 'portrait', frame=member.frameIcon|default(member.frame_icon|default('')), rarity=member.rarity|default(none), rarity_label=member.rarityLabel|default(''), rarity_icon_uri=member.rarityIcon|default('')) %}
+      {% set m_rank = resolve_rank_icon('card', rank_uri=member.rankIcon|default(member.rank_icon|default('')), rank=parsed.rank) %}
+      {% set m_id = member.displayId|default(member.id|default(none)) %}
+      <div class="member-card{% if member.leader %} leader{% endif %}">
+        {% call card_thumb(
+            src=member.art|default(''),
+            fb=member.artFallback|default(member.art_fallback|default('')),
+            face_fb=member.faceFallback|default(member.face_fallback|default('')),
+            alt=member.name|default(''),
+            aspect='portrait',
+            cls='member-thumb',
+            fallback=member.initial|default('♪'),
+            frame=m_frame,
+            attr=member.typeIcon|default(''),
+            attr_label=member.typeLabel|default(''),
+            rank_icon_uri=m_rank,
+            level=parsed.level,
+            leader=member.leader|default(false),
+            leader_text='队长'
+        ) -%}
+          {% if not m_rank and member.rarityIcon %}{{ icon_el(member.rarityIcon, 'rarity-mark', member.rarityLabel|default('')) }}{% endif %}
+        {%- endcall %}
+        <div class="member-meta">
+          <span class="meta-left">{% if m_id is not none %}<span class="card-id-tag">#{{ m_id }}</span>{% endif %}</span>
+          <span class="meta-right">{% if parsed.skill is not none %}<span class="sk-pill">Sk{{ parsed.skill }}</span>{% endif %}</span>
+        </div>
+        {% if not snap or snap.id is none %}
+        {{ card_thumb(aspect='wide', cls='snap-thumb', compact=true, empty_text='无支援') }}
+        <div class="snap-meta is-empty"></div>
+        {% else %}
+        {% set s_parsed = parse_member_meta(snap.meta|default(''), snap.level if snap.level is defined else none, snap.skill if snap.skill is defined else (snap.skillLevel if snap.skillLevel is defined else none), snap.rank) %}
+        {% set s_frame = resolve_frame_icon('support', 'wide', frame=snap.frameIcon|default(snap.frame_icon|default('')), rarity=snap.rarity|default(none), rarity_label=snap.rarityLabel|default(''), rarity_icon_uri=snap.rarityIcon|default('')) %}
+        {% set s_rank = resolve_rank_icon('support', rank_uri=snap.rankIcon|default(snap.rank_icon|default('')), rank=s_parsed.rank) %}
+        {% set s_id = snap.displayId|default(snap.id) %}
+        {% call card_thumb(
+            src=snap.art|default(''),
+            fb=snap.artFallback|default(snap.art_fallback|default('')),
+            alt=snap.name|default(''),
+            aspect='wide',
+            cls='snap-thumb',
+            frame=s_frame,
+            attr=snap.typeIcon|default(''),
+            attr_label=snap.typeLabel|default(''),
+            rank_icon_uri=s_rank,
+            level=s_parsed.level,
+            compact=true,
+            title=snap.name|default('')
+        ) -%}
+          {% if s_parsed.rank is not none and not s_rank %}<span class="thumb-sr-fallback">R{{ s_parsed.rank }}</span>{% endif %}
+          {% if not s_frame and snap.rarityIcon %}{{ icon_el(snap.rarityIcon, 'rarity-mark', snap.rarityLabel|default('')) }}{% endif %}
+        {%- endcall %}
+        <div class="snap-meta">
+          <span class="meta-left">{% if s_id is not none %}<span class="card-id-tag">#{{ s_id }}</span>{% endif %}</span>
+          <span class="meta-right">{% if s_parsed.skill is not none %}<span class="sk-pill">Sk{{ s_parsed.skill }}</span>{% endif %}</span>
+        </div>
+        {% endif %}
+      </div>
+      {% endfor %}
+    </div>
+    <div class="best-stats">
+      {% for k, v in topStats %}
+      <div class="stat-row"><span class="stat-k">{{ k }}</span><b class="stat-v">{{ v }}</b></div>
+      {% endfor %}
+    </div>
+  </section>
+  {% else %}
+  <div class="empty">
+    <div class="empty-icon">✦</div>
+    <div class="empty-title">没有找到合法队伍</div>
+    <div class="empty-text">{{ emptyReason }}</div>
+  </div>
+  {% endif %}
+
+  {% if others %}
+  <div class="section-head">
+    <span class="section-bar"></span>
+    <h2 class="section-title">其他候选</h2>
+    <span class="section-sub">{{ others|length }} 组 · 按 {{ metricLabel }} 从高到低</span>
+  </div>
+  <div class="cand-panel">
+    <div class="cand-head" style="grid-template-columns:{{ candColumns }}">
+      <span class="center">#</span>
+      <span>{{ metricLabel }}</span>
+      <span>成员 / 支援</span>
+      <span class="num stats-start">加成</span>
+      {% if showPower %}<span class="num">综合力</span>{% endif %}
+      {% if showScore %}<span class="num">得分</span>{% endif %}
+    </div>
+    {% for team in others %}
+    <div class="cand-row{% if loop.first %} is-next{% endif %}" style="grid-template-columns:{{ candColumns }}">
+      <div class="cand-rank"><b>{{ team.rankText }}</b></div>
+      <div class="cand-metric">
+        <b>{{ team.metricText }}</b>
+        {% if team.behindText %}<span class="behind">{{ team.behindText }}</span>{% endif %}
+      </div>
+      <div class="cand-deck">
+        {% for member, snap in team.slots %}
+        {% set parsed = parse_member_meta(member.meta|default(''), member.level if member.level is defined else none, member.skill if member.skill is defined else (member.skillLevel if member.skillLevel is defined else (member.skill_level if member.skill_level is defined else none)), member.rank if member.rank is defined else none) %}
+        {% set m_frame = resolve_frame_icon('card', 'square', frame=member.frameIcon|default(member.frame_icon|default('')), rarity=member.rarity|default(none), rarity_label=member.rarityLabel|default(''), rarity_icon_uri=member.rarityIcon|default('')) %}
+        {% set m_rank = resolve_rank_icon('card', rank_uri=member.rankIcon|default(member.rank_icon|default('')), rank=parsed.rank) %}
+        {% set m_id = member.displayId|default(member.id|default(none)) %}
+        <div class="cand-face">
+          {{ card_thumb(
+              src=member.art|default(''),
+              fb=member.artFallback|default(member.art_fallback|default('')),
+              face_fb=member.faceFallback|default(member.face_fallback|default('')),
+              alt=member.name|default(''),
+              aspect='square',
+              cls='cf-thumb',
+              fallback=member.initial|default('♪'),
+              frame=m_frame,
+              attr=member.typeIcon|default(''),
+              attr_label=member.typeLabel|default(''),
+              rank_icon_uri=m_rank,
+              level=parsed.level,
+              leader=member.leader|default(false),
+              leader_text='队',
+              compact=true,
+              art_top=true
+          ) }}
+          <div class="cf-meta">
+            <span class="meta-left">{% if m_id is not none %}<span class="card-id-tag">#{{ m_id }}</span>{% endif %}</span>
+            <span class="meta-right">{% if parsed.skill is not none %}<span class="sk-pill">Sk{{ parsed.skill }}</span>{% endif %}</span>
+          </div>
+          {% if not snap or snap.id is none %}
+          {{ card_thumb(aspect='wide', cls='cf-snap-thumb', compact=true, empty_text='无支援') }}
+          {% else %}
+          {% set s_parsed = parse_member_meta(snap.meta|default(''), snap.level if snap.level is defined else none, snap.skill if snap.skill is defined else (snap.skillLevel if snap.skillLevel is defined else none), snap.rank) %}
+          {% set s_frame = resolve_frame_icon('support', 'wide', frame=snap.frameIcon|default(snap.frame_icon|default('')), rarity=snap.rarity|default(none), rarity_label=snap.rarityLabel|default(''), rarity_icon_uri=snap.rarityIcon|default('')) %}
+          {% set s_rank = resolve_rank_icon('support', rank_uri=snap.rankIcon|default(snap.rank_icon|default('')), rank=s_parsed.rank) %}
+          {% set s_id = snap.displayId|default(snap.id) %}
+          {% call card_thumb(
+              src=snap.art|default(''),
+              fb=snap.artFallback|default(snap.art_fallback|default('')),
+              alt=snap.name|default(''),
+              aspect='wide',
+              cls='cf-snap-thumb',
+              frame=s_frame,
+              attr=snap.typeIcon|default(''),
+              attr_label=snap.typeLabel|default(''),
+              rank_icon_uri=s_rank,
+              level=s_parsed.level,
+              compact=true,
+              title=snap.name|default('')
+          ) -%}
+            {% if s_parsed.rank is not none and not s_rank %}<span class="thumb-sr-fallback">R{{ s_parsed.rank }}</span>{% endif %}
+          {%- endcall %}
+          <div class="cf-snap-meta">
+            <span class="meta-left">{% if s_id is not none %}<span class="card-id-tag">#{{ s_id }}</span>{% endif %}</span>
+            <span class="meta-right">{% if s_parsed.skill is not none %}<span class="sk-pill">Sk{{ s_parsed.skill }}</span>{% endif %}</span>
+          </div>
+          {% endif %}
+        </div>
+        {% endfor %}
+      </div>
+      <div class="cand-stat dim stats-start">{{ team.bonusText }}</div>
+      {% if showPower %}<div class="cand-stat">{{ team.powerText }}</div>{% endif %}
+      {% if showScore %}<div class="cand-stat">{{ team.scoreText }}</div>{% endif %}
+    </div>
+    {% endfor %}
+  </div>
+  {% endif %}
+
+  <footer class="footer">
+    <div>
+      <div class="attr">{{ attribution }}</div>
+      {% for note in notes %}
+      <div class="fine{% if note.warn %} warn{% endif %}">{{ note.text }}</div>
+      {% endfor %}
+    </div>
+    <div class="meta"><b>HotaruBot</b> Designed by yonglanws</div>
+  </footer>
+</div>
+</body>
+</html>

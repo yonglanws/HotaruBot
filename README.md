@@ -1,204 +1,204 @@
-# 邦多利 Our Notes 查询插件
+# HotaruBot-Frontend（`astrbot_plugin_bdon`）
 
-查询《BanG Dream! Our Notes》的**歌曲、曲绘、2D 谱面、卡牌、支援卡、贴纸、四格漫画、活动与卡池**，并提供**资料图鉴**与**模拟抽卡**。
+《BanG Dream! Our Notes》全功能 AstrBot 插件（当前版本 `v1.12.0`，兼容 AstrBot `>= 4.5.0`）。提供歌曲、2D 谱面、卡牌、支援卡、贴纸、四格漫画、活动、卡池、图鉴、模拟抽卡、玩家资料卡、实时/历史榜线、游戏公告与 Haneoka 智能组卡查询。
 
-界面参考 [bdon.moe](https://bdon.moe/) 的视觉风格（Material Design 3 冷灰调性舞台、卡片网格、角色主题色竖条与乐队主题色），由 AstrBot t2i 渲染为图片返回。
+> **前后端分工**：本插件是 HotaruBot 架构中的**前端薄客户端**——负责聊天指令解析、本地 MasterData 同步与检索、HTML 排版与生图（通过 AstrBot `html_render` / `t2i`）；实时查询、绑定、加密存档与组卡计算通过 HTTP 契约调用后端 `ournotes-cloud`（`HotaruBot` 仓库）。
 
-默认区服为 **cn**：读取繁中服（`hk-tw-mo`）数据并显示为**简体中文**；`tw` / `hk` / `kr` / `en` 前缀显示**繁体中文**，jp 数据显示日文。所有区服文本都来自同一份 MasterText，不需要额外下载。
+> **HotaruBot** Designed by yonglanws。感谢 [StarMoe](https://github.com/StarMoe-org)、[luoxiadesu/moenotes-chart-renderer](https://github.com/luoxiadesu/moenotes-chart-renderer)、[Haneoka](https://haneoka.org) 与 [AstrBot](https://github.com/AstrBotDevs/AstrBot) 等社区项目的支持，详见文末[致谢与关联项目](#7-致谢与关联项目)。
 
-> 汐见萤Bot Designed by 慵懒午睡。MasterData 与游戏素材来自
-> [StarMoe-org/moenotes-masterdata](https://github.com/StarMoe-org/moenotes-masterdata)、
-> [StarMoe-org/moenotes](https://github.com/StarMoe-org/moenotes) 与 `assets.bdon.moe`，
-> 版权归原作者与游戏权利方所有。
+---
 
-## 功能
+## 1. 功能概览与数据来源
 
-- **查歌**：曲绘、乐队、属性、MV 标记、作词/作曲/编曲、演唱角色、EZ/NM/HD/EX 难度与物量；详情页还会读取最高难度谱面补充 BPM、时长、小节数、谱面密度（NPS）、技能覆盖率、音符构成统计与激奏任务分段详情（第 1–3 段任务类型、段内音符数、最大 Just 与连击段开段延后/段尾提前提示），并列出得分评级（C–SS 所需分数、独奏演出分数、评级奖励）与各难度连击奖励（25%/50%/75%/全连）。也可发送 `查曲` / `查歌曲` / `歌曲` / `song` / `music` / `看歌` / `看歌曲`。
-- **查曲绘**：直接返回歌曲曲绘原图——输入歌曲 ID 或唯一匹配的歌名时发送原图，多个匹配时返回歌曲列表供选择。也可发送 `曲绘`（繁体同样有效）。
-- **查卡**：角色颜色竖条、抽卡台词（Gacha Voice）、卡面、角色、乐队、稀有度、属性、适用曲目标签、满级/满特训/满觉醒三围与综合力、养成材料汇总（特训 / 觉醒 / Live 技能 / 击奏技能，含乐队星光石替代项）与 Lv.1–5 技能数值。列表按实装时间倒序排列，展示满破综合力并叠加稀有度与属性图标。也可发送 `查牌` / `查卡牌` / `查卡面` / `看卡` / `看卡面`。
-- **查支援卡**：角色颜色竖条、Snap 卡面、登场角色、稀有度（含 `特殊`）、属性、基于 `MasterSupportCardLevel` 计算的满级三围、上限解锁与同属性联动加成、所需同名突破卡数、卡面手帐，以及最多 4 个支援 / 激奏支援技能的 Lv.1–5 数值。也可发送 `查支援` / `查snap` / `看支援卡`。
-- **查活动**：状态徽章与倒计时（48 小时内按小时显示）、活动主视觉与剧情概要、排名开设情况（分数排名 / 乐曲排名 / 乐曲总排名）、活动歌曲、拆分展示的成员/支援卡加成（能力值 + 活动道具）、相关招募、活动剧情章节、活动任务、点数奖励、BOX 抽选、排名奖励与挑战演出（挑战曲目、激奏任务与挑战点倍率）；不带关键词时展示当前活动。也可发送 `活动` / `event`。
-- **活动一览**：两列宽卡展示全部活动（按开放时间倒序），附带状态倒计时徽章与加成角色头像堆叠。也可发送 `活动列表`（繁体同样有效）。
-- **查贴纸**：5 列紧凑网格；支持按贴纸名、角色名或 ID 搜索；单条结果直接发送 PNG 原图。也可发送 `查貼紙` / `查貼圖` / `查表情` / `查表情包`。
-- **查漫画**：4 列网格，卡片标题去重展示 `四格漫画 #ID` 与角色信息；单条结果直接发送原图。也可发送 `查漫畫` / `查四格` / `查四格漫画`。
-- **查谱面**：把一个难度的谱面渲染成 2D 谱面预览图——24 轨多列排版、时间从下往上、滑键保持缓动曲线，标注 BPM / 拍号 / SKILL / CALL 与 Fever 区间，并在顶部补充音符构成（Tap / Flick / Hold / Slide / Trace / Critical）与技能覆盖率；左侧标出小节号和到下一个节奏点的音符时值（`/4` 四分音符、`/8` 八分音符、`/16` 十六分音符，三连音显示为 `/12`、`/24`）。谱面解析与排版移植自 [luoxiadesu/moenotes-chart-renderer](https://github.com/luoxiadesu/moenotes-chart-renderer)（MIT），谱面数据来自 `assets.bdon.moe`，特此致谢。也可发送 `查谱` / `谱面` / `谱面预览` / `谱面查询` / `铺面` / `查铺面` / `铺面查询` / `铺面预览`（繁体同样有效）。
-- **查卡池**：按卡池名、Pick Up 角色名、乐队名或 ID 查询；不带参数时展示当前卡池，多个匹配时以搜索结果图列出匹配项（最多 12 个）。详情页展示横幅、视图标签、限定标记、状态倒计时、招募类型（星钻 / 招募券 / 广告 / 月卡 / T.G.W 加成）、出现概率及 Pick Up 占该档比例（`Pick Up X 张，合计占该档 Y%`）、Pick Up 卡牌、招募选项（货币图标、首次优惠、免费/广告/月卡专享、保底与保底新卡、限/每日/每周/每月次数限制、招募 pt）、阶梯招募、抽卡演出（天气概率）与额外奖励。也可发送 `查转蛋` / `查扭蛋` / `卡池` / `招募` / `转蛋` / `gacha`。
-- **模拟抽卡**：按 MasterGacha 真实权重模拟单抽或十连，设有保底的卡池十连最后 1 抽保底 SR 以上；结果页展示抽到的卡牌（含 `#ID`、稀有度角标、属性图标与十连保底角标）、单卡概率、本卡池累计抽数、SSR / SR / R / 其他出率与累计稀有度。支持 `抽卡` / `单抽` / `十连` / `10连` / `模拟招募` 等别名，发送 `重置抽卡` / `重置抽数` / `清空抽卡` 可清零记录。
-- **原图直发**：`card ID` / `scard ID`（或 `卡面` / `支援卡面`）直接返回卡面原图，`查贴纸 ID` / `查漫画 ID` / `查曲绘 ID` 直接返回对应原图。
-- **查图鉴**：当前区服的收录总数（含歌曲、卡牌、支援卡、贴纸、四格漫画、活动、卡池）、乐队收录（含歌曲 / 卡牌 / 支援卡 / 贴纸 / 漫画）、稀有度与属性分布，以及最新收录列表；接子类（如 `查图鉴 歌曲` / `查图鉴 表情包` / `查图鉴 四格` / `查图鉴 卡池`）可直接查看对应列表。
-- **帮助**：MD3 风格指令指南一图展示：分组指令卡（含全部别名与示例）、区服前缀、原图直发、谱面说明与搜索技巧；发送 `帮助` / `help` / `说明` 即可查看。
-- **多区服**：繁中服（`cn` 简体 / `tw`、`hk` 繁体）、日服（`jp`）、韩服（`kr`）、国际服（`en`）。
-- **无需斜杠**：默认监听不带 `/` 的消息（也兼容 `/`、`／`、`!`、`！`），对英文指令词做词边界匹配（`helpful` / `cardboard` / `eventually` / `songs` 等普通英文单词不会误触发），命中指令后自动阻止事件继续传给 LLM。
-- **一图展示**：列表不分页；歌曲 / 卡牌 / 支援卡 / 漫画列表最多 4 列（1080px 画布），贴纸 5 列（900px 画布），活动最多 2 列（900px 画布）；`查歌` / `查卡` / `查支援卡` 不带关键词时只展示最近 20 条，输入关键词即可搜索全部内容。
-- **ID 标注与搜索兼容**：列表卡片左下角显示 `#ID`，可直接用于后续查询或原图直发；关键词支持简体、繁体、日文、英文、韩文、角色别名与模糊匹配。
-- **自动变更检测与增量同步**：启动时（受 `sync_on_startup` 控制）与定期轮询（`sync_check_interval_minutes`，默认每 30 分钟）自动检测远端提交或版本清单变更，仅拉取有变化的区服与数据表并热刷新已缓存的数据集；`resource_version` 变化或管理员执行 `同步数据` 时自动清理旧谱面 JSON 缓存。每日定时（`sync_hour`）仍执行一次全量校验。
+| 能力分类 | 核心指令 | 数据与运行依赖 |
+|---|---|---|
+| **本地静态图鉴** | `查歌`、`查曲绘`、`查谱面`、`查卡`、`查支援卡`、`card`/`scard`、`查贴纸`、`查漫画`、`查活动`、`活动一览`、`查卡池`、`模拟抽卡`、`重置抽卡`、`查图鉴`、`帮助` | 本地 MasterData（75 张表）+ `assets.bdon.moe` 素材，**无需后端** |
+| **公开在线查询** | `查资料`（`查名片`）、`名片原图`、`绑定存档`、`解绑存档`、`查卡组` | 优先走后端 `ournotes-cloud`；未配置 `cloud_base` 时，`查资料`/`名片原图`/`查卡组` 可退化直连 Open Platform（`moenotes_client_secret`） |
+| **云端专属查询** | `查榜`、`公告`、`同步榜线活动` | **必须配置 `cloud_base`**（`查榜` 整合实时榜线与 `5m`/`1h`/`1d` 历史走势曲线，不可用或缺档时自动以实时快照补齐） |
+| **私有存档与组卡** | `导入存档`、`查歌曲进度`、`组卡`、`挑战组卡`、`长草组卡`、`组卡歌曲`、`组卡活动`、`组卡结果` | **必须配置 `cloud_base`** + 私聊发送 + 后端独立属主核验通过（`组卡歌曲`/`组卡活动` 可在群聊使用） |
 
-## 指令
+---
 
-指令格式：`[区服前缀]指令 [关键词 / ID]`
+## 2. 安装与接入
 
-| 指令 | 别名 | 说明 | 示例 |
-| --- | --- | --- | --- |
-| `查歌` | `查曲` / `查歌曲` / `歌曲` / `song` / `music` / `看歌` / `看歌曲` | 查询歌曲详情或列表 | `查歌 迷星叫`、`jp查歌 1` |
-| `查曲绘` | `曲绘` / `查曲繪` / `曲繪` | 唯一匹配发曲绘原图，多个返回歌曲列表 | `查曲绘 迷星叫`、`查曲绘 1` |
-| `查谱面` | `查谱` / `谱面` / `谱面预览` / `谱面查询` / `铺面` / `查铺面`（繁简均支持） | 2D 谱面预览；难度可写 EZ/NM/HD/EX 或 1–4，默认 EX | `查谱面 迷星叫`、`查谱面 1 ez` |
-| `查卡` | `查牌` / `查卡牌` / `查卡面` / `看卡` / `看卡面` | 查询成员卡牌详情或列表 | `查卡 高松灯`、`查卡 SSR` |
-| `查支援卡` | `查支援` / `查snap` / `看支援卡` | 查询支援卡详情或列表 | `查支援卡 好想成为人类` |
-| `card` / `scard` | `卡面` / `支援卡面` | 直接返回成员卡或支援卡原图 | `card 64`、`jp scard 12` |
-| `查贴纸` | `查貼紙` / `查貼圖` / `查表情` / `查表情包` | 搜索贴纸；单条发 PNG 原图，多条发列表 | `查贴纸 灯`、`查表情包 爱音` |
-| `查漫画` | `查漫畫` / `查四格` / `查四格漫画` / `查四格漫畫` | 查询四格漫画；单条发原图，多条发列表 | `查漫画 高松灯`、`查漫画 12` |
-| `查活动` | `查活動` / `活动` / `活動` / `event` | 查询活动详情；不带关键词展示当前活动 | `查活动`、`查活动 3` |
-| `活动一览` | `活動一覽` / `活动列表` / `活動列表` | 展示全部活动列表 | `活动一览`、`jp活动一览` |
-| `查卡池` | `查转蛋` / `查轉蛋` / `查扭蛋` / `卡池` / `招募` / `转蛋` / `轉蛋` / `gacha` | 查询卡池；不带参数展示当前卡池 | `查卡池`、`查卡池 和泉朋花`、`查卡池 15` |
-| `模拟抽卡` | `模拟招募` / `模拟十连` / `模拟单抽` / `十连` / `10连` / `单抽` / `抽卡` / `抽一次`（繁简均支持） | 模拟单抽或十连；可指定卡池与抽数 | `模拟抽卡`、`十连`、`模拟抽卡 15 10` |
-| `重置抽卡` | `重置抽数` / `重置招募` / `清空抽卡` / `清空抽数`（繁简均支持） | 清零指定或当前卡池的模拟抽卡记录 | `重置抽卡`、`重置抽卡 15` |
-| `查图鉴` | `查圖鑑` / `[区服]图鉴` / `[区服]圖鑑` | 资料库总览；可接子类直达列表（含 `表情包`/`四格`/`卡池`/`招募`/`转蛋` 等） | `查图鉴`、`查图鉴 歌曲`、`查图鉴 卡池` |
-| `帮助` | `help` / `说明` / `說明` | 一图查看全部指令、别名、区服前缀与搜索技巧 | `帮助`、`help` |
-| `同步数据` | `同步masterdata` | 管理员手动强制同步全部区服 MasterData | `同步数据` |
+1. 将整个 `astrbot_plugin_bdon` 目录放入 AstrBot 插件目录（通常为 `data/plugins/`）。
+2. 确认 Python 依赖（见 [requirements.txt](requirements.txt)）：`aiohttp`、`Jinja2`、`Pillow`（未安装 Pillow 时原图缓存与转码退回 WebP）。
+3. 确认 AstrBot 主配置中的 `t2i_endpoint` 指向可用的生图服务，且**渲染服务所在主机能够访问 `assets.bdon.moe`**。
+4. 在 AstrBot WebUI 中按需配置 `cloud_base`、`cloud_api_key`（或直连的 `moenotes_client_secret`），重载插件。
+5. 发送 `查歌 迷星叫` 与 `帮助` 验证基本功能。首次启动会自动并行同步 4 个区服的 MasterData。
 
-区服前缀：
+---
 
-| 区服 | 前缀 | 文本 |
-| --- | --- | --- |
-| 繁中服（TW / HK / MO） | 空、`cn`（默认） | 简体中文 |
-| 繁中服（TW / HK / MO） | `tw`、`hk`、`繁中`、`繁中服`、`港台`、`港台服`、`台服`、`港服`、`港澳台` | 繁体中文 |
+## 3. 指令速查
+
+**通用格式**：`[/|!] [区服前缀] <指令> [关键词 / ID]`（默认不要求斜杠前缀，英文指令带词边界检查，命中后自动截断事件不传给 LLM）。
+
+### 3.1 区服前缀
+
+| 区服 | 支持前缀 | 展示语言 |
+|---|---|---|
+| 繁中服（TW/HK/MO） | 省略或 `cn`（默认） | 简体中文 |
+| 繁中服（TW/HK/MO） | `tw`、`hk`、`繁中`、`繁中服`、`港台`、`港台服`、`台服`、`港服`、`港澳台` | 繁体中文 |
 | 日服 | `jp`、`日服`、`日` | 日文 |
 | 韩服 | `kr`、`韩服`、`韓服`、`韩`、`韓` | 繁体中文 |
 | 国际服 | `en`、`国际服`、`國際服`、`全球服`、`global` | 繁体中文 |
 
-搜索规则：
+### 3.2 完整指令表
 
-- 关键词支持简体 / 繁体 / 日文 / 英文 / 韩文，或直接输入数字 ID。
-- 多个关键词用空格分隔，会同时匹配标题、角色、乐队等字段。
-- 单条结果直接展示详情；多条结果展示卡片列表。
-- 查歌 / 查卡 / 查支援卡不带关键词时只展示最近 20 条；带关键词时搜索整张表。其他列表（贴纸、漫画、活动）仍一次展示全部结果。
-- 界面显示的 `#ID` 是游戏内短编号（歌曲 1、2、3…，卡牌与支援卡用 MasterData ID，贴纸、漫画从 1 起），真实 ID 仍然可以查询。
-- 列表卡片左下角的 `#ID` 可直接用于 `card ID`、`scard ID`、`查曲绘 ID`、`查谱面 ID` 或 `查漫画 ID`。
-- 支持角色别名：`灯`、`tomori`、`tmr`、`ana`、`rana`、`soyo` 等社区常用写法都能搜到对应角色，别名库在 `res/character_aliases.json` 中维护。
-- 支持模糊搜索：罗马音可不带长音符号（`rana` 等于 `rāna`），拼写差一两个字符也能命中。
-- 角色名的模糊匹配是保守的：只有在没有另一个已知词更接近查询时才生效，因此 `tomori` 不会连带返回 `Timoris` / `Mortis`，`saki` 也不会连带返回 `Taki`。多词查询（如 `Ave Mujica`）会逐词匹配后再组合。
-- 卡池搜索覆盖卡池名、Pick Up 角色名、乐队名与卡池 ID；`查卡池 15` 直接打开对应卡池，不带参数时展示当前卡池；多个匹配时展示搜索结果图（最多 12 个）。`模拟抽卡` 不带参数时使用当前进行中的卡池（按优先级），最后一个词是 `1` 或 `10` 时视为抽数，其他数字视为卡池 ID；用 `#15` 可以强制按 ID 处理。
-- 模拟抽卡记录保存在 `data/plugin_data/astrbot_plugin_bdon/gacha_state.json`，按发送者与卡池分别累计；`重置抽卡` 只清零当前用户在当前卡池的记录。
+> 发送 `<任意指令> help`（或 `-h` / `--help` / `?`）可查看该指令的文字用法说明，无需预先同步数据。
 
-## 安装
+| 指令 | 常用别名 | 说明与示例 |
+|---|---|---|
+| `查歌` | `查曲`、`歌曲`、`song`、`music`、`查bpm` | 歌曲详情（BPM/时长/NPS/技能覆盖率/激奏分段/得分与连击奖励）或列表：`查歌 迷星叫`、`jp查歌 1` |
+| `查曲绘` | `曲绘` | 唯一匹配发原图，多匹配发列表：`查曲绘 迷星叫` |
+| `查谱面` | `查谱`、`谱面`、`谱面预览`、`铺面` | 2D 24 轨谱面预览（难度 `EZ`/`NM`/`HD`/`EX` 或 `1–4`，不支持 `ma`/`apd`）：`查谱面 1 ez` |
+| `查卡` | `查牌`、`查卡牌`、`看卡`、`卡牌列表`、`cards` | 卡面详情（满破三围/养成材料/Lv.1–5 技能）或列表：`查卡 高松灯`、`查卡 SSR` |
+| `查支援卡` | `查支援`、`查snap`、`看支援卡` | Snap 卡面与联动技能详情：`查支援卡 好想成为人类` |
+| `card` / `scard` | `卡面`、`支援卡面` | 按 ID 直发成员卡或支援卡原图：`card 64`、`jp scard 12` |
+| `查贴纸` | `查貼圖`、`查表情`、`查表情包` | 单条发 PNG 原图，多条发 5 列网格：`查贴纸 灯` |
+| `查漫画` | `查四格`、`查四格漫画` | 单条发原图，多条发 4 列网格：`查漫画 高松灯` |
+| `查活动` | `活动`、`event` | 活动主视觉、加成、奖励与挑战曲；支持 `当期`/`上期`/`下期`：`查活动`、`查活动 上期` |
+| `活动一览` | `活动列表` | 按时间倒序展示全部活动：`活动一览` |
+| `查卡池` | `查转蛋`、`卡池`、`招募`、`gacha` | 卡池概率、Pick Up 占比与阶梯/天气演出：`查卡池`、`查卡池 15` |
+| `模拟抽卡` | `十连`、`10连`、`单抽`、`抽卡`、`模拟招募` | 按真实权重模拟单抽/十连（结果按用户+卡池持久化）：`十连`、`模拟抽卡 #15 10` |
+| `重置抽卡` | `重置抽数`、`清空抽卡` | 清零当前用户在指定/当前卡池的模拟抽数：`重置抽卡` |
+| `查图鉴` | `[区服]图鉴`（裸 `图鉴` 需带区服前缀） | 资料库统计总览，可接子类直达列表：`查图鉴`、`查图鉴 歌曲`、`cn图鉴 卡池` |
+| `查资料` | `查名片`、`个人信息`、`个人中心`、`profile` | 1160×688 单页玩家资料卡（带 ID 或用已绑定书签）：`查资料 21111111111`、`查名片` |
+| `名片原图` | `资料卡图`、`profilecard` | 玩家自制名片原图（可指定页码）：`名片原图 21111111111 2` |
+| `绑定存档` | `绑定`、`bind` | 绑定公开资料 ID 书签（繁中 `2` / 国际 `3` / 韩 `4` 开头 11 位；日服数字 ID）：`绑定存档 21111111111` |
+| `解绑存档` | `解绑` | 解绑当前或指定区服资料（会同步删除云端快照，但不撤销平台授权）：`jp 解绑存档` |
+| `导入存档` | `导入卡池`、`import-save` | 私聊导入已核验的 StarMoe Box 存档摘要 |
+| `查歌曲进度` | `歌曲进度`、`打歌进度`、`progress` | 私聊查看已核验存档的四难度通关 / FC / AP 统计 |
+| `查榜` | `榜线`、`查线`、`sk线`、`榜线历史`、`查线历史`、`ranking` | 活动榜线与时间轴平滑曲线（默认 34 档，图最多 40 档，末尾可接 `5m`/`1h`/`1d` 切换粒度，失败转最多 100 档文本）：`sk线 当期 1-10,1k`、`查榜 当期 100 5m` |
+| `公告` | `通知`、`announcements` | 游戏公告（`ALL` / `OPENING_EVENTS` / `BUG`）：`公告 BUG` |
+| `查卡组` | `活动卡组`、`event-deck` | 查询玩家在指定活动使用的卡组：`查卡组 上期 <playerId>` |
+| `组卡` | `组队`、`deck` | 私聊 Haneoka 智能组卡：`组卡 当前 迷星叫 ex pt 加成3` |
+| `挑战组卡` | `挑战组队`、`deck-challenge` | 挑战曲冲榜组卡（自动选中当期唯一挑战曲）：`挑战组卡 当前` |
+| `长草组卡` | `综合力组卡`、`deck-power` | 纯综合力组卡，无需指定歌曲：`长草组卡` |
+| `组卡歌曲` / `组卡活动` | `deck-songs` / `deck-events` | 查询当前数据集可用于组卡的歌曲与活动 |
+| `组卡结果` | `组卡查询`、`deck-result` | 查询已提交的异步组卡任务：`组卡结果 <任务ID>` |
+| `帮助` | `help`、`说明` | 一图展示全部指令、别名与搜索技巧 |
+| `同步数据` | `同步masterdata` | **管理员**强制全量同步 4 区服 MasterData 并清谱面缓存 |
+| `同步榜线活动` | `榜线同步`、`ranking-sync` | **管理员**将活动日历导入后端 `moenotes-ranking` |
 
-1. 将整个 `astrbot_plugin_bdon` 目录放入 AstrBot 的插件目录（通常是 `data/plugins/`）。
-2. 在 AstrBot WebUI 的「插件」页重载插件。
-3. 确认 `requirements.txt` 中的依赖已安装（AstrBot 通常已自带 `aiohttp`、`Jinja2`；`Pillow` 用于把 webp 卡面转成 PNG，未安装时会直接发送 webp）。
-4. 确认 AstrBot 主配置中的 `t2i_endpoint` 指向可用的生图服务；插件默认调用 AstrBot 自带的 `html_render`。
-5. 发送 `查歌 迷星叫` 验证插件是否正常工作。
+> **搜索提示**：支持中/繁/日/英/韩、数字 ID、`#短编号`、角色别名（[res/character_aliases.json](res/character_aliases.json)）以及多关键词空格组合；列表不带关键词时，歌曲/卡牌/支援卡默认显示最近 20 条。
 
-首次启动会自动并行同步 4 个区服，之后任意区服首次查询都不需要等待下载。
+---
 
-## 配置
+## 4. 插件配置（`_conf_schema.json`）
 
-配置文件由 AstrBot 根据 `_conf_schema.json` 生成。
+配置表单定义在 [_conf_schema.json](_conf_schema.json)，在 AstrBot WebUI 中管理。**切勿泄露 `cloud_api_key` 与 `moenotes_client_secret`。**
+
+### 后端与玩家资料
 
 | 配置项 | 默认值 | 说明 |
-| --- | --- | --- |
-| `auto_sync` | `true` | 自动同步总开关（控制每日定时、启动同步与定期检测） |
-| `sync_on_startup` | `true` | 插件加载时自动检查并拉取有变更的 MasterData |
-| `sync_check_interval_minutes` | `30` | 定期检测远端 MasterData 变更间隔（分钟，0–1440，0 表示关闭轮询） |
-| `sync_hour` | `4` | 每日定时校验小时（本地时区，固定在第 30 分钟执行） |
-| `render_endpoint` | 空 | 可选：直连 t2i 回退地址；留空则只使用 AstrBot 自带生图 |
-| `render_timeout` | `120` | 单张图片渲染超时（秒） |
-| `image_timeout` | `120` | 原图与谱面 JSON 下载超时（秒） |
-| `sync_timeout` | `60` | 单个数据表下载超时（秒） |
-| `asset_base` | `https://assets.bdon.moe` | 游戏素材站点 |
-| `data_source_bases` | GitHub API → Raw → jsDelivr | MasterData 下载源，按顺序尝试 |
+|---|---|---|
+| `cloud_base` | 空 | `ournotes-cloud` 地址（如 `http://127.0.0.1:8081`）；填写后解锁榜线、公告、组卡与云端资料 |
+| `cloud_api_key` | 空 | 对应后端 `CLOUD_API_KEY`（Bearer Token） |
+| `cloud_timeout` | `20` | 云端请求超时（秒，3–120） |
+| `moenotes_client_id` | 空 | Open Platform Client ID，用于拼接授权邀请链接 |
+| `invite_base` | `https://bdon.moe/account` | 云端未返回邀请链接时的本地拼接前缀 |
+| `moenotes_client_secret` | 空 | Open Platform Secret；`cloud_base` 为空时用于直连查询公开资料 |
+| `moenotes_api_base` | `https://passport.bdon.moe/api/open/v1` | Open Platform 接口地址 |
+| `moenotes_timeout` | `25` | Open Platform 请求超时（秒） |
+| `profile_cache_minutes` | `10` | 玩家资料与名片背景缓存（分钟） |
+| `save_cache_minutes` | `10` | 存档派生摘要内存缓存（分钟） |
+| `profile_cooldown_seconds` | `10` | 同一用户资料查询最小间隔（秒，0 关闭） |
+| `profile_public_card_fallback` | `true` | Open Platform 名片接口不可用时使用公开榜线兜底背景 |
 
-## 数据同步
+### 榜线与组卡
 
-- 数据仓库：`StarMoe-org/moenotes-masterdata`，按区服分目录：
-  - 繁中服：`hk-tw-mo/`
-  - 日服：`jp/`
-  - 韩服：`kr/`
-  - 国际服：`en/`
-- **两级低成本变更检测**：
-  1. 配置 GitHub 源时，先以 `If-None-Match` 探测仓库最新 commit（HTTP `304` 不消耗 GitHub API 配额）；若 commit 发生变化，仅拉取一次递归树对比各表 `blob_sha`，**只下载实际改动或缺失的表**。
-  2. 回退到 Raw / jsDelivr / 自定义镜像时，读取 `current_version.json`（支持 `If-None-Match`，失败结果不缓存）比对各区服版本与 `manifest_sha256`。
-- **启动与定期轮询**：`auto_sync` 开启时，启动（`sync_on_startup`）和每隔 `sync_check_interval_minutes` 分钟（默认 30 分钟，带随机抖动）自动检查全部 4 个区服；有更新时原子化替换临时目录文件并热刷新内存数据集，若 `resource_version` 发生变化则自动清理旧谱面缓存（`data/charts/*.json`）。
-- **每日定时**：`auto_sync` 开启时，每天在 `sync_hour` 时 30 分执行一次全量状态核验。
-- **按需补全**：如果某个区服的数据缺失（例如首次查询时启动同步尚未完成），会在查询前自动同步该区服。
-- 管理员发送 `同步数据` 会强制刷新全部区服（并行执行）并清理谱面缓存。
-- 插件只下载查询所需的 **69 张表**（**10 张必需表 + 59 张可选表**，涵盖文本、歌曲、谱面、卡牌、支援卡、贴纸、漫画、角色、乐队、技能与升级材料、活动、挑战演出、BOX 抽选、剧情与卡池等），不下载仓库中的其他无关表；可选表缺失时会安全降级，不影响基础查询。
-- 下载源默认依次为 GitHub API（`api.github.com`）、GitHub Raw、jsDelivr 加速源（`cdn` / `gcore` / `fastly`）。未登录的 GitHub API 每小时只有 60 次配额，树 diff 与 `304` 探测已将常规检测降到接近 0 配额；配额耗尽后也会自动改由 Raw 或加速源完成。
-- 文件写入先经 `.staging/` 临时目录校验与 `.part` 原子替换，避免半写入或新旧混合的 JSON 被读取。
+| 配置项 | 默认值 | 说明 |
+|---|---|---|
+| `ranking_show_names` | `false` | 榜线图是否显示玩家名（仅实时快照兜底有效；历史采样不含玩家名） |
+| `deck_vip_rank` | `1` | 组卡计算的 VIP Rank（1–21） |
+| `deck_image` | `true` | 组卡完成后直接发结果图，渲染失败降级为纯文本 |
+| `deck_wait_seconds` | `20` | 提交组卡后同步轮询等待秒数（0–120；0 直接返回任务 ID） |
+| `deck_render_width` | `1200` | 组卡结果图宽度（像素，720–1440） |
+| `deck_render_scale` | `high` | 组卡图清晰度（`normal` / `high` / `ultra`） |
 
-## 渲染
+### 同步、素材与渲染
 
-- 页面由 Jinja2 模板生成完整 HTML，再交给 AstrBot 自带的 `Star.html_render()` 生图。
-- `html_render` 使用 AstrBot 主配置中的 `t2i_endpoint`，插件不再默认直连渲染服务；只有配置了 `render_endpoint` 且内置接口失败时才走直连回退。
-- 界面采用与 [bdon.moe](https://bdon.moe/) 一致的 Material Design 3 浅色冷灰调性舞台（`#f4f5f6` 背景、`#ffffff` 卡片、`#dddfe2` 细边框、`#4C9DF0` 品牌蓝），详情页附带角色主题色左竖条、难度语义色标签（EZ 青 / NM 绿 / HD 琥珀 / EX 玫红）、CJK `letter-spacing: 0` 与 `tabular-nums` 等宽数字排版。
-- 所有列表使用固定画布并自动居中末行：歌曲 / 卡牌 / 支援卡 / 漫画列表为 **1080px 画布、最多 4 列**；贴纸列表为 **900px 画布、5 列**；活动一览与活动搜索为 **900px 画布、最多 2 列**。详情页同样以 1080px（活动详情 900px）排版，保证在聊天窗口缩放后阅读文本依然清晰。
-- 列表页输出高质量 JPEG，详情页与图鉴输出 PNG，兼顾聊天发送体积与文字清晰度。
-- `LIST_SCALE` 默认为 `"normal"`，`AstrBotRenderService` 会先按请求缩放级别渲染，仅在高于 `normal` 时向下级回退重试（`ultra → high → normal`、`high → normal`），超时不再放大重试倍数。
-- 封面统一为正方形；支援卡原图是 16:9，为免裁掉画面改用原始宽高比。`viewport_height` 固定为 `200` 作为初始视口，`full_page=True` 会扩展到内容真实高度，因此短页面底部不会出现空白背景带。
-- 页面内嵌 MiSans 字体子集（约 1.1 MB base64），由 `tests/build_font.py` 从 `res/font.ttf` 生成；内网传输下每次渲染仅增加约 0.3 秒。模板或 MasterData 出现新字符时可重新运行该脚本。
-- `card` / `scard` / `查曲绘` / `查贴纸` / `查漫画` 的原图会下载到 `data/plugin_data/astrbot_plugin_bdon/images/` 并缓存（最多 300 个、7 天）。素材服务只提供 webp，插件会用 Pillow 转换为 PNG 以兼容更多适配器，转换成功后删除原始 webp；未安装 Pillow 时退回 webp。
-- 直连回退生成的图片保存在 `data/plugin_data/astrbot_plugin_bdon/renders/`；内置接口由 AstrBot 管理临时文件。
-- 素材图片直接引用 `assets.bdon.moe`，并在浏览器端对缺失图片做降级（隐藏或切换简体副本）。因此 **渲染服务所在机器需要能访问 `assets.bdon.moe`**；若素材加载失败，页面仍会显示文字与占位背景。
+| 配置项 | 默认值 | 说明 |
+|---|---|---|
+| `auto_sync` / `sync_on_startup` | `true` / `true` | 自动同步总开关与启动检查更新 |
+| `sync_check_interval_minutes` / `sync_hour` | `30` / `4` | 定期轮询间隔（分钟）与每日全量校验小时（固定 `:30` 执行） |
+| `asset_base` / `data_source_bases` | `assets.bdon.moe` / GitHub→Raw→jsDelivr | 游戏素材站点与 MasterData 下载源 |
+| `render_endpoint` | 空 | 可选：AstrBot 内置 `html_render` 失败时的直连 `t2i` 回退地址 |
+| `render_timeout` / `image_timeout` / `sync_timeout` | `120` / `120` / `60` | 渲染、原图/谱面下载、数据表下载超时（秒） |
+| `render_metrics_enabled` / `render_metrics_port` | `false` / `9469` | 是否在 `127.0.0.1` 暴露本机渲染 Prometheus `/metrics` |
 
-## 目录结构
+---
 
-```
+## 5. 与后端的联动与安全边界
+
+1. **认证与作用域透传（`bdon/owner.py`）**：
+   前端从 AstrBot 事件提取适配器、Bot 与发送者信息，通过 `X-BDON-Platform`（`bot:<28位hex>`）、`X-BDON-Sender`、`X-BDON-Region` 与 `X-BDON-Audience`（`public` / `private`）传给 `ournotes-cloud`。所有私有操作严格限制在私聊，并在获取及发送结果前多次校验 `SaveAccess` 版本锁。
+2. **公开绑定 vs 存档核验**：
+   `绑定存档` 仅保存公开资料书签；使用 `导入存档`、`查歌曲进度` 与 `组卡` 需先用 StarMoe Box 上传存档并在 <https://bdon.moe/account> 授权 `saves:read`，且后端必须配置独立的属主核验器（`SaveOwnerVerifier`）。当前生产未启用核验源时，私有功能会统一提示无法核验，不影响所有公开功能与本地图鉴。
+3. **实时/历史榜线无缝兜底**：
+   `查榜` 优先请求后端 `GET /v1/ranking/events/{region}/{eventID}/line`；遇 502/503/504 或存在 `missing: true` 档位时，前端会在 2 秒预算内自动向 `/v1/event/{region}/{eventID}/ranking` 拉取一次实时快照补齐当前显示。
+4. **渲染与资源缓存**：
+   - MasterData 通过 GitHub `If-None-Match` + 树 diff 增量同步 75 张表（10 必需 + 65 可选），仅在 `resource_version` 变化时清理谱面 JSON 缓存。
+   - Jinja2 模板内嵌 Noto Sans SC 可变字体子集（`res/noto-subset.b64.txt`）与图标 data URI，通过 `AstrBotRenderService` 截图，并按模板与 MasterData 版本缓存结果（组卡与模拟抽卡不缓存）。
+
+---
+
+## 6. 目录结构与本地测试
+
+```text
 astrbot_plugin_bdon/
-├── main.py                     # AstrBot 插件入口、指令路由、渲染上下文
-├── metadata.yaml               # 插件元数据
-├── _conf_schema.json           # AstrBot WebUI 配置表单定义
-├── requirements.txt
-├── README.md
-├── CHANGELOG.md
-├── res/
-│   ├── character_aliases.json  # 角色别名库（搜索用，可自行增补）
-│   ├── font.ttf                # MiSans 源字体
-│   ├── misans-subset.b64.txt   # 内嵌到页面用的字体子集（base64）
-│   └── icons/                  # 稀有度 / 属性图标（内嵌为 data URI）
+├── main.py                  # 插件入口、指令正则路由、调度与业务流程
+├── metadata.yaml            # 插件元数据（v1.12.0）
+├── _conf_schema.json        # AstrBot WebUI 配置表单
+├── res/                     # 角色别名、内嵌 WOFF2 字体子集、属性/稀有度图标
 ├── bdon/
-│   ├── constants.py            # 区服、简繁切换、属性、稀有度、指令别名、数据表清单
-│   ├── assets.py               # 素材 URL 构造（区服 + 语言 + 路径）
-│   ├── models.py               # MasterData → 视图模型、卡池概率、图鉴统计
-│   ├── skills.py               # 技能模板格式化与 Lv.1–5 数值展开
-│   ├── chart.py                # 谱面 JSON 解析、音符构成统计、技能覆盖率与激奏时机计算
-│   ├── chartsheet.py           # 2D 谱面 SVG 排版与单曲难度指标汇总
-│   ├── gacha.py                # 模拟抽卡引擎、保底规则、按用户保存的抽数
-│   ├── masterdata.py           # 下载、版本检查、双脚本缓存、每日同步
-│   ├── icons.py                # 稀有度 / 属性图标 → data URI
-│   ├── aliases.py              # 读取 res/character_aliases.json
-│   ├── search.py               # 关键词、别名、模糊匹配
-│   ├── render.py               # Jinja2 + AstrBot html_render（可选直连回退）
-│   └── templates/              # base / _macros / _gacha_styles 及 17 个页面模板
-└── tests/
-    ├── test_plugin.py          # 无 AstrBot 环境的路由、模型、渲染与同步测试
-    ├── test_commands.py        # 指令正则、别名、图鉴子类、提示语与元数据校验
-    ├── test_chart.py           # 谱面解析、音符分布、技能覆盖率与激奏时机测试
-    ├── test_skills.py          # 技能模板格式化单元测试
-    ├── render_samples.py       # 渲染所有页面到 tests/output
-    └── build_font.py           # 从 res/font.ttf 重建字体子集
+│   ├── cloud.py / owner.py  # ournotes-cloud 异步客户端与 X-BDON-* 作用域校验
+│   ├── profile.py / save.py / progression.py  # 资料直连客户端、内存存档解析与段位映射
+│   ├── masterdata.py / models.py / search.py / aliases.py / params.py
+│   ├── chart.py / chartsheet.py / gacha.py / skills.py / calendar.py / deck.py
+│   ├── render.py / render_metrics.py / icons.py / assets.py / constants.py / help.py
+│   └── templates/           # 4 个共享模板（base/_macros/_gacha_styles/_thumb_styles）+ 20 个页面模板
+└── tests/                   # pytest 单元测试与字体/图标/样本生成脚本
 ```
 
-## 测试
+常用测试命令（无需完整 AstrBot 环境）：
 
 ```bash
-# 运行全部单元测试（无需 AstrBot 运行环境）
+# 运行全部单元测试
 pytest tests -v
 
-# 仅测试指令解析、别名、图鉴子类与配置/元数据
+# 仅运行指令与别名校验
 pytest tests/test_commands.py -v
 
-# 下载数据并渲染所有页面到 tests/output/
+# 渲染示例页面到 tests/output/
 python tests/render_samples.py tw
-python tests/render_samples.py jp
 
-# masterdata 或模板出现新字符后，重建内嵌字体子集
+# 重建内嵌字体子集（需 fonttools 与 brotli）
 python tests/build_font.py
 ```
 
-`render_samples.py` 会把图片输出到 `tests/output/`，可直接查看排版效果。
+---
 
-## 已知说明
+## 7. 致谢与关联项目
 
-- 繁中服素材跟随指令语言：`cn` 使用 `zh-Hans`，`tw` / `hk` 使用 `zh-Hant`，缺失时浏览器会尝试另一套中文素材。贴纸图片本身带文字，因此这一步会直接影响显示语言。
-- 文本字段按区服脚本选择：`cn` 使用「简体中文 → 繁体中文 → 日文 → 英文 → 韩文」回退；`tw` / `hk` / `kr` / `en` 使用「繁体中文 → 简体中文 → 日文 → 英文 → 韩文」回退。日服 MasterText 绝大多数行只有日文，因此会自然回退到日文。搜索始终覆盖全部语言字段。
-- 技能描述中的游戏内数值占位符（如 `{effects[0].value}`）如无对应效果表字段会显示为 `…`，因为部分数值需运行时结算，MasterData 中没有固定值。
-- 部分卡牌/贴纸素材可能尚未导出，页面会自动隐藏缺失图片并保留文字信息。
+本插件的完成离不开以下开源项目、社区服务与作者的贡献，谨此一并致谢：
+
+| 项目 / 服务 | 地址 | 许可协议 | 关联与致谢说明 |
+|---|---|---|---|
+| **StarMoe / bdon.moe** | [StarMoe-org/moenotes](https://github.com/StarMoe-org/moenotes) · [bdon.moe](https://bdon.moe) | — | 参考其 Material 3 视觉规范、技能数值与词条文案；提供 StarMoe Open Platform 与 StarMoe Box 公开资料查询及存档授权能力 |
+| **StarMoe MasterData & 素材** | [StarMoe-org/moenotes-masterdata](https://github.com/StarMoe-org/moenotes-masterdata) · `assets.bdon.moe` | — | 提供 4 区服 MasterData 数据表及卡面、曲绘、贴纸、四格漫画等游戏素材原图 |
+| **moenotes-chart-renderer** | [luoxiadesu/moenotes-chart-renderer](https://github.com/luoxiadesu/moenotes-chart-renderer) | MIT | 移植与参考其 2D 24 轨谱面解析、物量/覆盖率统计与整谱分列竖向排版逻辑 |
+| **Haneoka** | [haneoka.org](https://haneoka.org) | AGPL-3.0-only（第 7(b) 条） | 提供智能组卡核心算法与数据集；所有组卡结果保留官方署名 `Team-building algorithm from Haneoka — https://haneoka.org` |
+| **AstrBot** | [AstrBotDevs/AstrBot](https://github.com/AstrBotDevs/AstrBot) | AGPL-3.0 | 提供机器人插件运行框架、事件调度、WebUI 配置表单与 `html_render` 生图通道 |
+| **HotaruBot（`ournotes-cloud` / `moenotes-ranking`）** | 配套后端服务 | — | 负责统一缓存、账号绑定、AES-GCM 存档加密管理、榜线历史采样与 Haneoka 组卡任务队列调度 |
+
+> **版权说明**：游戏内文字、MasterData、卡面与曲绘等原图版权归 **StarMoe** 与游戏权利方所有，仅用于社区非商业查阅与展示。
+
+---
+
+## 8. 许可证
+
+- 本插件代码采用 **GPL-3.0** 许可（见 [LICENSE](LICENSE)）。
+- 谱面解析与排版逻辑移植自 [luoxiadesu/moenotes-chart-renderer](https://github.com/luoxiadesu/moenotes-chart-renderer)（MIT）；组卡功能保留 Haneoka（AGPL-3.0-only + 第 7(b) 条）署名：`Team-building algorithm from Haneoka — https://haneoka.org`。
+- 游戏素材、MasterData 与原图版权归 StarMoe 与游戏权利方所有。

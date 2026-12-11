@@ -5,7 +5,6 @@
 <div class="gacha-page">
 <header class="page-head">
   <div class="head-main">
-    <div class="kicker">招募索引</div>
     <h1 class="page-title">{% if resolved.query and resolved.query != '招募' %}搜索「{{ resolved.query }}」{% else %}招募卡池{% endif %}</h1>
     <div class="page-sub">{% if search_capped %}共 {{ resolved.total }} 个匹配 · 仅展示前 {{ resolved.items | length }} 个 · {% endif %}按当前状态与 ID 排序 · 支持卡池名 / 角色名 / 乐队名 / ID</div>
   </div>

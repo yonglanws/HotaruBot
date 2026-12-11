@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% from "_macros.html" import picture, img, difficulty_chip, schedule_badge, attr_chip, section_title %}
+{% from "_macros.html" import picture, img, icon_el, difficulty_chip, schedule_badge, attr_chip, section_title %}
 {% block styles %}
   .rank-pills{display:flex;flex-wrap:wrap;gap:6px;margin-top:4px}
   .rank-pill{display:inline-flex;align-items:center;gap:5px;padding:3px 9px;border-radius:6px;font-size:13px;font-weight:600}
@@ -39,7 +39,6 @@
 <div class="event-page">
 <header class="page-head">
   <div class="head-main">
-    <div class="kicker">活动</div>
     <h1 class="page-title">活动详情</h1>
   </div>
   <div class="page-side">
@@ -162,7 +161,7 @@
 <div class="rule-row">
   {% for bonus in event.rule_bonuses %}
   <span class="rule-chip">
-    {% if bonus.icon %}<img class="attr-icon" src="{{ bonus.icon }}" alt="{{ bonus.name }}" onerror="this.style.display='none'">{% endif %}
+    {{ icon_el(bonus.icon, "attr-icon", bonus.name) }}
     <b>{{ bonus.name }}</b>
     {% if bonus.parameter_label %}<span class="rate">能力值 {{ bonus.parameter_label }}</span>{% endif %}
     {% if bonus.item_label %}<span class="rate">道具 {{ bonus.item_label }}</span>{% endif %}

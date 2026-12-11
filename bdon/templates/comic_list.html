@@ -1,9 +1,9 @@
 {% extends "base.html" %}
 {% from "_macros.html" import picture, empty_state %}
+{% block page_class %} ordinary-list{% endblock %}
 {% block content %}
 <header class="page-head">
   <div class="head-main">
-    <div class="kicker">加载漫画</div>
     <h1 class="page-title">{% if resolved.query %}搜索「{{ resolved.query }}」{% else %}四格漫画{% endif %}</h1>
     <div class="page-sub">{% if resolved.query %}按匹配度排序{% else %}加载画面四格漫画{% endif %}</div>
   </div>
@@ -14,7 +14,7 @@
 </header>
 
 {% if resolved.items %}
-<div class="list-grid" style="--card-w:250px;--card-width:calc({{ (100 / columns) | round(4) }}% - {{ (((columns - 1) * 14 / columns) | round(2)) + 0.1 }}px)">
+<div class="list-grid{% if columns == 1 %} list-grid-single{% endif %}" style="--columns:{{ columns }}">
   {% for comic in resolved.items %}
   <div class="item-card">
     <div class="item-cover comic">

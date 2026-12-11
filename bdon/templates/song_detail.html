@@ -1,7 +1,8 @@
 {% extends "base.html" %}
-{% from "_macros.html" import picture, attr_chip, band_pill, char_face, strap_head, difficulty_cards, difficulty_chip, section_title %}
+{% from "_macros.html" import picture, attr_chip, band_pill, char_face, strap_head, primary_metric, difficulty_cards, difficulty_chip, section_title %}
 {% set diff_label = song.difficulties[-1].label if song.difficulties else '' %}
 {% set segments = (metrics.gekisou_segments if metrics and metrics.gekisou_segments else song.gekisou_segments) %}
+{% block page_class %} ordinary-detail{% endblock %}
 {% block styles %}
   .note-pills{display:flex;flex-wrap:wrap;gap:6px;margin-top:10px}
   .note-pill{display:inline-flex;align-items:center;gap:5px;padding:4px 9px;border-radius:var(--radius-sm);background:var(--surface-low);border:1px solid var(--outline);font-size:13.5px;color:var(--muted);font-variant-numeric:tabular-nums}
@@ -16,12 +17,7 @@
 <div class="detail-grid">
   <div class="detail-media">
     <div class="art-card square">
-      <div class="art-badge">
-        {{ attr_chip(song.type_label, song.type_color, song.type_icon) }}
-        {% if song.is_new %}<span class="new-badge">NEW</span>{% endif %}
-      </div>
       {{ picture(song.jacket_url, song.jacket_fallback, song.title, '', '♪') }}
-      <div class="art-caption">{{ song.band_name or 'Our Notes' }}</div>
     </div>
     {% if song.vocalists %}
     <div class="side-panel">
@@ -40,24 +36,14 @@
       {{ band_pill(song.band_name, song.band_color) }}
       {{ attr_chip(song.type_label, song.type_color, song.type_icon) }}
       {% for category in song.categories %}<span class="chip">{{ category }}</span>{% endfor %}
-      {% for tag in song.tags %}<span class="chip">{{ tag }}</span>{% endfor %}
+      {% for tag in song.tags if tag not in song.categories %}<span class="chip">{{ tag }}</span>{% endfor %}
+      {% if song.is_new %}<span class="new-badge">NEW</span>{% endif %}
       {% if song.has_mv %}<span class="chip" style="background:var(--primary-soft);color:var(--primary-deep);border-color:color-mix(in srgb,var(--primary) 24%, transparent)">MV</span>{% endif %}
     </div>
 
-    <div class="divider"></div>
-    <div class="meta-list">
-      <div class="meta-item"><div class="meta-label">作曲</div><div class="meta-value">{{ song.composer or '—' }}</div></div>
-      <div class="meta-item"><div class="meta-label">作词</div><div class="meta-value">{{ song.lyricist or '—' }}</div></div>
-      <div class="meta-item"><div class="meta-label">编曲</div><div class="meta-value">{{ song.arranger or '—' }}</div></div>
-      <div class="meta-item"><div class="meta-label">公开日期</div><div class="meta-value tabular">{{ song.start_at or '—' }}</div></div>
-    </div>
-
-    <div class="divider"></div>
-    {{ difficulty_cards(song.difficulties) }}
-
     {% if metrics %}
-    <div class="metric-grid" style="grid-template-columns:minmax(0,1.25fr) repeat(4,minmax(0,1fr))">
-      <div class="metric"><div class="metric-label">BPM</div><div class="metric-value">{{ metrics.bpm_label }}</div></div>
+    {{ primary_metric('BPM', metrics.bpm_label) }}
+    <div class="metric-grid">
       <div class="metric"><div class="metric-label">时长</div><div class="metric-value">{{ metrics.duration_label }}</div></div>
       <div class="metric"><div class="metric-label">小节数</div><div class="metric-value">{{ metrics.bars }}<small>小节</small></div></div>
       <div class="metric"><div class="metric-label">{{ metrics.difficulty_label }} NPS</div><div class="metric-value">{{ metrics.nps if metrics.nps is not none else '—' }}{% if metrics.nps is not none %}<small>/s</small>{% endif %}</div></div>
@@ -74,8 +60,19 @@
     </div>
     {% endif %}
     {% endif %}
+    <div class="meta-list">
+      <div class="meta-item"><div class="meta-label">作曲</div><div class="meta-value">{{ song.composer or '—' }}</div></div>
+      <div class="meta-item"><div class="meta-label">作词</div><div class="meta-value">{{ song.lyricist or '—' }}</div></div>
+      <div class="meta-item"><div class="meta-label">编曲</div><div class="meta-value">{{ song.arranger or '—' }}</div></div>
+      <div class="meta-item"><div class="meta-label">公开日期</div><div class="meta-value tabular">{{ song.start_at or '—' }}</div></div>
+    </div>
   </div>
 </div>
+
+{% if song.difficulties %}
+{{ section_title('难度', '等级 · 物量') }}
+{{ difficulty_cards(song.difficulties) }}
+{% endif %}
 
 {% if segments or song.gekisou_missions %}
 {{ section_title('激奏任务', ('第 1–3 段 · ' ~ (metrics.difficulty_label if metrics and metrics.difficulty_label else diff_label)) if (metrics or diff_label) else '第 1–3 段') }}

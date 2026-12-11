@@ -9,6 +9,6 @@ tests/output/
 .venv/
 .DS_Store
 Thumbs.db
-# Intermediate subset font. res/misans-subset.b64.txt is what the renderer reads
+# Intermediate WOFF2 subset. res/noto-subset.b64.txt is what the renderer reads
 # and must be committed; rebuild both with tests/build_font.py.
-res/misans-subset.ttf
+res/noto-subset.woff2

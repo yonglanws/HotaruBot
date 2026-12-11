@@ -1,10 +1,22 @@
 {% extends "base.html" %}
 {% from "_macros.html" import img, schedule_badge, avatar_stack, empty_state %}
+{% block page_class %} event-list{% endblock %}
+{% block styles %}
+  .event-list .chip{max-width:100%;white-space:normal}
+  .event-list .event-songline{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;white-space:normal}
+  .event-grid.event-single>.event-card{width:100%}
+  .event-single .event-body{padding:14px 18px 16px}
+  .event-single .event-index-meta{display:flex;flex-wrap:wrap;align-items:center;gap:7px}
+  .event-single .schedule-badge{height:auto;min-height:26px;white-space:normal}
+  .event-single .event-id{position:static;background:var(--surface-2);color:var(--muted)}
+  .event-single .event-name{display:block;font-size:27px;margin:9px 0 0;overflow:visible}
+  .event-single .event-songline{display:block;overflow:visible}
+{% endblock %}
 {% block content %}
+{% set single = resolved.items | length == 1 %}
 <div class="event-page">
 <header class="page-head">
   <div class="head-main">
-    <div class="kicker">活动索引</div>
     <h1 class="page-title">{% if resolved.query %}搜索「{{ resolved.query }}」{% else %}活动一览{% endif %}</h1>
     <div class="page-sub">{% if resolved.query %}按匹配度排序{% else %}按开放时间倒序排列{% endif %}</div>
   </div>
@@ -15,17 +27,26 @@
 </header>
 
 {% if resolved.items %}
-<div class="event-grid">
+<div class="event-grid{% if single %} event-single{% endif %}">
   {% for event in resolved.items %}
+  {% set days = '' if event.status == 'ended' else event.days_label %}
   <article class="event-card">
     <div class="event-cover">
-      {{ img(event.banner_url, event.banner_fallback, event.name, 'event-cover-img') }}
+      {% if event.banner_url or event.banner_fallback %}{{ img(event.banner_url or event.banner_fallback, event.banner_fallback if event.banner_url else '', event.name, 'event-cover-img') }}{% endif %}
+      {% if not single %}
       <div class="event-cover-shade"></div>
-      {{ schedule_badge(event.status, event.status_label, '' if event.status == 'ended' else event.days_label) }}
+      {{ schedule_badge(event.status, event.status_label, days) }}
       <span class="event-id">#{{ event.id }}</span>
+      {% endif %}
     </div>
     <div class="event-body">
-      <div class="event-name" title="{{ event.name }}">{{ event.name }}</div>
+      {% if single %}
+      <div class="event-index-meta">
+        {{ schedule_badge(event.status, event.status_label, days) }}
+        <span class="event-id">#{{ event.id }}</span>
+      </div>
+      {% endif %}
+      {% if single %}<h2 class="event-name">{{ event.name }}</h2>{% else %}<div class="event-name" title="{{ event.name }}">{{ event.name }}</div>{% endif %}
       <div class="event-period">{{ event.period_label }}</div>
       <div class="event-chips">
         <span class="chip">{{ event.type_label }}</span>
@@ -39,6 +60,8 @@
   </article>
   {% endfor %}
 </div>
+{% elif resolved.query %}
+{{ empty_state('没有找到匹配的活动', '试试其他关键词，或发送「' ~ region_prefix ~ '查活动 #ID」查看详情。') }}
 {% else %}
 {{ empty_state('暂无活动', '还没有收录活动数据，请先同步 MasterData。') }}
 {% endif %}
