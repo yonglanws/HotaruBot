@@ -199,5 +199,11 @@
     "default": "high",
     "options": ["normal", "high", "ultra"],
     "hint": "对应 t2i 的 device_scale_factor_level；high 已足够。"
+  },
+  "qq_official_buttons": {
+    "description": "QQ 官机绑定交互按钮",
+    "type": "bool",
+    "default": true,
+    "hint": "在 QQ 官方机器人群聊/单聊的绑定引导、账号列表、默认区服与快捷操作中附带 Markdown 与按钮（优先走 qqoffice_expand，未开通权限时自动降级为纯文本）。"
   }
 }
