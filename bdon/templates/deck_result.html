@@ -1,3 +1,4 @@
+{% from "_macros.html" import card_thumb, icon_el %}
 <!doctype html>
 <html lang="zh-CN">
 <head>
@@ -66,7 +67,7 @@ body{
 .page-head{display:flex;align-items:flex-end;justify-content:space-between;gap:20px;margin:2px 2px 16px}
 .head-main{min-width:0}
 .kicker{font-size:13px;letter-spacing:.04em;color:var(--primary);font-weight:600}
-.page-title{font-size:30px;line-height:1.25;font-weight:600;margin:4px 0 0;letter-spacing:0}
+.page-title{font-size:38px;line-height:1.2;font-weight:700;margin:0;letter-spacing:-.01em}
 .page-sub{font-size:16px;color:var(--muted);margin-top:4px}
 .page-sub b{color:var(--text);font-weight:600}
 .page-side{flex:0 0 auto;text-align:right;padding-bottom:2px;max-width:520px}
@@ -114,7 +115,7 @@ body{
 
 /* ---------- best deck ---------- */
 .best-card{
-  display:grid;grid-template-columns:140px minmax(0,1fr) 180px;gap:18px;
+  display:grid;grid-template-columns:156px minmax(0,1fr) 205px;gap:16px;
   background:var(--surface);border:1px solid var(--outline);border-radius:var(--radius-xl);
   padding:18px 20px;box-shadow:var(--shadow);
 }
@@ -126,7 +127,7 @@ body{
   font-variant-numeric:tabular-nums;
 }
 .metric-label{margin-top:16px;font-size:15px;color:var(--faint)}
-.metric-value{margin-top:2px;font-size:36px;line-height:1.1;font-weight:600;color:var(--primary);font-variant-numeric:tabular-nums;letter-spacing:0}
+.metric-value{margin-top:2px;font-size:29px;line-height:1.15;font-weight:600;color:var(--primary);font-variant-numeric:tabular-nums;letter-spacing:-.01em}
 .metric-sub{margin-top:4px;font-size:16px;color:var(--muted)}
 .best-deck{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:10px;min-width:0}
 .member-card{
@@ -135,22 +136,19 @@ body{
   border-radius:var(--radius-md);
 }
 .member-card.leader{border-color:var(--primary);box-shadow:0 0 0 1px var(--primary)}
-.member-art{position:relative;aspect-ratio:3/4;border-radius:var(--radius-sm);overflow:hidden;background:var(--surface-3)}
-.member-art img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;display:block;z-index:1}
-.member-art .ph{position:absolute;inset:0;display:grid;place-items:center;font-size:24px;font-weight:600;color:var(--faint);z-index:0}
-.member-art .lead{position:absolute;left:5px;top:5px;z-index:2;padding:2px 7px;border-radius:6px;background:var(--primary);color:#fff;font-size:13px;font-weight:600}
-.member-art .lv{position:absolute;left:5px;bottom:5px;z-index:2;padding:2px 7px;border-radius:6px;background:rgba(16,20,26,.72);color:#fff;font-size:13px;font-weight:600;font-variant-numeric:tabular-nums}
-.member-art .rk{position:absolute;right:5px;bottom:5px;z-index:2;padding:2px 7px;border-radius:6px;background:var(--primary);color:#fff;font-size:13px;font-weight:600;font-variant-numeric:tabular-nums}
-.member-art .sk{position:absolute;right:5px;top:5px;z-index:2;padding:2px 7px;border-radius:6px;background:rgba(16,20,26,.72);color:#fff;font-size:13px;font-weight:600;font-variant-numeric:tabular-nums}
-.member-snap{position:relative;aspect-ratio:16/9;border-radius:6px;overflow:hidden;background:var(--surface-2);display:grid;place-items:center}
-.member-snap img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;display:block;z-index:1}
-.member-snap .snap-empty{font-size:11.5px;color:var(--faint)}
-.member-snap .sr{position:absolute;right:4px;bottom:4px;z-index:2;padding:1px 5px;border-radius:4px;background:rgba(16,20,26,.72);color:#fff;font-size:12px;font-weight:600;font-variant-numeric:tabular-nums}
+.member-card .member-thumb{--thumb-radius:var(--radius-sm)}
+.member-card .member-thumb .rarity-mark{position:absolute;right:5px;bottom:5px;z-index:3;width:26px;height:auto;display:block;filter:drop-shadow(0 1px 3px rgba(0,0,0,.38))}
+.member-card .snap-thumb{--thumb-radius:6px}
+.member-meta,.snap-meta{display:flex;align-items:center;justify-content:space-between;gap:4px;min-width:0;font-size:11.5px;font-weight:600;line-height:1.25;color:var(--muted);font-variant-numeric:tabular-nums}
+.meta-left,.meta-right{display:flex;align-items:center;gap:4px;min-width:0}
+.card-id-tag{font-family:"SFMono-Regular",Consolas,"Noto Sans Mono",monospace;font-size:11.5px;font-weight:700;color:var(--text);white-space:nowrap}
+.sk-pill{flex:0 0 auto;padding:1px 5px;border-radius:4px;background:var(--primary-soft);color:var(--primary-deep);font-size:10.5px;font-weight:700;font-variant-numeric:tabular-nums;white-space:nowrap}
+.snap-meta.is-empty{min-height:18px}
 .best-stats{display:flex;flex-direction:column;justify-content:space-between;padding-left:18px;padding-top:2px;border-left:1px solid var(--outline-soft)}
 .stat-row{display:flex;align-items:baseline;justify-content:space-between;gap:10px;padding:9px 0;border-bottom:1px solid var(--outline-soft)}
 .stat-row:last-child{border-bottom:0}
-.stat-k{font-size:18px;color:var(--muted);white-space:nowrap}
-.stat-v{font-size:24px;font-weight:600;color:var(--text);font-variant-numeric:tabular-nums;white-space:nowrap}
+.stat-k{font-size:15.5px;color:var(--muted);white-space:nowrap}
+.stat-v{font-size:21px;font-weight:600;color:var(--text);font-variant-numeric:tabular-nums;white-space:nowrap}
 
 /* ---------- candidates ---------- */
 .cand-panel{
@@ -177,21 +175,17 @@ body{
 }
 .cand-row.is-next .cand-rank b{background:var(--primary-soft);color:var(--primary-deep)}
 .cand-metric{display:flex;flex-direction:column;align-items:flex-start;gap:1px;min-width:0;text-align:left}
-.cand-metric b{font-size:30px;font-weight:600;white-space:nowrap;font-variant-numeric:tabular-nums}
+.cand-metric b{font-size:23px;font-weight:600;white-space:nowrap;font-variant-numeric:tabular-nums}
 .cand-metric .behind{font-size:14px;color:var(--faint);white-space:nowrap;font-variant-numeric:tabular-nums}
 .cand-deck{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:8px;min-width:0}
-.cand-face{min-width:0;display:flex;flex-direction:column;gap:4px}
-.cf-art{position:relative;width:100%;aspect-ratio:3/4;border-radius:var(--radius-sm);overflow:hidden;background:var(--surface-3)}
-.cf-art img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;display:block;z-index:1}
-.cf-art .ph{position:absolute;inset:0;display:grid;place-items:center;font-size:14px;font-weight:600;color:var(--faint);z-index:0}
-.cf-art .lead{position:absolute;left:3px;top:3px;z-index:2;padding:1px 4px;border-radius:4px;background:var(--primary);color:#fff;font-size:11px;font-weight:600}
-.cf-art .lv{position:absolute;left:3px;bottom:3px;z-index:2;padding:1px 4px;border-radius:4px;background:rgba(16,20,26,.72);color:#fff;font-size:11px;font-weight:600;font-variant-numeric:tabular-nums}
-.cf-art .rk{position:absolute;right:3px;bottom:3px;z-index:2;padding:1px 4px;border-radius:4px;background:var(--primary);color:#fff;font-size:11px;font-weight:600;font-variant-numeric:tabular-nums}
-.cf-art .sk{position:absolute;right:3px;top:3px;z-index:2;padding:1px 4px;border-radius:4px;background:rgba(16,20,26,.72);color:#fff;font-size:11px;font-weight:600;font-variant-numeric:tabular-nums}
-.cf-snap{position:relative;width:100%;aspect-ratio:16/9;border-radius:5px;overflow:hidden;background:var(--surface-2);display:grid;place-items:center}
-.cf-snap img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;z-index:1}
-.cf-snap .sr{position:absolute;right:3px;bottom:3px;z-index:2;padding:0 4px;border-radius:3px;background:rgba(16,20,26,.72);color:#fff;font-size:11px;font-weight:600;font-variant-numeric:tabular-nums;line-height:15px}
-.cf-snap.none span{font-size:11.5px;color:var(--faint)}
+.cand-face{min-width:0;display:flex;flex-direction:column;gap:3px}
+.cand-face .cf-thumb{--thumb-radius:var(--radius-sm)}
+.cand-face .cf-snap-thumb{--thumb-radius:5px}
+.cand-face .thumb-slot-empty{color:var(--faint);font-weight:600}
+.cf-meta,.cf-snap-meta{display:flex;align-items:center;justify-content:space-between;gap:3px;min-width:0;font-size:10px;font-weight:600;line-height:1.2;color:var(--muted);font-variant-numeric:tabular-nums}
+.cf-meta .card-id-tag,.cf-snap-meta .card-id-tag{font-size:10.5px}
+.cf-meta .sk-pill,.cf-snap-meta .sk-pill{font-size:9.5px;padding:0 4px}
+.thumb-sr-fallback{position:absolute;right:3px;bottom:3px;z-index:4;padding:0 4px;border-radius:3px;background:rgba(16,20,26,.72);color:#fff;font-size:10.5px;font-weight:600;line-height:14px}
 .cand-stat{font-size:24px;font-weight:600;text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums}
 .cand-stat.dim{color:var(--muted);font-weight:500}
 
@@ -202,20 +196,21 @@ body{
 .empty-text{font-size:16px;color:var(--muted);margin-top:4px}
 .footer{
   margin-top:18px;padding:12px 2px 0;border-top:1px solid var(--outline);
-  display:flex;align-items:flex-start;justify-content:space-between;gap:24px;
+  display:flex;align-items:flex-end;justify-content:space-between;gap:24px;
   font-size:13.5px;color:var(--faint);
 }
+.footer b{color:var(--muted);font-weight:600}
 .footer .attr{font-size:14px;color:var(--muted);font-weight:500}
 .footer .fine{margin-top:4px;font-size:13.5px}
 .footer .fine.warn{color:var(--warning-deep)}
 .footer .meta{text-align:right;white-space:nowrap;line-height:1.7;font-variant-numeric:tabular-nums}
+{% include "_thumb_styles.html" %}
 </style>
 </head>
 <body>
 <div class="page">
   <header class="page-head">
     <div class="head-main">
-      <div class="kicker">Our Notes · 组卡推荐</div>
       <h1 class="page-title">组卡结果</h1>
       <div class="page-sub">{{ pageSub }}</div>
     </div>
@@ -285,21 +280,61 @@ body{
     </div>
     <div class="best-deck">
       {% for member, snap in top.slots %}
+      {% set parsed = parse_member_meta(member.meta|default(''), member.level if member.level is defined else none, member.skill if member.skill is defined else (member.skillLevel if member.skillLevel is defined else (member.skill_level if member.skill_level is defined else none)), member.rank if member.rank is defined else none) %}
+      {% set m_frame = resolve_frame_icon('card', 'portrait', frame=member.frameIcon|default(member.frame_icon|default('')), rarity=member.rarity|default(none), rarity_label=member.rarityLabel|default(''), rarity_icon_uri=member.rarityIcon|default('')) %}
+      {% set m_rank = resolve_rank_icon('card', rank_uri=member.rankIcon|default(member.rank_icon|default('')), rank=parsed.rank) %}
+      {% set m_id = member.displayId|default(member.id|default(none)) %}
       <div class="member-card{% if member.leader %} leader{% endif %}">
-        <div class="member-art">
-          <span class="ph">{{ member.initial }}</span>
-          {% if member.art %}<img src="{{ member.art }}" alt="{{ member.name }}" loading="eager" onerror="this.style.display='none'">{% endif %}
-          {% if member.leader %}<span class="lead">队长</span>{% endif %}
-          {% if member.level is not none %}<span class="lv">Lv.{{ member.level }}</span>{% endif %}
-          {% if member.rank is not none %}<span class="rk">R{{ member.rank }}</span>{% endif %}
-          {% if member.skill is not none %}<span class="sk">Sk.{{ member.skill }}</span>{% endif %}
+        {% call card_thumb(
+            src=member.art|default(''),
+            fb=member.artFallback|default(member.art_fallback|default('')),
+            face_fb=member.faceFallback|default(member.face_fallback|default('')),
+            alt=member.name|default(''),
+            aspect='portrait',
+            cls='member-thumb',
+            fallback=member.initial|default('♪'),
+            frame=m_frame,
+            attr=member.typeIcon|default(''),
+            attr_label=member.typeLabel|default(''),
+            rank_icon_uri=m_rank,
+            level=parsed.level,
+            leader=member.leader|default(false),
+            leader_text='队长'
+        ) -%}
+          {% if not m_rank and member.rarityIcon %}{{ icon_el(member.rarityIcon, 'rarity-mark', member.rarityLabel|default('')) }}{% endif %}
+        {%- endcall %}
+        <div class="member-meta">
+          <span class="meta-left">{% if m_id is not none %}<span class="card-id-tag">#{{ m_id }}</span>{% endif %}</span>
+          <span class="meta-right">{% if parsed.skill is not none %}<span class="sk-pill">Sk{{ parsed.skill }}</span>{% endif %}</span>
         </div>
         {% if not snap or snap.id is none %}
-        <div class="member-snap"><span class="snap-empty">无支援</span></div>
+        {{ card_thumb(aspect='wide', cls='snap-thumb', compact=true, empty_text='无支援') }}
+        <div class="snap-meta is-empty"></div>
         {% else %}
-        <div class="member-snap" title="{{ snap.name }}">
-          {% if snap.art %}<img src="{{ snap.art }}" alt="{{ snap.name }}" loading="eager" onerror="this.style.display='none'">{% endif %}
-          {% if snap.rank is not none %}<span class="sr">R{{ snap.rank }}</span>{% endif %}
+        {% set s_parsed = parse_member_meta(snap.meta|default(''), snap.level if snap.level is defined else none, snap.skill if snap.skill is defined else (snap.skillLevel if snap.skillLevel is defined else none), snap.rank) %}
+        {% set s_frame = resolve_frame_icon('support', 'wide', frame=snap.frameIcon|default(snap.frame_icon|default('')), rarity=snap.rarity|default(none), rarity_label=snap.rarityLabel|default(''), rarity_icon_uri=snap.rarityIcon|default('')) %}
+        {% set s_rank = resolve_rank_icon('support', rank_uri=snap.rankIcon|default(snap.rank_icon|default('')), rank=s_parsed.rank) %}
+        {% set s_id = snap.displayId|default(snap.id) %}
+        {% call card_thumb(
+            src=snap.art|default(''),
+            fb=snap.artFallback|default(snap.art_fallback|default('')),
+            alt=snap.name|default(''),
+            aspect='wide',
+            cls='snap-thumb',
+            frame=s_frame,
+            attr=snap.typeIcon|default(''),
+            attr_label=snap.typeLabel|default(''),
+            rank_icon_uri=s_rank,
+            level=s_parsed.level,
+            compact=true,
+            title=snap.name|default('')
+        ) -%}
+          {% if s_parsed.rank is not none and not s_rank %}<span class="thumb-sr-fallback">R{{ s_parsed.rank }}</span>{% endif %}
+          {% if not s_frame and snap.rarityIcon %}{{ icon_el(snap.rarityIcon, 'rarity-mark', snap.rarityLabel|default('')) }}{% endif %}
+        {%- endcall %}
+        <div class="snap-meta">
+          <span class="meta-left">{% if s_id is not none %}<span class="card-id-tag">#{{ s_id }}</span>{% endif %}</span>
+          <span class="meta-right">{% if s_parsed.skill is not none %}<span class="sk-pill">Sk{{ s_parsed.skill }}</span>{% endif %}</span>
         </div>
         {% endif %}
       </div>
@@ -343,21 +378,59 @@ body{
       </div>
       <div class="cand-deck">
         {% for member, snap in team.slots %}
+        {% set parsed = parse_member_meta(member.meta|default(''), member.level if member.level is defined else none, member.skill if member.skill is defined else (member.skillLevel if member.skillLevel is defined else (member.skill_level if member.skill_level is defined else none)), member.rank if member.rank is defined else none) %}
+        {% set m_frame = resolve_frame_icon('card', 'square', frame=member.frameIcon|default(member.frame_icon|default('')), rarity=member.rarity|default(none), rarity_label=member.rarityLabel|default(''), rarity_icon_uri=member.rarityIcon|default('')) %}
+        {% set m_rank = resolve_rank_icon('card', rank_uri=member.rankIcon|default(member.rank_icon|default('')), rank=parsed.rank) %}
+        {% set m_id = member.displayId|default(member.id|default(none)) %}
         <div class="cand-face">
-          <div class="cf-art">
-            <span class="ph">{{ member.initial }}</span>
-            {% if member.art %}<img src="{{ member.art }}" alt="{{ member.name }}" loading="eager" onerror="this.style.display='none'">{% endif %}
-            {% if member.leader %}<span class="lead">队</span>{% endif %}
-            {% if member.level is not none %}<span class="lv">Lv.{{ member.level }}</span>{% endif %}
-            {% if member.rank is not none %}<span class="rk">R{{ member.rank }}</span>{% endif %}
-            {% if member.skill is not none %}<span class="sk">Sk.{{ member.skill }}</span>{% endif %}
+          {{ card_thumb(
+              src=member.art|default(''),
+              fb=member.artFallback|default(member.art_fallback|default('')),
+              face_fb=member.faceFallback|default(member.face_fallback|default('')),
+              alt=member.name|default(''),
+              aspect='square',
+              cls='cf-thumb',
+              fallback=member.initial|default('♪'),
+              frame=m_frame,
+              attr=member.typeIcon|default(''),
+              attr_label=member.typeLabel|default(''),
+              rank_icon_uri=m_rank,
+              level=parsed.level,
+              leader=member.leader|default(false),
+              leader_text='队',
+              compact=true,
+              art_top=true
+          ) }}
+          <div class="cf-meta">
+            <span class="meta-left">{% if m_id is not none %}<span class="card-id-tag">#{{ m_id }}</span>{% endif %}</span>
+            <span class="meta-right">{% if parsed.skill is not none %}<span class="sk-pill">Sk{{ parsed.skill }}</span>{% endif %}</span>
           </div>
           {% if not snap or snap.id is none %}
-          <div class="cf-snap none"><span>无支援</span></div>
+          {{ card_thumb(aspect='wide', cls='cf-snap-thumb', compact=true, empty_text='无支援') }}
           {% else %}
-          <div class="cf-snap" title="{{ snap.name }}">
-            {% if snap.art %}<img src="{{ snap.art }}" alt="{{ snap.name }}" loading="eager" onerror="this.style.display='none'">{% endif %}
-            {% if snap.rank is not none %}<span class="sr">R{{ snap.rank }}</span>{% endif %}
+          {% set s_parsed = parse_member_meta(snap.meta|default(''), snap.level if snap.level is defined else none, snap.skill if snap.skill is defined else (snap.skillLevel if snap.skillLevel is defined else none), snap.rank) %}
+          {% set s_frame = resolve_frame_icon('support', 'wide', frame=snap.frameIcon|default(snap.frame_icon|default('')), rarity=snap.rarity|default(none), rarity_label=snap.rarityLabel|default(''), rarity_icon_uri=snap.rarityIcon|default('')) %}
+          {% set s_rank = resolve_rank_icon('support', rank_uri=snap.rankIcon|default(snap.rank_icon|default('')), rank=s_parsed.rank) %}
+          {% set s_id = snap.displayId|default(snap.id) %}
+          {% call card_thumb(
+              src=snap.art|default(''),
+              fb=snap.artFallback|default(snap.art_fallback|default('')),
+              alt=snap.name|default(''),
+              aspect='wide',
+              cls='cf-snap-thumb',
+              frame=s_frame,
+              attr=snap.typeIcon|default(''),
+              attr_label=snap.typeLabel|default(''),
+              rank_icon_uri=s_rank,
+              level=s_parsed.level,
+              compact=true,
+              title=snap.name|default('')
+          ) -%}
+            {% if s_parsed.rank is not none and not s_rank %}<span class="thumb-sr-fallback">R{{ s_parsed.rank }}</span>{% endif %}
+          {%- endcall %}
+          <div class="cf-snap-meta">
+            <span class="meta-left">{% if s_id is not none %}<span class="card-id-tag">#{{ s_id }}</span>{% endif %}</span>
+            <span class="meta-right">{% if s_parsed.skill is not none %}<span class="sk-pill">Sk{{ s_parsed.skill }}</span>{% endif %}</span>
           </div>
           {% endif %}
         </div>
@@ -378,7 +451,7 @@ body{
       <div class="fine{% if note.warn %} warn{% endif %}">{{ note.text }}</div>
       {% endfor %}
     </div>
-    <div class="meta">{{ footerMeta }}{% if footerMeta %}<br>{% endif %}DT {{ dt }}</div>
+    <div class="meta"><b>HotaruBot</b> Designed by yonglanws</div>
   </footer>
 </div>
 </body>

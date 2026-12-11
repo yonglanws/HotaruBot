@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import math
 import os
 import random
 import re
@@ -40,12 +41,19 @@ from .bdon.calendar import (
     resolve_event_selector,
 )
 from .bdon.cloud import CloudClient, CloudError
-from .bdon.constants import (
+from .bdon.commands import (
     ART_COMMANDS,
+    COMMAND_ALIASES,
+    COMMAND_RE,
+    RANKING_SYNC_COMMANDS,
+    SYNC_COMMANDS,
+    SlotArgumentError,
+    parse_command,
+)
+from .bdon.constants import (
     BROWSE_KINDS,
     BROWSE_LIMIT,
     CHART_DIFFICULTY_WORDS,
-    COMMAND_ALIASES,
     DECK_SCALE,
     DECK_WIDTH,
     DEFAULT_ASSET_BASE,
@@ -65,11 +73,9 @@ from .bdon.constants import (
     PLUGIN_NAME,
     PROFILE_JPEG_QUALITY,
     PROFILE_WIDTH,
-    RANKING_SYNC_COMMANDS,
     REGION_ALIASES,
     REGIONS,
     SCRIPT_LABELS,
-    SYNC_COMMANDS,
     UNSUPPORTED_DIFFICULTY,
     UNSUPPORTED_DIFFICULTY_TEXT,
     list_columns,
@@ -98,7 +104,7 @@ from .bdon.gacha import (
     parse_sim_args,
     perform_draw,
 )
-from .bdon.help import RANKING_SYNC_USAGE, help_text, is_help_arg
+from .bdon.help import RANKING_SYNC_USAGE, help_groups, help_text, is_help_arg
 from .bdon.masterdata import MasterDataManager
 from .bdon.models import catalog_stats
 from .bdon.params import (
@@ -112,6 +118,7 @@ from .bdon.owner import Actor, SaveAccess, actor_from_event
 from .bdon.progression import build_band_rows, build_profile_overview
 from .bdon.profile import (
     DEFAULT_API_BASE,
+    PROFILE_CARD_SIZE,
     ScopedBindingStore,
     MoeNotesClient,
     ProfileBundle,
@@ -141,6 +148,8 @@ from .bdon.save import (
 from .bdon.search import Resolved, cap_items, public_id_overrides, resolve, unique_by_id
 
 PUBLIC_SEARCH_KINDS = {"card", "support", "song", "event"}
+MAX_PROFILE_CARDS = 5
+PROFILE_CARD_THUMB_SIZE = (360, 202)
 
 KIND_ACCENTS = {
     "song": "#4C9DF0",
@@ -157,7 +166,6 @@ KIND_ACCENTS = {
     "song_progress": "#3E53A8",
     "help": "#4C9DF0",
     "ranking": "#D9A441",
-    "ranking_history": "#D9A441",
 }
 
 CATALOG_SUBKINDS = {
@@ -207,32 +215,22 @@ CATALOG_SUBKINDS = {
 }
 
 
-def _build_command_pattern() -> re.Pattern[str]:
-    commands = sorted(
-        list(COMMAND_ALIASES)
-        + list(ART_COMMANDS)
-        + list(SYNC_COMMANDS)
-        + list(RANKING_SYNC_COMMANDS),
-        key=len,
-        reverse=True,
-    )
-    regions = sorted(REGION_ALIASES, key=len, reverse=True)
-    command_parts = [
-        rf"{re.escape(word)}(?![A-Za-z0-9_])"
-        if word[-1].isascii() and word[-1].isalnum()
-        else re.escape(word)
-        for word in commands
-    ]
-    command_words = "|".join(command_parts)
-    region_words = "|".join(re.escape(word) for word in regions)
-    return re.compile(
-        rf"(?i)^[/／!！]?\s*(?:(?P<region>{region_words})\s*)?"
-        rf"(?P<cmd>{command_words})(?P<args>[\s\S]*)$",
-        re.IGNORECASE,
-    )
+class BindingSlotError(RuntimeError):
+    """Raised when a user requests an account slot ``u1..uN`` that does not exist."""
 
-
-COMMAND_RE = _build_command_pattern()
+    def __init__(self, region: str, slot: int, total: int) -> None:
+        label = REGIONS[region].label if region in REGIONS else region
+        if total <= 0:
+            message = f"{label}当前还没有绑定任何账号，请先发送「绑定存档 资料ID」。"
+        else:
+            message = (
+                f"{label}当前只绑定了 {total} 个账号，没有 u{slot} 槽位；"
+                "可发送「绑定列表」查看已有槽位。"
+            )
+        super().__init__(message)
+        self.region = region
+        self.slot = slot
+        self.total = total
 
 # 0 covers the plugin's own transport timeout; 502/503/504 are what cloud
 # returns when the ranking history service is down or disabled.
@@ -309,6 +307,418 @@ def _ordered_ranking_rows(raw: Any) -> list[tuple[int, dict[str, Any]]]:
             if rank is not None and rank > 0:
                 rows.append((rank, row))
     return sorted(rows, key=lambda item: item[0])
+
+
+_CHART_PALETTE: tuple[str, ...] = (
+    "#0072C2",
+    "#D3487A",
+    "#006D38",
+    "#8F57B6",
+    "#D97706",
+    "#0891B2",
+    "#E11D48",
+    "#4F46E5",
+)
+_PRIORITY_CHART_RANKS: tuple[int, ...] = (1, 10, 50, 100, 300, 500, 1000, 5000, 10000, 50000)
+_HISTORY_STEP_LABELS: dict[str, str] = {"5m": "5 分钟", "1h": "1 小时", "1d": "1 天"}
+
+
+def _select_chart_ranks(ranks: list[int], limit: int = 6) -> list[int]:
+    """Pick up to ``limit`` representative ascending ranks for line charts."""
+    ordered = sorted({int(r) for r in ranks if int(r) > 0})
+    if len(ordered) <= limit:
+        return ordered
+    picked: list[int] = [r for r in _PRIORITY_CHART_RANKS if r in ordered]
+    if len(picked) > limit:
+        step = (len(picked) - 1) / max(1, limit - 1)
+        picked = [picked[round(i * step)] for i in range(limit)]
+    elif len(picked) < limit:
+        remaining = [r for r in ordered if r not in picked]
+        need = limit - len(picked)
+        if len(remaining) <= need:
+            picked.extend(remaining)
+        else:
+            step = (len(remaining) - 1) / max(1, need - 1) if need > 1 else 0.0
+            for i in range(need):
+                picked.append(remaining[round(i * step)])
+    return sorted(set(picked))[:limit]
+
+
+def _ranking_ts(value: Any) -> float | None:
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, (int, float)):
+        num = float(value)
+        return num if math.isfinite(num) and num > 0 else None
+    if isinstance(value, str):
+        text = value.strip()
+        if not text:
+            return None
+        try:
+            num = float(text)
+            return num if math.isfinite(num) and num > 0 else None
+        except ValueError:
+            try:
+                dt = datetime.fromisoformat(text.replace("Z", "+00:00"))
+                return dt.timestamp() if dt.timestamp() > 0 else None
+            except ValueError:
+                return None
+    return None
+
+
+def _format_compact_metric(value: float) -> str:
+    sign = "-" if value < 0 else ""
+    av = abs(value)
+    if av >= 100_000_000:
+        return f"{sign}{av / 100_000_000:.2f}亿"
+    if av >= 10_000:
+        wan = av / 10_000
+        if wan >= 100 or abs(wan - round(wan)) < 0.05:
+            return f"{sign}{int(round(wan)):,}万"
+        return f"{sign}{wan:.1f}万"
+    return f"{sign}{int(round(av)):,}"
+
+
+def _nice_ceil(value: float) -> float:
+    if value <= 0 or not math.isfinite(value):
+        return 100.0
+    exp = math.floor(math.log10(value))
+    base = 10.0 ** exp
+    frac = value / base
+    for mult in (1.0, 1.2, 1.5, 2.0, 2.5, 3.0, 4.0, 5.0, 6.0, 8.0, 10.0):
+        if frac <= mult + 1e-9:
+            return mult * base
+    return 10.0 * base
+
+
+def _monotone_cubic_svg_path(pts: list[tuple[float, float]]) -> str:
+    """Build a Fritsch-Carlson monotone cubic Bezier SVG path (zero overshoot)."""
+    n = len(pts)
+    if n == 0:
+        return ""
+    if n == 1:
+        return ""
+    if n == 2:
+        return f"M {pts[0][0]:.1f},{pts[0][1]:.1f} L {pts[1][0]:.1f},{pts[1][1]:.1f}"
+
+    dxs = [pts[i + 1][0] - pts[i][0] for i in range(n - 1)]
+    slopes = [
+        (pts[i + 1][1] - pts[i][1]) / dxs[i] if dxs[i] > 1e-9 else 0.0
+        for i in range(n - 1)
+    ]
+    tangents = [0.0] * n
+    tangents[0] = slopes[0]
+    tangents[-1] = slopes[-1]
+    for i in range(1, n - 1):
+        if slopes[i - 1] * slopes[i] <= 0:
+            tangents[i] = 0.0
+        else:
+            tangents[i] = 0.5 * (slopes[i - 1] + slopes[i])
+    for i in range(n - 1):
+        dk = slopes[i]
+        if abs(dk) < 1e-12:
+            tangents[i] = 0.0
+            tangents[i + 1] = 0.0
+            continue
+        ak = tangents[i] / dk
+        bk = tangents[i + 1] / dk
+        sq = ak * ak + bk * bk
+        if sq > 9.0:
+            tau = 3.0 / math.sqrt(sq)
+            tangents[i] = tau * ak * dk
+            tangents[i + 1] = tau * bk * dk
+
+    parts = [f"M {pts[0][0]:.1f},{pts[0][1]:.1f}"]
+    for i in range(n - 1):
+        dx = dxs[i] / 3.0
+        x0, y0 = pts[i]
+        x1, y1 = pts[i + 1]
+        cx1 = x0 + dx
+        cy1 = y0 + tangents[i] * dx
+        cx2 = x1 - dx
+        cy2 = y1 - tangents[i + 1] * dx
+        parts.append(f"C {cx1:.1f},{cy1:.1f} {cx2:.1f},{cy2:.1f} {x1:.1f},{y1:.1f}")
+    return " ".join(parts)
+
+
+def _format_axis_time(seconds: float, tz_name: str, *, include_date: bool) -> str:
+    dt = datetime.fromtimestamp(seconds, tz=timezone.utc).astimezone(ZoneInfo(tz_name))
+    return dt.strftime("%m-%d %H:%M" if include_date else "%H:%M")
+
+
+def _render_smooth_svg_chart(
+    series_list: list[tuple[int, str, list[tuple[float, int]]]],
+    gaps: list[tuple[float, float]],
+    tz_name: str,
+    t_min: float,
+    t_max: float,
+    *,
+    title: str,
+    subtitle: str,
+    empty_text: str,
+    width: int = 1000,
+    height: int = 250,
+    unit_suffix: str = "",
+) -> dict[str, Any]:
+    pad_l, pad_r, pad_t, pad_b = 88, 24, 16, 36
+    plot_w = width - pad_l - pad_r
+    plot_h = height - pad_t - pad_b
+    non_empty = [(r, c, pts) for r, c, pts in series_list if pts]
+    if not non_empty:
+        return {
+            "title": title,
+            "subtitle": subtitle,
+            "empty_text": empty_text,
+            "width": width,
+            "height": height,
+            "pad_l": pad_l,
+            "pad_r": pad_r,
+            "pad_t": pad_t,
+            "plot_h": plot_h,
+            "gaps": [],
+            "y_ticks": [],
+            "x_ticks": [],
+            "curves": [],
+        }
+
+    lo_t, hi_t = t_min, t_max
+    if hi_t <= lo_t:
+        lo_t -= 1800.0
+        hi_t += 1800.0
+    t_span = hi_t - lo_t
+
+    all_vals = [v for _, _, pts in non_empty for _, v in pts]
+    v_min = min(all_vals)
+    v_max = max(all_vals)
+    if v_min >= 0:
+        y_min = 0.0
+        y_max = _nice_ceil(max(v_max * 1.08, 10.0))
+    else:
+        y_min = -_nice_ceil(max(abs(v_min) * 1.08, 10.0))
+        y_max = _nice_ceil(max(v_max * 1.08, 10.0)) if v_max > 0 else 0.0
+    y_span = max(1.0, y_max - y_min)
+
+    def to_x(t_val: float) -> float:
+        return pad_l + ((t_val - lo_t) / t_span) * plot_w
+
+    def to_y(val: float) -> float:
+        return pad_t + plot_h - ((val - y_min) / y_span) * plot_h
+
+    y_zero = to_y(0.0 if y_min <= 0 <= y_max else y_min)
+    y_ticks = []
+    for i in range(5):
+        val = y_min + y_span * i / 4.0
+        y_ticks.append(
+            {
+                "y": round(to_y(val), 1),
+                "label": _format_compact_metric(val) + unit_suffix,
+            }
+        )
+
+    multi_day = t_span > 86400
+    x_ticks = []
+    for i in range(5):
+        tv = lo_t + t_span * i / 4.0
+        anchor = "start" if i == 0 else ("end" if i == 4 else "middle")
+        x_ticks.append(
+            {
+                "x": round(to_x(tv), 1),
+                "anchor": anchor,
+                "label": _format_axis_time(tv, tz_name, include_date=multi_day or i in (0, 4)),
+            }
+        )
+
+    gap_rects = []
+    for g0, g1 in gaps:
+        cg0, cg1 = max(lo_t, g0), min(hi_t, g1)
+        if cg1 > cg0:
+            x0, x1 = to_x(cg0), to_x(cg1)
+            gap_rects.append({"x": round(x0, 1), "w": round(max(2.0, x1 - x0), 1)})
+
+    show_area = len(non_empty) <= 4
+    curves = []
+    for rank, color, pts in non_empty:
+        intervals = sorted(t1 - t0 for (t0, _), (t1, _) in zip(pts, pts[1:]) if t1 > t0)
+        med_dt = intervals[len(intervals) // 2] if len(intervals) >= 3 else 0.0
+        split_threshold = max(med_dt * 3.5, 7200.0) if med_dt > 0 else 0.0
+
+        chunks: list[list[tuple[float, int]]] = [[pts[0]]]
+        for prev_pt, cur_pt in zip(pts, pts[1:]):
+            t0, _ = prev_pt
+            t1, _ = cur_pt
+            crosses_gap = any(g0 < t1 and g1 > t0 and (g1 - g0) > max(med_dt * 1.5, 3600.0) for g0, g1 in gaps)
+            too_wide = split_threshold > 0 and (t1 - t0) > split_threshold
+            if crosses_gap or too_wide:
+                chunks.append([cur_pt])
+            else:
+                chunks[-1].append(cur_pt)
+
+        segments = []
+        dots = []
+        for chunk in chunks:
+            pts_px = [(to_x(t), to_y(float(v))) for t, v in chunk]
+            if len(pts_px) == 1:
+                dots.append({"cx": round(pts_px[0][0], 1), "cy": round(pts_px[0][1], 1)})
+                continue
+            path_d = _monotone_cubic_svg_path(pts_px)
+            area_d = ""
+            if show_area and path_d:
+                area_d = f"{path_d} L {pts_px[-1][0]:.1f},{y_zero:.1f} L {pts_px[0][0]:.1f},{y_zero:.1f} Z"
+            segments.append({"path_d": path_d, "area_d": area_d})
+
+        last_t, last_v = pts[-1]
+        end_dot = {"cx": round(to_x(last_t), 1), "cy": round(to_y(float(last_v)), 1)}
+        curves.append(
+            {
+                "rank": rank,
+                "color": color,
+                "latest_label": _format_compact_metric(float(last_v)) + unit_suffix,
+                "segments": segments,
+                "dots": dots,
+                "end_dot": end_dot,
+            }
+        )
+
+    return {
+        "title": title,
+        "subtitle": subtitle,
+        "empty_text": empty_text,
+        "width": width,
+        "height": height,
+        "pad_l": pad_l,
+        "pad_r": pad_r,
+        "pad_t": pad_t,
+        "plot_h": plot_h,
+        "gaps": gap_rects,
+        "y_ticks": y_ticks,
+        "x_ticks": x_ticks,
+        "curves": curves,
+    }
+
+
+def _build_ranking_history_view(
+    data: dict[str, Any],
+    tz_name: str,
+    step: str,
+    *,
+    max_curves: int = 6,
+    score_height: int = 260,
+    speed_height: int = 230,
+) -> dict[str, Any]:
+    raw_series = _ordered_ranking_rows(data.get("series"))
+    parsed_by_rank: list[tuple[int, list[tuple[float, int]]]] = []
+    for rank, item in raw_series:
+        pts_map: dict[float, int] = {}
+        for pt in item.get("points") if isinstance(item.get("points"), list) else []:
+            if not isinstance(pt, dict):
+                continue
+            ts = _ranking_ts(pt.get("t") if pt.get("t") is not None else (pt.get("sampledAt") or pt.get("ts")))
+            score = _ranking_int(pt.get("score"))
+            if ts is not None and score is not None:
+                pts_map[ts] = score
+        pts = sorted(pts_map.items(), key=lambda pair: pair[0])
+        parsed_by_rank.append((rank, pts))
+
+    non_empty_ranks = [rank for rank, pts in parsed_by_rank if pts]
+    plotted_ranks = _select_chart_ranks(non_empty_ranks, limit=max_curves)
+    color_map = {
+        rank: _CHART_PALETTE[idx % len(_CHART_PALETTE)]
+        for idx, rank in enumerate(plotted_ranks)
+    }
+
+    gaps: list[tuple[float, float]] = []
+    for gap in data.get("gaps") if isinstance(data.get("gaps"), list) else []:
+        if not isinstance(gap, dict):
+            continue
+        g0 = _ranking_ts(gap.get("from") if gap.get("from") is not None else gap.get("start"))
+        g1 = _ranking_ts(gap.get("to") if gap.get("to") is not None else gap.get("end"))
+        if g0 is not None and g1 is not None and g1 > g0:
+            gaps.append((g0, g1))
+
+    all_ts = [t for _, pts in parsed_by_rank for t, _ in pts]
+    t_min = min(all_ts) if all_ts else 0.0
+    t_max = max(all_ts) if all_ts else 0.0
+
+    score_series: list[tuple[int, str, list[tuple[float, int]]]] = []
+    speed_series: list[tuple[int, str, list[tuple[float, int]]]] = []
+    summary_rows: list[dict[str, Any]] = []
+
+    for rank, pts in parsed_by_rank[:LIST_ITEM_LIMIT]:
+        color = color_map.get(rank, "")
+        spd_pts = [
+            (t1, round((s1 - s0) * 3600 / (t1 - t0)))
+            for (t0, s0), (t1, s1) in zip(pts, pts[1:])
+            if t1 > t0
+        ]
+        if rank in color_map:
+            score_series.append((rank, color, pts))
+            if spd_pts:
+                speed_series.append((rank, color, spd_pts))
+
+        if not pts:
+            summary_rows.append({"rank": rank, "color": color, "missing": True, "point_count": 0})
+            continue
+        start_score = pts[0][1]
+        end_score = pts[-1][1]
+        change = end_score - start_score
+        total_dt = pts[-1][0] - pts[0][0]
+        avg_speed = round(change * 3600 / total_dt) if total_dt > 0 else None
+        latest_speed = spd_pts[-1][1] if spd_pts else None
+        summary_rows.append(
+            {
+                "rank": rank,
+                "color": color,
+                "missing": False,
+                "point_count": len(pts),
+                "start_score": start_score,
+                "end_score": end_score,
+                "change": change,
+                "change_label": f"{change:+,}",
+                "avg_speed": avg_speed,
+                "avg_speed_label": f"{avg_speed:+,}/h" if avg_speed is not None else "",
+                "latest_speed": latest_speed,
+                "latest_speed_label": f"{latest_speed:+,}/h" if latest_speed is not None else "",
+            }
+        )
+
+    step_label = _HISTORY_STEP_LABELS.get(step, step)
+    score_chart = _render_smooth_svg_chart(
+        score_series,
+        gaps,
+        tz_name,
+        t_min,
+        t_max,
+        title="点数走势",
+        subtitle=f"时间轴累计点数 · 粒度 {step_label}",
+        empty_text="暂无足够的历史点数采样数据",
+        height=score_height,
+    )
+    speed_chart = _render_smooth_svg_chart(
+        speed_series,
+        gaps,
+        tz_name,
+        t_min,
+        t_max,
+        title="时速 / 增量走势",
+        subtitle="按间隔折算每小时增量 (pt/h)",
+        empty_text="需要至少 2 个采样点才可计算时速变化曲线",
+        height=speed_height,
+        unit_suffix="/h",
+    )
+
+    span_label = ""
+    if t_min > 0 and t_max > 0:
+        span_label = (
+            f"{_format_axis_time(t_min, tz_name, include_date=True)}"
+            f" ~ {_format_axis_time(t_max, tz_name, include_date=True)}"
+        )
+    return {
+        "score_chart": score_chart,
+        "speed_chart": speed_chart,
+        "rows": summary_rows,
+        "row_total": len(parsed_by_rank),
+        "span_label": span_label,
+    }
 
 
 def _data_dir(plugin_name: str) -> Path:
@@ -412,6 +822,8 @@ class BdonPlugin(Star):
         self._profile_bundles: OrderedDict[tuple[str, str, int | None], ProfileBundle] = OrderedDict()
         self._save_summaries: OrderedDict[tuple[int, Actor, SaveAccess, str], SaveSummary] = OrderedDict()
         self._profile_cooldowns: dict[str, float] = {}
+        self._user_default_regions: dict[str, str] = {}
+        self._legacy_binding_notified: set[str] = set()
 
         sources = self.config.get("data_source_bases") or list(DEFAULT_DATA_SOURCES)
         if not isinstance(sources, list):
@@ -500,10 +912,16 @@ class BdonPlugin(Star):
 
     # -- lifecycle -------------------------------------------------------------
     async def initialize(self) -> None:
-        try:
-            await self.binding_store.migrate()
-        except (OSError, ValueError):
-            logger.warning("[bdon] public bookmark migration failed; explicit profile queries remain available")
+        if self._get_cloud_client() is None:
+            try:
+                await self.binding_store.migrate()
+            except (OSError, ValueError):
+                logger.warning("[bdon] public bookmark migration failed; explicit profile queries remain available")
+        elif self.binding_store.path.is_file():
+            logger.info(
+                "[bdon] cloud_base configured; keeping legacy %s read-only for user migration guidance",
+                self.binding_store.path.name,
+            )
         if self._metrics_exporter is not None:
             port = _as_int(self.config.get("render_metrics_port"), DEFAULT_METRICS_PORT)
             try:
@@ -579,6 +997,8 @@ class BdonPlugin(Star):
         self._profile_bundles.clear()
         self._save_summaries.clear()
         self._profile_cooldowns.clear()
+        self._user_default_regions.clear()
+        self._legacy_binding_notified.clear()
         clear_card_uri_cache()
         _bdon_aliases.clear_cache()
         _bdon_icons.clear_cache()
@@ -638,79 +1058,135 @@ class BdonPlugin(Star):
             except Exception:  # noqa: BLE001 - the polling loop must survive
                 logger.exception("[bdon] periodic change check failed")
 
+    async def _resolve_user_default_region(self, event: AstrMessageEvent) -> str:
+        """Returns the user's cloud ``defaultRegion`` preference if configured."""
+        cloud = self._get_cloud_client()
+        if cloud is None:
+            return ""
+        actor = actor_from_event(event)
+        if actor is None:
+            return ""
+        cached = self._user_default_regions.get(actor.storage_key)
+        if cached is not None:
+            return cached
+        getter = getattr(cloud, "get_preferences", None)
+        if not callable(getter):
+            return ""
+        try:
+            pref = str(await getter(actor.platform, actor.sender, actor=actor) or "").strip().lower()
+        except Exception:  # noqa: BLE001 - preferences must never block queries
+            return ""
+        if pref not in REGIONS:
+            pref = ""
+        self._user_default_regions[actor.storage_key] = pref
+        return pref
+
+    async def _resolve_effective_region(
+        self, event: AstrMessageEvent, region_prefix: str
+    ) -> tuple[str, str]:
+        """Priority: explicit prefix > user default region > plugin global default."""
+        if region_prefix:
+            return resolve_region(region_prefix)
+        user_default = await self._resolve_user_default_region(event)
+        if user_default in REGIONS:
+            if user_default == "tw":
+                return "tw", "simplified"
+            return resolve_region(user_default)
+        plugin_default = str(self.config.get("default_region") or "").strip().lower()
+        if plugin_default in REGION_ALIASES:
+            return resolve_region(plugin_default)
+        return resolve_region("")
+
     # -- command entry ---------------------------------------------------------
     @filter.regex(COMMAND_RE.pattern)
     async def on_bdon_message(self, event: AstrMessageEvent):
         text = event.get_message_str().strip()
-        match = COMMAND_RE.match(text)
-        if not match:
+        try:
+            parsed = parse_command(text, pattern=COMMAND_RE, help_checker=is_help_arg)
+        except SlotArgumentError as exc:
+            event.stop_event()
+            yield event.plain_result(str(exc))
             return
-        raw_command = match.group("cmd") or ""
-        region_prefix = (match.group("region") or "").strip()
-        args = (match.group("args") or "").strip()
+        if parsed is None:
+            return
 
-        if raw_command.lower() in {word.lower() for word in SYNC_COMMANDS}:
+        raw_command = parsed.raw_command
+        region_prefix = parsed.region_prefix
+        args = parsed.args
+        account_slot = parsed.account_slot
+
+        if parsed.is_sync:
             event.stop_event()
             async for result in self._handle_sync(event):
                 yield result
             return
 
-        if raw_command.lower() in {word.lower() for word in RANKING_SYNC_COMMANDS}:
+        if parsed.is_ranking_sync:
             event.stop_event()
             async for result in self._handle_ranking_sync(event, region_prefix, args):
                 yield result
             return
 
-        kind = COMMAND_ALIASES.get(raw_command) or COMMAND_ALIASES.get(
-            raw_command.lower()
-        )
-        art_kind = ART_COMMANDS.get(raw_command.lower())
-        if kind is None and art_kind is None:
-            return
-        # A bare "图鉴" is too easy to collide with other plugins; require a
-        # region prefix for it.
-        if not region_prefix and raw_command.lower() in {
-            "图鉴",
-            "圖鑑",
-        }:
-            return
-
-        region, script = resolve_region(region_prefix)
+        kind = None if parsed.spec.is_art else parsed.spec.kind
+        art_kind = parsed.spec.kind if parsed.spec.is_art else None
         event.stop_event()
 
         # "<指令> help" answers in plain text before any data is loaded, so it
         # works before the first sync and in clients that cannot show images.
-        if is_help_arg(args):
+        if parsed.is_help:
             help_kind = kind or art_kind
             body = help_text(help_kind or "", _display_prefix(region_prefix))
             if body:
                 yield event.plain_result(body)
                 return
 
+        region, script = await self._resolve_effective_region(event, region_prefix)
+
+        if kind == "default_region":
+            async for result in self._handle_default_region(
+                event, region, region_prefix, args
+            ):
+                yield result
+            return
+
+        if kind == "list_bindings":
+            async for result in self._handle_list_bindings(
+                event, region, region_prefix
+            ):
+                yield result
+            return
+
+        if kind == "switch_binding":
+            async for result in self._handle_switch_binding(
+                event, region, region_prefix, args, account_slot
+            ):
+                yield result
+            return
+
         # Save bindings only touch the binding store / cloud; they must work
         # even when MasterData has not been synced yet.
         if kind in {"bind_save", "unbind_save"}:
             async for result in self._handle_binding(
-                event, region, region_prefix, kind, args
+                event, region, region_prefix, kind, args, account_slot=account_slot
             ):
                 yield result
             return
 
         if kind == "import_save":
             async for result in self._handle_import_save(
-                event, region, region_prefix
+                event, region, region_prefix, account_slot=account_slot
             ):
                 yield result
             return
 
         if kind == "profile_card_raw":
             async for result in self._handle_profile_card_raw(
-                event, region, region_prefix, args
+                event, region, region_prefix, args, account_slot=account_slot
             ):
                 yield result
             return
 
-        if kind in {"ranking", "ranking_history", "announcements", "event_deck"}:
+        if kind in {"ranking", "announcements", "event_deck"}:
             async for result in self._handle_cloud_query(
                 event, region, region_prefix, kind, args, script=script
             ):
@@ -719,7 +1195,7 @@ class BdonPlugin(Star):
 
         if kind in {"deck", "deck_challenge", "deck_power", "deck_songs", "deck_events", "deck_result"}:
             async for result in self._handle_deck_command(
-                event, region, script, region_prefix, kind, args
+                event, region, script, region_prefix, kind, args, account_slot=account_slot
             ):
                 yield result
             return
@@ -773,7 +1249,7 @@ class BdonPlugin(Star):
 
         if kind in {"profile", "song_progress"}:
             async for result in self._handle_profile_command(
-                event, region, script, region_prefix, dataset, kind, args
+                event, region, script, region_prefix, dataset, kind, args, account_slot=account_slot
             ):
                 yield result
             return
@@ -1659,19 +2135,51 @@ class BdonPlugin(Star):
         )
 
     @staticmethod
-    def _profile_error_text(exc: ProfileError | CloudError) -> str:
+    def _format_request_ref(exc: Any) -> str:
+        req_id = str(getattr(exc, "request_id", "") or "").strip()
+        return f"（追踪码：{req_id[-8:]}）" if req_id else ""
+
+    @classmethod
+    def _shared_cloud_error_text(cls, exc: CloudError) -> str | None:
+        """Maps proof/verifier/binding-limit machine codes uniformly across handlers."""
+        ref = cls._format_request_ref(exc)
+        if exc.code in {"proof_required", "binding_scope_required"}:
+            return (
+                "无法核验当前用户与存档的归属（403 proof_required）："
+                "请先用同一 StarMoe 通行证在 bdon.moe/account 完成存档授权并绑定对应账号。"
+                f"{ref}"
+            )
+        if exc.code == "owner_verifier_unavailable":
+            return (
+                "存档归属核验服务暂不可用（503 owner_verifier_unavailable）："
+                "当前部署未启用或无法连接归属核验服务，导入存档、私有进度与组卡已安全拒绝，"
+                f"请联系管理员检查归属核验配置或稍后重试。{ref}"
+            )
+        if exc.code == "binding_limit_exceeded":
+            return (
+                "该区服绑定数量已达上限（binding_limit_exceeded），"
+                f"请先使用「解绑存档」移除不需要的账号槽位后再绑定。{ref}"
+            )
+        return None
+
+    @classmethod
+    def _profile_error_text(cls, exc: ProfileError | CloudError) -> str:
         if exc.not_found:
             return "没有找到该玩家，或对方未公开资料。"
         if isinstance(exc, CloudError):
+            shared = cls._shared_cloud_error_text(exc)
+            if shared:
+                return shared
+            ref = cls._format_request_ref(exc)
             if exc.status in {401, 403}:
-                return "ournotes-cloud 鉴权失败，请管理员检查 cloud_api_key。"
+                return f"ournotes-cloud 鉴权失败，请管理员检查 cloud_api_key。{ref}"
             if exc.rate_limited:
-                return f"请求过于频繁，请 {exc.retry_after or 60} 秒后重试。"
+                return f"请求过于频繁，请 {exc.retry_after or 60} 秒后重试。{ref}"
             if exc.status == 503:
-                return f"上游服务暂时不可用：{exc}"
+                return f"上游服务暂时不可用：{exc}{ref}"
             if exc.status == 0:
-                return f"无法连接 ournotes-cloud：{exc}"
-            return f"查询玩家资料失败：{exc}"
+                return f"无法连接 ournotes-cloud：{exc}{ref}"
+            return f"查询玩家资料失败：{exc}{ref}"
         if exc.status == 401:
             return "Open Platform Secret 无效，请管理员检查插件配置。"
         if exc.status == 403:
@@ -1680,23 +2188,26 @@ class BdonPlugin(Star):
             return f"Open Platform 限流，请 {exc.retry_after or 60} 秒后重试。"
         return f"查询玩家资料失败：{exc}"
 
-    @staticmethod
-    def _save_profile_error_text(exc: ProfileError | CloudError) -> str:
-        if isinstance(exc, CloudError) and exc.code in {"proof_required", "binding_scope_required"}:
-            return "无法核验聊天用户与存档的归属；请在私聊核验后再试。目前仅可查公开资料。"
+    @classmethod
+    def _save_profile_error_text(cls, exc: ProfileError | CloudError) -> str:
+        if isinstance(exc, CloudError):
+            shared = cls._shared_cloud_error_text(exc)
+            if shared:
+                return shared
+        ref = cls._format_request_ref(exc)
         if exc.rate_limited:
-            return f"请求过于频繁，请 {exc.retry_after or 60} 秒后重试。"
+            return f"请求过于频繁，请 {exc.retry_after or 60} 秒后重试。{ref}"
         if exc.status in {408, 504} or getattr(exc, "code", "") == "timeout":
-            return "存档服务暂时超时，请稍后重试。"
+            return f"存档服务暂时超时，请稍后重试。{ref}"
         if exc.not_found:
-            return "暂未取得可用存档，请在私聊检查授权和导入状态。"
+            return f"暂未取得可用存档，请在私聊检查授权和导入状态。{ref}"
         if exc.status == 409:
-            return "绑定或存档已变更，请重新查询。"
+            return f"绑定或存档已变更，请重新查询。{ref}"
         if exc.status in {401, 403}:
-            return "存档服务未授权，请在私聊核对授权，或联系管理员。"
+            return f"存档服务未授权，请在 bdon.moe 账号页核对存档授权，或联系管理员。{ref}"
         if exc.status == 413:
-            return "存档超过大小上限。"
-        return "存档服务暂不可用，请稍后重试。"
+            return f"存档超过大小上限。{ref}"
+        return f"存档服务暂不可用，请稍后重试。{ref}"
 
     @staticmethod
     def _proof_required() -> CloudError:
@@ -1713,19 +2224,23 @@ class BdonPlugin(Star):
             raise self._proof_required()
         return access
 
-    @staticmethod
-    def _cloud_error_text(exc: CloudError) -> str:
+    @classmethod
+    def _cloud_error_text(cls, exc: CloudError) -> str:
+        shared = cls._shared_cloud_error_text(exc)
+        if shared:
+            return shared
+        ref = cls._format_request_ref(exc)
         if exc.status == 404:
-            return "没有找到目标数据或玩家未公开资料。"
+            return f"没有找到目标数据或玩家未公开资料。{ref}"
         if exc.status in {401, 403}:
-            return "ournotes-cloud 鉴权失败，请管理员检查 cloud_api_key。"
+            return f"ournotes-cloud 鉴权失败，请管理员检查 cloud_api_key。{ref}"
         if exc.status == 429:
-            return "查询过于频繁，请稍后重试。"
+            return f"查询过于频繁，请稍后重试。{ref}"
         if exc.status == 503:
-            return f"上游暂时不可用：{exc}"
+            return f"上游暂时不可用：{exc}{ref}"
         if exc.status == 0:
-            return f"无法连接 ournotes-cloud：{exc}"
-        return f"查询失败：{exc}"
+            return f"无法连接 ournotes-cloud：{exc}{ref}"
+        return f"查询失败：{exc}{ref}"
 
     async def _invite_link(self) -> str:
         cloud = self._get_cloud_client()
@@ -1738,33 +2253,139 @@ class BdonPlugin(Star):
                 pass
         client_id = str(self.config.get("moenotes_client_id") or "").strip()
         if client_id:
-            base = str(self.config.get("invite_base") or "https://bdon.moe/open-platform").rstrip("/")
+            base = str(self.config.get("invite_base") or "https://bdon.moe/account").rstrip("/")
             return f"{base}?invite={quote(client_id, safe='')}"
         return "https://bdon.moe/account"
+
+    @staticmethod
+    def _sort_region_bindings(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        def sort_key(item: tuple[int, dict[str, Any]]) -> tuple[int, int, int]:
+            idx, row = item
+            slot_order = row.get("slotOrder")
+            bid = row.get("id")
+            return (
+                slot_order if isinstance(slot_order, int) and slot_order > 0 else idx + 1,
+                bid if isinstance(bid, int) and bid > 0 else idx + 1,
+                idx,
+            )
+
+        return [row for _, row in sorted(enumerate(rows), key=sort_key)]
+
+    async def _fetch_cloud_bindings(
+        self,
+        event: AstrMessageEvent,
+        cloud: Any,
+        preferred_region: str | None = None,
+    ) -> tuple[list[dict[str, Any]], str]:
+        actor = actor_from_event(event)
+        if actor is None:
+            return [], ""
+        with_prefs = getattr(cloud, "list_bindings_with_preferences", None)
+        if callable(with_prefs):
+            rows, default_region = await with_prefs(
+                actor.platform, actor.sender, actor=actor, region=preferred_region
+            )
+        else:
+            rows = await cloud.list_bindings(
+                actor.platform, actor.sender, actor=actor, region=preferred_region
+            )
+            default_region = ""
+        if default_region in REGIONS or (preferred_region is None and callable(with_prefs)):
+            self._user_default_regions[actor.storage_key] = default_region if default_region in REGIONS else ""
+        return rows, default_region
+
+    @classmethod
+    def _select_cloud_binding_row(
+        cls,
+        bindings: list[dict[str, Any]],
+        preferred_region: str | None = None,
+        *,
+        slot: int | None = None,
+        preferred_default_region: str | None = None,
+    ) -> dict[str, Any] | None:
+        if preferred_region:
+            region_rows = [row for row in bindings if row.get("region") == preferred_region]
+            target_region = preferred_region
+        else:
+            order: list[str] = []
+            for candidate in (preferred_default_region, "tw", "jp", "en", "kr"):
+                if candidate and candidate in REGIONS and candidate not in order:
+                    order.append(candidate)
+            target_region = next(
+                (r for r in order if any(row.get("region") == r for row in bindings)),
+                order[0] if order else "tw",
+            )
+            region_rows = [row for row in bindings if row.get("region") == target_region]
+
+        if not region_rows:
+            if slot is not None:
+                raise BindingSlotError(target_region, slot, 0)
+            return None
+
+        ordered = cls._sort_region_bindings(region_rows)
+        if slot is not None:
+            if slot <= 0 or slot > len(ordered):
+                raise BindingSlotError(target_region, slot, len(ordered))
+            return ordered[slot - 1]
+        return next((row for row in ordered if row.get("isPrimary") is True), ordered[0])
 
     async def _resolve_cloud_binding(
         self,
         event: AstrMessageEvent,
-        cloud: CloudClient,
+        cloud: Any,
         preferred_region: str | None = None,
+        *,
+        slot: int | None = None,
+        preferred_default_region: str | None = None,
     ) -> dict[str, Any] | None:
         actor = actor_from_event(event)
         if actor is None:
             return None
-        bindings = await cloud.list_bindings(
-            actor.platform, actor.sender, actor=actor, region=preferred_region
+        bindings, fetched_default = await self._fetch_cloud_bindings(event, cloud, preferred_region)
+        effective_default = preferred_default_region or (
+            fetched_default if fetched_default in REGIONS else self._user_default_regions.get(actor.storage_key, "")
         )
-        order = (preferred_region,) if preferred_region else ("tw", "jp", "en", "kr")
-        return next((row for r in order for row in bindings if row.get("region") == r), None)
+        return self._select_cloud_binding_row(
+            bindings,
+            preferred_region,
+            slot=slot,
+            preferred_default_region=effective_default or None,
+        )
+
+    async def _resolve_cloud_binding_slot(
+        self,
+        event: AstrMessageEvent,
+        cloud: Any,
+        preferred_region: str | None = None,
+        *,
+        slot: int | None = None,
+        preferred_default_region: str | None = None,
+    ) -> dict[str, Any] | None:
+        # Preserve compatibility with tests that monkeypatch a 3-arg _resolve_cloud_binding.
+        if "_resolve_cloud_binding" in self.__dict__:
+            return await self._resolve_cloud_binding(event, cloud, preferred_region)
+        return await self._resolve_cloud_binding(
+            event,
+            cloud,
+            preferred_region,
+            slot=slot,
+            preferred_default_region=preferred_default_region,
+        )
 
     async def _resolve_user_binding(
         self,
         event: AstrMessageEvent,
         client: CloudClient | MoeNotesClient,
         preferred_region: str | None = None,
+        *,
+        slot: int | None = None,
+        preferred_default_region: str | None = None,
     ) -> tuple[SaveBinding | None, int | None]:
         if client is self._get_cloud_client():
-            row = await self._resolve_cloud_binding(event, client, preferred_region)
+            row = await self._resolve_cloud_binding_slot(
+                event, client, preferred_region,
+                slot=slot, preferred_default_region=preferred_default_region,
+            )
             if not row:
                 return None, None
             region = str(row.get("region") or "")
@@ -1775,10 +2396,261 @@ class BdonPlugin(Star):
             binding_id = row.get("id")
             return binding, binding_id if type(binding_id) is int and binding_id > 0 else None
         actor = actor_from_event(event)
+        if not actor:
+            return None, None
         try:
-            return (await self.binding_store.get(actor, preferred_region), None) if actor else (None, None)
+            existing = await self.binding_store.get(actor, preferred_region)
         except (ValueError, OSError) as exc:
             raise CloudError("本地资料绑定不可用，请使用资料 ID 直接查询", code="binding_store") from exc
+        if slot is not None:
+            if existing is None:
+                raise BindingSlotError(preferred_region or "tw", slot, 0)
+            if slot != 1:
+                raise BindingSlotError(existing.region, slot, 1)
+        return existing, None
+
+    async def _legacy_migration_notice(
+        self,
+        actor: Actor | None,
+        cloud_bindings: list[dict[str, Any]] | None = None,
+    ) -> str:
+        """One-time read-only migration notice when legacy ``profile_bindings_v2.json`` exists."""
+        if self._get_cloud_client() is None or actor is None:
+            return ""
+        if actor.storage_key in self._legacy_binding_notified:
+            return ""
+        if not self.binding_store.path.is_file():
+            return ""
+        local_bookmarks = await self.binding_store.peek_actor_bookmarks(actor)
+        cloud_pairs = {
+            (str(row.get("region") or ""), str(row.get("profileId") or ""))
+            for row in (cloud_bindings or [])
+        }
+        pending = [
+            item for item in local_bookmarks if (item.region, item.profile_id) not in cloud_pairs
+        ]
+        if pending:
+            self._legacy_binding_notified.add(actor.storage_key)
+            summary = "、".join(f"{REGIONS[item.region].label} {item.profile_id}" for item in pending)
+            first = pending[0]
+            cmd_hint = (
+                f"{first.region} 绑定存档 {first.profile_id}"
+                if first.region != "tw"
+                else f"绑定存档 {first.profile_id}"
+            )
+            return (
+                f"\n\n💡 检测到旧版本地绑定文件 {self.binding_store.path.name} 保留有未迁移记录"
+                f"（{summary}）。当前已切换为云端单真源，本地文件不再写入；"
+                f"可发送「{cmd_hint}」迁移至云端。"
+            )
+        if not cloud_pairs and await self.binding_store.has_legacy_bookmarks():
+            self._legacy_binding_notified.add(actor.storage_key)
+            return (
+                f"\n\n💡 检测到历史本地绑定文件 {self.binding_store.path.name}。"
+                "当前已切换为云端单真源，请使用「绑定存档 资料ID」将账号重新绑定至云端。"
+            )
+        return ""
+
+    async def _handle_default_region(
+        self,
+        event: AstrMessageEvent,
+        region: str,
+        region_prefix: str,
+        args: str,
+    ):
+        actor = actor_from_event(event)
+        if actor is None:
+            yield event.plain_result("无法识别当前聊天账号，不能保存默认区服偏好。")
+            return
+        cloud = self._get_cloud_client()
+        if cloud is None:
+            yield event.plain_result(self._missing_cloud_text())
+            return
+        prefix = _display_prefix(region_prefix)
+        raw = self._first_arg(args).lower()
+
+        if not raw and not region_prefix:
+            try:
+                current = await cloud.get_preferences(actor.platform, actor.sender, actor=actor)
+            except CloudError as exc:
+                yield event.plain_result(self._cloud_error_text(exc))
+                return
+            self._user_default_regions[actor.storage_key] = current if current in REGIONS else ""
+            if current in REGIONS:
+                current_text = f"{REGIONS[current].label}（{current}）"
+            else:
+                current_text = "未设置（使用插件全局默认 cn / 繁中服简体）"
+            yield event.plain_result(
+                f"当前个人默认区服：{current_text}\n"
+                f"修改用法：{prefix}默认区服 <tw|jp|en|kr> 或「{prefix}默认区服 清除」"
+            )
+            return
+
+        if raw in {"清除", "清空", "重置", "默认", "取消", "clear", "reset", "none", "default"}:
+            try:
+                saved = await cloud.set_preferences(actor.platform, actor.sender, "", actor=actor)
+            except CloudError as exc:
+                yield event.plain_result(self._cloud_error_text(exc))
+                return
+            self._user_default_regions[actor.storage_key] = saved if saved in REGIONS else ""
+            yield event.plain_result(
+                "已清除个人默认区服设置，未指定区服前缀时将使用插件全局默认（cn / 繁中服简体）。"
+            )
+            return
+
+        target_input = raw or region_prefix.strip().lower()
+        if target_input not in REGION_ALIASES:
+            yield event.plain_result(
+                "不支持的区服。可选：tw（繁中服）、jp（日服）、en（国际服）、kr（韩服），"
+                f"或发送「{prefix}默认区服 清除」。"
+            )
+            return
+        target_region = REGION_ALIASES[target_input]
+        try:
+            saved = await cloud.set_preferences(
+                actor.platform, actor.sender, target_region, actor=actor
+            )
+        except CloudError as exc:
+            yield event.plain_result(self._cloud_error_text(exc))
+            return
+        effective = saved if saved in REGIONS else target_region
+        self._user_default_regions[actor.storage_key] = effective
+        yield event.plain_result(
+            f"已将你的默认区服设为 {REGIONS[effective].label}（{effective}）。\n"
+            "后续不带区服前缀的查询将优先使用该区服；发送「默认区服 清除」可恢复全局默认。"
+        )
+
+    async def _handle_list_bindings(
+        self,
+        event: AstrMessageEvent,
+        region: str,
+        region_prefix: str,
+    ):
+        actor = actor_from_event(event)
+        if actor is None:
+            yield event.plain_result("无法识别当前聊天账号，不能查看绑定列表。")
+            return
+        prefix = _display_prefix(region_prefix)
+        cloud = self._get_cloud_client()
+        if cloud is None:
+            try:
+                lines: list[str] = []
+                for cand in ((region,) if region_prefix else ("tw", "jp", "en", "kr")):
+                    item = await self.binding_store.get(actor, cand)
+                    if item is not None:
+                        lines.append(f"· {REGIONS[cand].label} u1（主号）：{item.profile_id}")
+            except (OSError, ValueError):
+                yield event.plain_result("本地资料绑定不可用，请使用资料 ID 直接查询。")
+                return
+            if not lines:
+                yield event.plain_result(f"当前还没有绑定账号。发送「{prefix}绑定存档 资料ID」即可绑定。")
+                return
+            yield event.plain_result("当前本地绑定：\n" + "\n".join(lines))
+            return
+
+        selected = region if region_prefix else None
+        try:
+            rows, default_region = await self._fetch_cloud_bindings(event, cloud, selected)
+        except CloudError as exc:
+            yield event.plain_result(self._cloud_error_text(exc))
+            return
+
+        notice = await self._legacy_migration_notice(actor, rows)
+        pref_label = (
+            f"{REGIONS[default_region].label}（{default_region}）"
+            if default_region in REGIONS
+            else "未设置（默认 cn / 繁中服简体）"
+        )
+        if not rows:
+            yield event.plain_result(
+                f"当前在{'该区服' if selected else '云端'}还没有绑定任何账号。\n"
+                f"个人默认区服：{pref_label}\n"
+                f"发送「{prefix}绑定存档 资料ID」即可绑定。{notice}"
+            )
+            return
+
+        grouped: dict[str, list[dict[str, Any]]] = {}
+        for row in rows:
+            reg = str(row.get("region") or "")
+            if reg in REGIONS:
+                grouped.setdefault(reg, []).append(row)
+
+        lines = [f"当前云端绑定（默认区服：{pref_label}）："]
+        for reg in ("tw", "jp", "en", "kr"):
+            reg_rows = grouped.get(reg)
+            if not reg_rows:
+                continue
+            lines.append(f"[{REGIONS[reg].label} / {reg}]")
+            for idx, row in enumerate(self._sort_region_bindings(reg_rows), start=1):
+                mark = " [主号]" if row.get("isPrimary") else ""
+                name = str(row.get("displayName") or "").strip()
+                name_part = f"（{name}）" if name else ""
+                lines.append(f"  u{idx}{mark}  {row.get('profileId', '?')}{name_part}")
+        lines.append(f"查询指定槽位：查资料 u2 / 组卡 u2 ...；切换主号：{prefix}切换账号 u2")
+        yield event.plain_result("\n".join(lines) + notice)
+
+    async def _handle_switch_binding(
+        self,
+        event: AstrMessageEvent,
+        region: str,
+        region_prefix: str,
+        args: str,
+        account_slot: int | None,
+    ):
+        actor = actor_from_event(event)
+        if actor is None:
+            yield event.plain_result("无法识别当前聊天账号，不能切换主号。")
+            return
+        cloud = self._get_cloud_client()
+        if cloud is None:
+            yield event.plain_result(self._missing_cloud_text())
+            return
+        prefix = _display_prefix(region_prefix)
+        raw_target = self._first_arg(args)
+        if account_slot is None and not raw_target:
+            yield event.plain_result(f"用法：{prefix}切换账号 <u1..uN | 资料ID>")
+            return
+
+        selected = region if region_prefix else None
+        try:
+            rows, default_region = await self._fetch_cloud_bindings(event, cloud, selected)
+            if account_slot is not None:
+                target_row = self._select_cloud_binding_row(
+                    rows,
+                    selected,
+                    slot=account_slot,
+                    preferred_default_region=default_region or None,
+                )
+            else:
+                matches = [
+                    row for row in rows
+                    if str(row.get("profileId") or "") == raw_target
+                    and (selected is None or row.get("region") == selected)
+                ]
+                target_row = matches[0] if matches else None
+            if target_row is None or not isinstance(target_row.get("id"), int):
+                yield event.plain_result(
+                    f"没有找到匹配的绑定账号；请先发送「{prefix}绑定列表」确认槽位或资料 ID。"
+                )
+                return
+            target_region = str(target_row.get("region") or region)
+            updated = await cloud.set_primary_binding(
+                target_row["id"], actor=actor, region=target_region
+            )
+        except BindingSlotError as exc:
+            yield event.plain_result(str(exc))
+            return
+        except CloudError as exc:
+            yield event.plain_result(self._cloud_error_text(exc))
+            return
+
+        pid = str(updated.get("profileId") or target_row.get("profileId") or "")
+        name = str(updated.get("displayName") or target_row.get("displayName") or "").strip()
+        name_part = f"（{name}）" if name else ""
+        slot_label = f"u{account_slot} " if account_slot is not None else ""
+        yield event.plain_result(
+            f"已将{REGIONS[target_region].label}主号切换为 {slot_label}{pid}{name_part}。"
+        )
 
     async def _handle_binding(
         self,
@@ -1787,6 +2659,8 @@ class BdonPlugin(Star):
         region_prefix: str,
         kind: str,
         args: str,
+        *,
+        account_slot: int | None = None,
     ):
         """Manage public profile bookmarks without authorizing access to a save."""
         actor = actor_from_event(event)
@@ -1798,29 +2672,94 @@ class BdonPlugin(Star):
 
         if kind == "unbind_save":
             selected = region if region_prefix else None
+            if cloud is None:
+                if account_slot is not None and account_slot > 1:
+                    yield event.plain_result(str(BindingSlotError(selected or region, account_slot, 1)))
+                    return
+                try:
+                    removed = await self.binding_store.remove(actor, selected)
+                except (OSError, ValueError):
+                    yield event.plain_result("未能确认所有解绑操作完成；请稍后重试。")
+                    return
+                if removed:
+                    yield event.plain_result("已解绑资料。若需撤销平台上的存档授权，请在 bdon.moe 账号页操作。")
+                else:
+                    yield event.plain_result("该范围内没有已绑定资料。")
+                return
+
+            # Cloud mode: never write or mutate local profile_bindings_v2.json.
+            raw_target = self._first_arg(args)
             removed = False
+            promoted_note = ""
             try:
-                if cloud is not None:
-                    rows = await cloud.list_bindings(actor.platform, actor.sender, actor=actor, region=selected)
-                    for row in rows:
-                        target = row.get("region")
-                        bid = row.get("id")
-                        if target in SAVE_SERVERS and (selected is None or target == selected) and type(bid) is int:
-                            await cloud.delete_binding(bid, actor=actor, region=target)
-                            removed = True
-                removed = await self.binding_store.remove(actor, selected) or removed
-            except (CloudError, OSError, ValueError):
-                yield event.plain_result("未能确认所有解绑操作完成；请稍后重试。")
+                rows, default_region = await self._fetch_cloud_bindings(event, cloud, selected)
+                targets: list[dict[str, Any]] = []
+                if account_slot is not None:
+                    row = self._select_cloud_binding_row(
+                        rows,
+                        selected,
+                        slot=account_slot,
+                        preferred_default_region=default_region or None,
+                    )
+                    if row is not None:
+                        targets = [row]
+                elif raw_target:
+                    targets = [
+                        row for row in rows
+                        if str(row.get("profileId") or "") == raw_target
+                        and (selected is None or row.get("region") == selected)
+                    ]
+                    if not targets:
+                        yield event.plain_result(f"没有找到资料 ID 为 {raw_target} 的绑定记录。")
+                        return
+                else:
+                    targets = [
+                        row for row in rows
+                        if row.get("region") in SAVE_SERVERS and (selected is None or row.get("region") == selected)
+                    ]
+
+                rows_by_id = {row.get("id"): row for row in rows if isinstance(row.get("id"), int)}
+                for row in targets:
+                    target = row.get("region")
+                    bid = row.get("id")
+                    if target in SAVE_SERVERS and type(bid) is int:
+                        res = await cloud.delete_binding(bid, actor=actor, region=target)
+                        removed = True
+                        promoted_id = res.get("promotedBindingId") if isinstance(res, dict) else None
+                        if isinstance(promoted_id, int) and promoted_id in rows_by_id:
+                            prow = rows_by_id[promoted_id]
+                            promoted_note = (
+                                f" 原主号已解绑，已自动将{REGIONS[target].label}账号 "
+                                f"{prow.get('profileId', '')} 递补为主号。"
+                            )
+            except BindingSlotError as exc:
+                yield event.plain_result(str(exc))
+                return
+            except CloudError as exc:
+                yield event.plain_result(self._cloud_error_text(exc))
                 return
             if removed:
-                yield event.plain_result("已解绑资料。若需撤销平台上的存档授权，请在 bdon.moe 账号页操作。")
+                yield event.plain_result(
+                    f"已解绑资料。{promoted_note}若需撤销平台上的存档授权，请在 bdon.moe 账号页操作。"
+                )
             else:
                 yield event.plain_result("该范围内没有已绑定资料。")
             return
 
-        raw = self._first_arg(args)
+        tokens = tokenize_args(args)
+        set_primary = False
+        profile_tokens: list[str] = []
+        for token in tokens:
+            lowered = token.lower()
+            if lowered in {"主号", "主號", "主", "primary", "main"}:
+                set_primary = True
+            else:
+                profile_tokens.append(token.lstrip("#＃"))
+        raw = profile_tokens[0] if profile_tokens else ""
         if not raw:
-            yield event.plain_result(f"用法：{prefix}绑定存档 资料ID。绑定只保存公开资料书签。")
+            yield event.plain_result(
+                f"用法：{prefix}绑定存档 <资料ID> [主号]。同区支持多账号槽位，绑定只保存公开资料书签。"
+            )
             return
         effective = region if region_prefix else (infer_profile_region(raw) or "jp")
         profile_id = validate_profile_id(effective, raw)
@@ -1829,12 +2768,25 @@ class BdonPlugin(Star):
             return
 
         display_name = ""
+        slot_note = ""
+        notice = ""
         try:
             if cloud is not None:
-                created = await cloud.create_binding(actor.platform, actor.sender, effective, profile_id, actor=actor)
+                created = await cloud.create_binding(
+                    actor.platform, actor.sender, effective, profile_id,
+                    set_primary=set_primary, actor=actor,
+                )
                 if created.get("region") != effective or created.get("profileId") != profile_id:
                     raise CloudError("invalid binding response", code="protocol")
                 display_name = str(created.get("displayName") or "").strip()
+                slot_order = created.get("slotOrder")
+                is_primary = created.get("isPrimary")
+                if isinstance(slot_order, int) and slot_order > 0:
+                    slot_note = f" · 槽位 u{slot_order}"
+                if is_primary is True:
+                    slot_note += "（主号）"
+                rows, _ = await self._fetch_cloud_bindings(event, cloud)
+                notice = await self._legacy_migration_notice(actor, rows)
             else:
                 await self.binding_store.set(actor, SaveBinding(
                     effective, profile_id, SAVE_SERVERS[effective], datetime.now().isoformat(timespec="seconds")
@@ -1847,10 +2799,15 @@ class BdonPlugin(Star):
             return
 
         name_note = f"（{display_name}）" if display_name else ""
-        note = "如需使用存档，请在私聊核验归属；仅授权开放平台应用不等于核验。"
+        note = (
+            "绑定只保存公开书签，不代表已授权存档；使用存档请用同一 StarMoe 通行证"
+            "在 bdon.moe 账号页授权。"
+        )
         if actor.private and cloud is not None:
             note += f" 平台授权页：{await self._invite_link()}"
-        yield event.plain_result(f"已绑定{REGIONS[effective].label}公开资料 {profile_id}{name_note}。 {note}")
+        yield event.plain_result(
+            f"已绑定{REGIONS[effective].label}公开资料 {profile_id}{name_note}{slot_note}。 {note}{notice}"
+        )
 
     async def _handle_profile_command(
         self,
@@ -1861,6 +2818,8 @@ class BdonPlugin(Star):
         dataset: Any,
         kind: str,
         args: str,
+        *,
+        account_slot: int | None = None,
     ):
         client = self._get_online_client()
         if client is None:
@@ -1870,13 +2829,21 @@ class BdonPlugin(Star):
         user_key = actor.storage_key if actor else self._gacha_user(event)
         query = self._first_arg(args)
         if kind == "song_progress" and (actor is None or not actor.private):
-            yield event.plain_result("歌曲进度仅可在私聊且核验存档归属后查询。")
+            yield event.plain_result("歌曲进度仅可在私聊查询；使用前需在 bdon.moe 账号页授权存档。")
             return
         binding, cloud_binding_id = None, None
-        if not query or kind == "song_progress":
+        preferred_default = self._user_default_regions.get(actor.storage_key, "") if actor else ""
+        if not query or kind == "song_progress" or account_slot is not None:
             preferred = region if region_prefix else (infer_profile_region(query) if query else None)
             try:
-                binding, cloud_binding_id = await self._resolve_user_binding(event, client, preferred)
+                binding, cloud_binding_id = await self._resolve_user_binding(
+                    event, client, preferred,
+                    slot=account_slot,
+                    preferred_default_region=preferred_default or None,
+                )
+            except BindingSlotError as exc:
+                yield event.plain_result(str(exc))
+                return
             except CloudError as exc:
                 yield event.plain_result(self._cloud_error_text(exc))
                 return
@@ -1899,8 +2866,9 @@ class BdonPlugin(Star):
 
         profile_id = query or (binding.profile_id if binding else "")
         if not profile_id:
+            notice = await self._legacy_migration_notice(actor)
             yield event.plain_result(
-                self._profile_usage_text(_display_prefix(region_prefix))
+                self._profile_usage_text(_display_prefix(region_prefix)) + notice
             )
             return
         effective = (
@@ -1975,7 +2943,7 @@ class BdonPlugin(Star):
         summary: SaveSummary | None = None
         access: SaveAccess | None = None
         actor = actor_from_event(event)
-        save_note = "当前显示公开资料；存档进度仅在私聊核验归属后可用。"
+        save_note = "当前显示公开资料；存档进度需在私聊查询并在 bdon.moe 账号页授权存档。"
         if actor and actor.private and binding and binding.region == region and binding.profile_id == profile_id:
             try:
                 summary, access = await self._get_save_summary(
@@ -2002,6 +2970,16 @@ class BdonPlugin(Star):
             background,
             save_note,
         )
+        profile_obj = getattr(bundle, "profile", None)
+        total_card_pages = getattr(profile_obj, "profile_card_pages", 0)
+        if isinstance(context, dict) and total_card_pages > 1:
+            extra_cards = await self._profile_extra_cards(
+                client, region, profile_id, total_card_pages
+            )
+            if extra_cards:
+                cards = list(context.get("profile_cards") or [])
+                cards.extend(extra_cards)
+                context["profile_cards"] = cards
         try:
             if access is not None:
                 current = await self._private_access(event, client, actor, access.binding_id, region)
@@ -2114,6 +3092,8 @@ class BdonPlugin(Star):
         region: str,
         profile_id: str,
         page: int = 1,
+        *,
+        size: tuple[int, int] = PROFILE_CARD_SIZE,
     ) -> str:
         path = self.profile_card_dir / f"{region}-{profile_id}-{page}.png"
         ttl = max(1, _as_int(self.config.get("profile_cache_minutes"), 10)) * 60
@@ -2121,7 +3101,7 @@ class BdonPlugin(Star):
         def read_cached() -> str:
             try:
                 if path.is_file() and time.time() - path.stat().st_mtime < ttl:
-                    return card_data_uri(path.read_bytes())
+                    return card_data_uri(path.read_bytes(), size=size)
             except OSError:
                 pass
             return ""
@@ -2145,12 +3125,42 @@ class BdonPlugin(Star):
             raw = await self._download_image(public_card_url(region, profile_id, page))
         if not raw:
             return ""
-        uri = await asyncio.to_thread(card_data_uri, raw)
+        uri = await asyncio.to_thread(card_data_uri, raw, size=size)
         if not uri:
             return ""
         await asyncio.to_thread(_write_bytes_atomic, path, raw)
         await asyncio.to_thread(self._cleanup_profile_cards)
         return uri
+
+    async def _profile_extra_cards(
+        self,
+        client: CloudClient | MoeNotesClient,
+        region: str,
+        profile_id: str,
+        total_pages: int,
+    ) -> list[dict[str, Any]]:
+        limit = min(int(total_pages or 0), MAX_PROFILE_CARDS)
+        if limit <= 1:
+            return []
+        pages = list(range(2, limit + 1))
+        results = await asyncio.gather(
+            *(
+                self._profile_background(
+                    client,
+                    region,
+                    profile_id,
+                    page=p,
+                    size=PROFILE_CARD_THUMB_SIZE,
+                )
+                for p in pages
+            ),
+            return_exceptions=True,
+        )
+        return [
+            {"page": p, "src": uri}
+            for p, uri in zip(pages, results)
+            if isinstance(uri, str) and uri
+        ]
 
     def _cleanup_profile_cards(self) -> None:
         try:
@@ -2201,7 +3211,7 @@ class BdonPlugin(Star):
         if access.profile_id != binding.profile_id:
             raise self._proof_required()
         if not access.snapshot_version:
-            raise SaveError("已核验归属，但还没有当前存档，请先在私聊发送「导入存档」。")
+            raise SaveError("已授权存档，但还没有当前存档，请先在私聊发送「导入存档」。")
         key = (id(client), actor, access, script)
         ttl = max(1, _as_int(self.config.get("save_cache_minutes"), 10)) * 60
         cached = self._save_summaries.get(key)
@@ -2307,39 +3317,6 @@ class BdonPlugin(Star):
         return bands
 
     @staticmethod
-    def _profile_favorite(
-        dataset: Any, builder: AssetBuilder, profile: Any
-    ) -> dict[str, Any] | None:
-        card = next(
-            (item for item in dataset.cards if item.id == profile.favorite_card_id),
-            None,
-        )
-        if card is None:
-            return None
-        art, fallback = builder.derivative(
-            f"MemberCard/{card.asset_id}/member_thumbnail"
-        )
-        return {
-            "title": card.title,
-            "sub": " · ".join(
-                part
-                for part in (card.character_name, card.band_name, "成员卡")
-                if part
-            ),
-            "art": art,
-            "art_fallback": fallback,
-            "rarity": card.rarity_label,
-            "rarity_color": card.rarity_color,
-            "attr": card.type_label,
-            "attr_color": card.type_color,
-            "awake": profile.favorite_awake,
-            "card_rank": profile.favorite_card_rank,
-            "live_skill": profile.favorite_live_skill,
-            "performance_skill": profile.favorite_performance_skill,
-            "power": card.growth.total_power if card.growth else card.total_power,
-        }
-
-    @staticmethod
     def _profile_deck(
         dataset: Any, builder: AssetBuilder, deck: Any
     ) -> dict[str, Any] | None:
@@ -2347,28 +3324,51 @@ class BdonPlugin(Star):
             return None
         cards = {card.id: card for card in dataset.cards}
         supports = {support.id: support for support in dataset.supports}
+        characters = getattr(dataset, "characters", {}) or {}
         slots: list[dict[str, Any]] = []
         for slot in deck.slots[:5]:
             member = cards.get(slot.member_card_id)
             support = supports.get(slot.support_card_id)
+            member_art, member_fallback = (
+                builder.derivative(f"MemberCard/{member.asset_id}/member_thumbnail")
+                if member is not None
+                else ("", "")
+            )
+            member_char = (
+                characters.get(member.character_id) if member is not None else None
+            )
+            support_art, support_fallback = (
+                builder.derivative(f"SupportCard/{support.asset_id}/snap_thumbnail")
+                if support is not None
+                else ("", "")
+            )
             slots.append(
                 {
-                    "member_art": (
-                        builder.derivative(
-                            f"MemberCard/{member.asset_id}/member_thumbnail"
-                        )[0]
-                        if member is not None
-                        else ""
+                    "member_art": member_art,
+                    "member_art_fallback": member_fallback,
+                    "member_face_fallback": (
+                        member_char.face_url if member_char is not None else ""
                     ),
+                    "member_rarity": member.rarity if member is not None else None,
+                    "member_rarity_label": (
+                        member.rarity_label if member is not None else ""
+                    ),
+                    "member_rarity_icon": (
+                        member.rarity_icon if member is not None else ""
+                    ),
+                    "member_attr": member.type_label if member is not None else "",
                     "member_awake": slot.member_awake,
                     "member_rank": slot.member_rank,
-                    "support_art": (
-                        builder.derivative(
-                            f"SupportCard/{support.asset_id}/snap_thumbnail"
-                        )[0]
-                        if support is not None
-                        else ""
+                    "support_art": support_art,
+                    "support_art_fallback": support_fallback,
+                    "support_rarity": support.rarity if support is not None else None,
+                    "support_rarity_label": (
+                        support.rarity_label if support is not None else ""
                     ),
+                    "support_rarity_icon": (
+                        support.rarity_icon if support is not None else ""
+                    ),
+                    "support_attr": support.type_label if support is not None else "",
                     "support_rank": slot.support_rank,
                 }
             )
@@ -2501,7 +3501,6 @@ class BdonPlugin(Star):
             "sum": sum(ranks),
             "count": len(ranks),
         }
-        favorite = self._profile_favorite(dataset, builder, bundle.profile)
         deck = self._profile_deck(dataset, builder, bundle.deck)
         overview = build_profile_overview(
             dataset, summary, deck.get("total_power") if deck else None
@@ -2511,6 +3510,7 @@ class BdonPlugin(Star):
             "region": region_profile,
             "page_title": f"{bundle.profile.name} · 玩家资料 · 汐见萤Bot",
             "background": background,
+            "profile_cards": [{"page": 1, "src": background}] if background else [],
             "player": bundle.profile,
             "level": bundle.level,
             "favorites": bundle.favorites,
@@ -2521,7 +3521,6 @@ class BdonPlugin(Star):
             "region_label": region_profile.label,
             "profile_card_name": bundle.profile.profile_card_name or "—",
             "profile_card_pages": bundle.profile.profile_card_pages,
-            "favorite": favorite,
             "deck": deck,
             "deck_power": deck.get("total_power") if deck else None,
             "overview": overview,
@@ -2579,7 +3578,7 @@ class BdonPlugin(Star):
         prefix = _display_prefix(region_prefix)
         actor = actor_from_event(event)
         if actor is None or not actor.private or client is not self._get_cloud_client():
-            yield event.plain_result("歌曲进度仅可在私聊且核验存档归属后查询；开放平台直连只支持公开查询。")
+            yield event.plain_result("歌曲进度仅可在私聊查询；开放平台直连只支持公开查询，存档功能需要 ournotes-cloud。")
             return
         if binding is None:
             yield event.plain_result(
@@ -2685,20 +3684,26 @@ class BdonPlugin(Star):
     # -- cloud save import / raw profile card / ranking / deck -----------------
     async def _handle_import_save(
         self, event: AstrMessageEvent, region: str, region_prefix: str,
+        *, account_slot: int | None = None,
     ):
         actor = actor_from_event(event)
         if actor is None or not actor.private:
-            yield event.plain_result("导入存档仅可在私聊且核验归属后操作。")
+            yield event.plain_result("导入存档仅可在私聊操作，且需要 ournotes-cloud 与 bdon.moe 存档授权。")
             return
         cloud = self._get_cloud_client()
         if cloud is None:
             yield event.plain_result(self._missing_cloud_text())
             return
         prefix = _display_prefix(region_prefix)
+        preferred_default = self._user_default_regions.get(actor.storage_key, "")
         try:
-            row = await self._resolve_cloud_binding(event, cloud, region if region_prefix else None)
+            row = await self._resolve_cloud_binding_slot(
+                event, cloud, region if region_prefix else None,
+                slot=account_slot, preferred_default_region=preferred_default or None,
+            )
             if row is None or type(row.get("id")) is not int:
-                yield event.plain_result(f"请先发送「{prefix}绑定存档 资料ID」。")
+                notice = await self._legacy_migration_notice(actor)
+                yield event.plain_result(f"请先发送「{prefix}绑定存档 资料ID」。{notice}")
                 return
             target = row["region"]
             bid = row["id"]
@@ -2709,12 +3714,16 @@ class BdonPlugin(Star):
             current = await self._private_access(event, cloud, actor, bid, target)
             if not before.same_binding(current) or not current.snapshot_version or not current.matches(data):
                 raise self._proof_required()
+        except BindingSlotError as exc:
+            yield event.plain_result(str(exc))
+            return
         except CloudError as exc:
             yield event.plain_result(self._save_profile_error_text(exc))
             return
         members = _as_int(data.get("memberCardCount"), 0)
         supports = _as_int(data.get("supportCardCount"), 0)
-        yield event.plain_result(f"存档导入完成。成员卡：{members} 张 · 支援卡：{supports} 张。")
+        slot_note = f"（u{account_slot}）" if account_slot is not None else ""
+        yield event.plain_result(f"存档导入完成{slot_note}。成员卡：{members} 张 · 支援卡：{supports} 张。")
 
     async def _handle_profile_card_raw(
         self,
@@ -2722,6 +3731,8 @@ class BdonPlugin(Star):
         region: str,
         region_prefix: str,
         args: str,
+        *,
+        account_slot: int | None = None,
     ):
         client = self._get_online_client()
         if client is None:
@@ -2736,8 +3747,16 @@ class BdonPlugin(Star):
         if len(tokens) >= 2 and tokens[-1].isdigit():
             page = max(1, min(50, int(tokens[-1])))
         elif not tokens or page_or_id:
+            actor = actor_from_event(event)
+            preferred_default = self._user_default_regions.get(actor.storage_key, "") if actor else ""
             try:
-                binding, _ = await self._resolve_user_binding(event, client, region if region_prefix else None)
+                binding, _ = await self._resolve_user_binding(
+                    event, client, region if region_prefix else None,
+                    slot=account_slot, preferred_default_region=preferred_default or None,
+                )
+            except BindingSlotError as exc:
+                yield event.plain_result(str(exc))
+                return
             except CloudError as exc:
                 if not page_or_id:
                     yield event.plain_result(self._cloud_error_text(exc))
@@ -2869,30 +3888,46 @@ class BdonPlugin(Star):
             if kind == "ranking":
                 if not tokens:
                     yield event.plain_result(
-                        f"用法：{prefix}查榜 <活动ID|当期/上期/下期> [名次，如 1,10,100 / 1-10 / 1k]\n"
-                        f"不填名次时显示常用档位（{len(DEFAULT_RANKS)} 档，"
-                        f"最多 {MAX_RANKS} 个）。"
+                        f"用法：{prefix}查榜 <活动ID|当期/上期/下期> [名次，如 1,10,100 / 1-10 / 1k] [5m|1h|1d]\n"
+                        f"不填名次时显示常用档位（{len(DEFAULT_RANKS)} 档，最多 {MAX_RANKS} 个），"
+                        f"曲线默认 1h 粒度。"
                     )
                     return
                 event_id_raw, error = await self._resolve_event_arg(region, script, tokens[0], prefix)
                 if error:
                     yield event.plain_result(error)
                     return
-                # Haruki writes ranks space-separated ("/榜线 100 1000"); joining
-                # the remaining tokens accepts that as well as "1-10,20,1k".
+                rest = list(tokens[1:])
+                step = "1h"
+                if rest and rest[-1].lower() in {"5m", "1h", "1d"}:
+                    step = rest.pop().lower()
+                # Accepts space-separated ranks ("/榜线 100 1000") as well as "1-10,20,1k".
                 try:
-                    ranks = parse_rank_spec(" ".join(tokens[1:]) if len(tokens) > 1 else None)
+                    ranks = parse_rank_spec(" ".join(rest) if rest else None)
                 except RankSpecError as exc:
                     yield event.plain_result(f"名次参数有误：{exc}")
                     return
                 source, data = await _ranking_line_or_snapshot(
                     cloud, region, int(event_id_raw), format_rank_spec(ranks)
                 )
+                history_data: dict[str, Any] | None = None
+                if source == "line" and callable(getattr(cloud, "ranking_history", None)):
+                    history_ranks = _select_chart_ranks(ranks, limit=5)
+                    if history_ranks:
+                        try:
+                            async with asyncio.timeout(1.5):
+                                candidate = await cloud.ranking_history(
+                                    region, int(event_id_raw), format_rank_spec(history_ranks), step
+                                )
+                            if isinstance(candidate, dict) and candidate.get("series"):
+                                history_data = candidate
+                        except Exception:  # noqa: BLE001 - best-effort chart enrichment
+                            history_data = None
                 # Image first, text fallback: a failed render must never hide
                 # the data the cloud already returned.
                 try:
                     context = self._ranking_context(
-                        region, script, region_prefix, event_id_raw, data, source
+                        region, script, region_prefix, event_id_raw, data, source, history_data
                     )
                     path = await self.renderer.render(
                         "ranking.html",
@@ -2918,42 +3953,6 @@ class BdonPlugin(Star):
                     )
                 return
 
-            if kind == "ranking_history":
-                if not tokens:
-                    yield event.plain_result(
-                        f"用法：{prefix}榜线历史 <活动ID|当期/上期/下期> [名次] [5m|1h|1d]\n"
-                        f"名次写法同查榜；不填名次显示常用档位，不填粒度默认 1h。"
-                    )
-                    return
-                event_id_raw, error = await self._resolve_event_arg(region, script, tokens[0], prefix)
-                if error:
-                    yield event.plain_result(error)
-                    return
-                rest = list(tokens[1:])
-                step = "1h"
-                if rest and rest[-1].lower() in {"5m", "1h", "1d"}:
-                    step = rest.pop().lower()
-                try:
-                    ranks = parse_rank_spec(" ".join(rest) if rest else None)
-                except RankSpecError as exc:
-                    yield event.plain_result(f"名次参数有误：{exc}")
-                    return
-                try:
-                    data = await cloud.ranking_history(
-                        region, int(event_id_raw), format_rank_spec(ranks), step
-                    )
-                except CloudError as exc:
-                    if exc.status in _RANKING_FALLBACK_STATUS:
-                        yield event.plain_result(
-                            "榜线历史服务暂时不可用，可以先用「查榜」查看实时榜线。"
-                        )
-                        return
-                    raise
-                yield event.plain_result(
-                    self._format_ranking_history(region, event_id_raw, data)
-                )
-                return
-
             if kind == "announcements":
                 tab = tokens[0].upper() if tokens else "ALL"
                 data = await cloud.announcements(region, tab)
@@ -2973,6 +3972,7 @@ class BdonPlugin(Star):
         event_id: str,
         data: dict[str, Any],
         source: str,
+        history_data: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         """Build the bounded, identity-free-by-default ranking image context."""
         context = self._base_context(
@@ -3031,6 +4031,18 @@ class BdonPlugin(Star):
         event_name = data.get("eventName")
         window_start = time_label(data.get("startAt"))
         window_end = time_label(data.get("endAt"))
+        history_charts: list[dict[str, Any]] = []
+        if isinstance(history_data, dict) and history_data.get("series"):
+            history_view = _build_ranking_history_view(
+                history_data,
+                tz,
+                str(history_data.get("step") or "1h"),
+                max_curves=5,
+                score_height=220,
+                speed_height=200,
+            )
+            if history_view["score_chart"]["curves"] or history_view["speed_chart"]["curves"]:
+                history_charts = [history_view["score_chart"], history_view["speed_chart"]]
         context.update(
             {
                 "event_id": event_id,
@@ -3045,6 +4057,7 @@ class BdonPlugin(Star):
                 "stale_seconds": max(0, _ranking_int(data.get("staleSeconds")) or 0),
                 "window_label": f"{window_start} ~ {window_end}" if window_start and window_end else "",
                 "show_names": show_names,
+                "history_charts": history_charts,
             }
         )
         return context
@@ -3108,43 +4121,6 @@ class BdonPlugin(Star):
             lines.append(f"#{rank}  {score:,}{suffix}")
         if len(tiers) > MAX_RANKS:
             lines.append(f"结果过多：共 {len(tiers)} 档，显示前 {MAX_RANKS} 档。")
-        return "\n".join(lines)
-
-    @staticmethod
-    def _format_ranking_history(region: str, event_id: str, data: dict[str, Any]) -> str:
-        label = REGIONS[region].label if region in REGIONS else region
-        series = _ordered_ranking_rows(data.get("series"))
-        if not series:
-            return f"活动 {event_id}（{label}）暂无榜线历史。"
-        step = data.get("step") or "1h"
-        lines = [f"活动 {event_id} · {label} 榜线历史（{step}）"]
-        coverage = data.get("coverage")
-        if isinstance(coverage, (int, float)):
-            lines.append(f"覆盖率 {coverage:.0%}")
-        gaps = data.get("gaps")
-        if isinstance(gaps, list) and gaps:
-            lines.append(f"采样断档 {len(gaps)} 段")
-        elif data.get("gapsAvailable") is False:
-            lines.append("断档信息不可用")
-        if data.get("downsampled"):
-            lines.append("数据点过多，已抽稀")
-        for rank, item in series[:MAX_RANKS]:
-            points = item.get("points")
-            if not isinstance(points, list) or not points:
-                lines.append(f"#{rank}  暂无数据")
-                continue
-            first = points[0].get("score") if isinstance(points[0], dict) else None
-            last = points[-1].get("score") if isinstance(points[-1], dict) else None
-            if not isinstance(first, (int, float)) or not isinstance(last, (int, float)):
-                lines.append(f"#{rank}  {len(points)} 个数据点")
-                continue
-            change = int(last) - int(first)
-            lines.append(
-                f"#{rank}  {int(first):,} → {int(last):,}"
-                f"（{change:+,}，{len(points)} 点）"
-            )
-        if len(series) > MAX_RANKS:
-            lines.append(f"结果过多：共 {len(series)} 档，显示前 {MAX_RANKS} 档。")
         return "\n".join(lines)
 
     @staticmethod
@@ -3304,10 +4280,12 @@ class BdonPlugin(Star):
         region_prefix: str,
         kind: str,
         args: str,
+        *,
+        account_slot: int | None = None,
     ):
         actor = actor_from_event(event)
         if kind not in {"deck_songs", "deck_events"} and (actor is None or not actor.private):
-            yield event.plain_result("组卡与组卡结果仅可在私聊且核验存档归属后使用。")
+            yield event.plain_result("组卡与组卡结果仅可在私聊使用，且需要 ournotes-cloud 与 bdon.moe 存档授权。")
             return
         cloud = self._get_cloud_client()
         if cloud is None:
@@ -3411,10 +4389,15 @@ class BdonPlugin(Star):
                 yield event.plain_result("指令前缀与参数区服不一致，请使用同一区服。")
                 return
             requested_region = region if region_prefix else argument_region
-            row = await self._resolve_cloud_binding(event, cloud, requested_region)
+            preferred_default = self._user_default_regions.get(actor.storage_key, "") if actor else ""
+            row = await self._resolve_cloud_binding_slot(
+                event, cloud, requested_region,
+                slot=account_slot, preferred_default_region=preferred_default or None,
+            )
             if row is None or not isinstance(row.get("id"), int):
+                notice = await self._legacy_migration_notice(actor)
                 yield event.plain_result(
-                    f"请先发送「{prefix}绑定存档 <资料ID>」并「{prefix}导入存档」。"
+                    f"请先发送「{prefix}绑定存档 <资料ID>」并「{prefix}导入存档」。{notice}"
                 )
                 return
             target_region = str(row.get("region") or requested_region or region)
@@ -3427,7 +4410,7 @@ class BdonPlugin(Star):
             if access.profile_id != row.get("profileId"):
                 raise self._proof_required()
             if not access.snapshot_version:
-                yield event.plain_result("已核验归属，请先在私聊导入当前存档再组卡。")
+                yield event.plain_result("已授权存档，请先在私聊导入当前存档再组卡。")
                 return
             event_calendar = None
             if any(parse_event_selector(token) is not None for token in tokens):
@@ -3525,6 +4508,8 @@ class BdonPlugin(Star):
                 f"{event_prefix}{subject}{tail}{extra}\n"
                 f"任务还在计算；发送「组卡结果 {job_id}」查看。"
             )
+        except BindingSlotError as exc:
+            yield event.plain_result(str(exc))
         except CloudError as exc:
             yield event.plain_result(self._save_profile_error_text(exc))
         except Exception as exc:  # noqa: BLE001
@@ -3762,7 +4747,8 @@ class BdonPlugin(Star):
     async def _render_help(
         self, region: str, script: str, region_prefix: str
     ) -> str | Path:
-        """The command guide. Static content lives in help.html itself."""
+        """The command guide, passing registry-driven help groups in context."""
+        prefix = _display_prefix(region_prefix)
         context = self._base_context(
             region,
             script,
@@ -3771,6 +4757,7 @@ class BdonPlugin(Star):
             KIND_ACCENTS["help"],
             page_width=LIST_WIDTH,
         )
+        context["help_groups"] = help_groups(prefix)
         return await self.renderer.render(
             "help.html",
             context,

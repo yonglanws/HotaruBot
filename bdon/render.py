@@ -31,9 +31,16 @@ from .constants import REGIONS
 from .icons import (
     IconSnapshot,
     IconURI,
+    attribute_icon,
+    frame_icon,
     icon_class,
     icon_css_for,
     icon_snapshot,
+    rank_icon,
+    rarity_icon,
+    resolve_attribute_icon,
+    resolve_frame_icon,
+    resolve_rank_icon,
     use_icon_snapshot,
 )
 from .render_metrics import RenderMetrics
@@ -394,6 +401,53 @@ def _pct_filter(value: Any, digits: int = 1) -> str:
         return str(value or "0%")
 
 
+_META_LEVEL_RE = re.compile(r"\bLv\.?(\d+)\b", re.IGNORECASE)
+_META_SKILL_RE = re.compile(r"\bSk\.?(\d+)\b", re.IGNORECASE)
+_META_RANK_RE = re.compile(r"\bR([0-5])\b")
+
+
+def _parse_member_meta(
+    meta: str = "",
+    level: Any = None,
+    skill_level: Any = None,
+    rank: Any = None,
+) -> dict[str, Any]:
+    """Split 'Lv.70 · R5 · Sk5' style strings into structured badges."""
+    text = str(meta or "")
+    lv = level
+    if lv is None:
+        m_lv = _META_LEVEL_RE.search(text)
+        if m_lv:
+            lv = int(m_lv.group(1))
+    sk = skill_level
+    if sk is None:
+        m_sk = _META_SKILL_RE.search(text)
+        if m_sk:
+            sk = int(m_sk.group(1))
+    rk = rank
+    if rk is None:
+        m_rk = _META_RANK_RE.search(text)
+        if m_rk:
+            rk = int(m_rk.group(1))
+    extra_parts: list[str] = []
+    for part in (p.strip() for p in text.split("·")):
+        if not part:
+            continue
+        if (
+            _META_LEVEL_RE.fullmatch(part)
+            or _META_SKILL_RE.fullmatch(part)
+            or _META_RANK_RE.fullmatch(part)
+        ):
+            continue
+        extra_parts.append(part)
+    return {
+        "level": lv,
+        "skill": sk,
+        "rank": rk,
+        "extra": " · ".join(extra_parts),
+    }
+
+
 def build_environment(template_dir: Path) -> Environment:
     env = Environment(
         loader=FileSystemLoader(str(template_dir)),
@@ -406,6 +460,14 @@ def build_environment(template_dir: Path) -> Environment:
     # Maps an icon data URI to its CSS class so the markup can reference an icon
     # without repeating its payload; PageRenderer injects the rules afterwards.
     env.filters["icon_class"] = icon_class
+    env.globals["frame_icon"] = frame_icon
+    env.globals["rank_icon"] = rank_icon
+    env.globals["rarity_icon"] = rarity_icon
+    env.globals["attribute_icon"] = attribute_icon
+    env.globals["resolve_frame_icon"] = resolve_frame_icon
+    env.globals["resolve_rank_icon"] = resolve_rank_icon
+    env.globals["resolve_attribute_icon"] = resolve_attribute_icon
+    env.globals["parse_member_meta"] = _parse_member_meta
     return env
 
 

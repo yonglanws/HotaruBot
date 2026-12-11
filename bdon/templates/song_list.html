@@ -7,7 +7,6 @@
 {% block content %}
 <header class="page-head">
   <div class="head-main">
-    <div class="kicker">歌曲索引</div>
     <h1 class="page-title">{% if resolved.query %}搜索「{{ resolved.query }}」{% elif browse %}最新歌曲{% else %}全部歌曲{% endif %}</h1>
     <div class="page-sub">{% if resolved.query %}按匹配度排序{% elif browse %}共 {{ browse.total }} 首 · 仅展示最近 {{ browse.shown }} 首{% else %}按游戏收录顺序排列{% endif %}</div>
   </div>

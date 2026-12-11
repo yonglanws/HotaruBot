@@ -256,9 +256,8 @@ def test_icons() -> None:
     from astrbot_plugin_bdon.bdon.icons import available_icons
 
     resolved = available_icons()
-    # 特殊 support cards deliberately have no mark: the only published file is
-    # a plain R, which would mislabel them.
-    assert resolved.pop("support/10") is False, resolved
+    # 特殊 support cards map to SP_CardRarityIcon_EX.png.
+    assert resolved.get("support/10") is True, resolved
     assert resolved and all(resolved.values()), resolved
     print("icon tests passed")
 

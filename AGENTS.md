@@ -1,4 +1,4 @@
-# astrbot_plugin_bdon — Agent Guidelines（插件仓库）
+# HotaruBot-Frontend — Agent Guidelines（插件仓库）
 
 本文件只覆盖插件仓库 `astrbot_plugin_bdon`。云端（`ournotes-cloud`）的架构、缓存、队列、
 存档与安全规则见 `D:/Users/桌面/mzkbot/HotaruBot/AGENTS.md`；两边冲突时以云端契约为准，
@@ -14,7 +14,7 @@
   `cloud_base` + `cloud_api_key` 调 cloud 的 `/v1/*`，契约见
   `D:/Users/桌面/mzkbot/HotaruBot/docs/api.md`；未配置 cloud 时，资料/进度/查卡组可直连
   Open Platform（`moenotes_client_secret`），榜线/公告/组卡/导入存档仍需要 cloud。
-- 插件是**独立 git 仓库**，版本在 `metadata.yaml`（当前 `v1.10.0`），
+- 插件是**独立 git 仓库**，版本在 `metadata.yaml`（当前 `v1.12.0`），
   变更记录在 `CHANGELOG.md`；不要把它当成云端仓库的子目录。
 - 渲染依赖 AstrBot 自带的 `html_render`（转发到 AstrBot 主配置的 `t2i_endpoint`）；
   `astrbot-t2i` 不在本仓库。
@@ -29,7 +29,7 @@
 astrbot_plugin_bdon/
 ├── main.py                     # 插件入口、指令正则、路由、渲染上下文
 ├── metadata.yaml               # 插件名/版本/作者/astrbot_version
-├── _conf_schema.json           # AstrBot WebUI 配置表单（27 个键）
+├── _conf_schema.json           # AstrBot WebUI 配置表单（30 个键）
 ├── requirements.txt
 ├── README.md                   # 人类文档：功能、指令表、配置、渲染、测试
 ├── CHANGELOG.md
@@ -298,22 +298,19 @@ python tests/build_font.py
 
 ## 6. 配置 schema
 
-`_conf_schema.json` 是 AstrBot WebUI 的唯一来源，当前 27 个键。`README.md` 的配置表
-（本次复核时）只覆盖其中 18 个，缺少 `cloud_base`、`cloud_api_key`、`cloud_timeout`、
-`invite_base` 和 `deck_vip_rank` / `deck_image` / `deck_wait_seconds` / `deck_render_width` /
-`deck_render_scale` 共 9 个；**不要把它当完整副本**。改 schema 时以 `_conf_schema.json`
-为准，并补齐 README。
+`_conf_schema.json` 是 AstrBot WebUI 的唯一来源，当前 30 个键。`README.md` 的配置表
+已覆盖全部 30 个键；改 schema 时两边同步，并以 `_conf_schema.json` 为准。
 
 | 分组 | 键（默认值） |
 |---|---|
 | 同步 | `auto_sync`（true）、`sync_on_startup`（true）、`sync_check_interval_minutes`（30）、`sync_hour`（4） |
-| 渲染 | `render_endpoint`（空）、`render_timeout`（120）、`image_timeout`（120）、`sync_timeout`（60） |
+| 渲染 | `render_endpoint`（空）、`render_timeout`（120）、`render_metrics_enabled`（false）、`render_metrics_port`（9101）、`image_timeout`（120）、`sync_timeout`（60） |
 | Open Platform | `moenotes_client_id`（空）、`moenotes_client_secret`（空）、`moenotes_api_base`（`https://passport.bdon.moe/api/open/v1`）、`moenotes_timeout`（25） |
 | 缓存/冷却 | `profile_cache_minutes`（10）、`save_cache_minutes`（10）、`profile_cooldown_seconds`（10）、`profile_public_card_fallback`（true） |
 | 素材/数据源 | `asset_base`（`https://assets.bdon.moe`）、`data_source_bases`（GitHub API → Raw → jsDelivr ×3） |
-| cloud | `cloud_base`（空）、`cloud_api_key`（空）、`cloud_timeout`（20） |
+| cloud | `cloud_base`（空）、`cloud_api_key`（空）、`cloud_timeout`（20）、`ranking_show_names`（false） |
 | 组卡 | `deck_vip_rank`（1）、`deck_image`（true）、`deck_wait_seconds`（20）、`deck_render_width`（1200）、`deck_render_scale`（high） |
-| 邀请 | `invite_base`（`https://bdon.moe/open-platform`） |
+| 邀请 | `invite_base`（`https://bdon.moe/account`） |
 
 - `moenotes_client_secret` 和 `cloud_api_key` 是密钥：**只存在于部署实例的 AstrBot 配置里**，
   不要写进仓库、README、测试或聊天。

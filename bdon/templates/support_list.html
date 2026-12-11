@@ -1,10 +1,9 @@
 {% extends "base.html" %}
-{% from "_macros.html" import picture, attr_chip, rarity_mark, empty_state %}
+{% from "_macros.html" import card_thumb, rarity_mark, empty_state %}
 {% block page_class %} ordinary-list{% endblock %}
 {% block content %}
 <header class="page-head">
   <div class="head-main">
-    <div class="kicker">支援卡</div>
     <h1 class="page-title">{% if resolved.query %}搜索「{{ resolved.query }}」{% elif browse %}最新支援卡{% else %}全部支援卡{% endif %}</h1>
     <div class="page-sub">{% if resolved.query %}按匹配度排序{% elif browse %}共 {{ browse.total }} 张 · 仅展示最近 {{ browse.shown }} 张{% else %}按实装时间从新到旧{% endif %}</div>
   </div>
@@ -19,17 +18,29 @@
   {% for card in resolved.items %}
   <div class="item-card">
     <div class="item-cover wide">
-      <div class="corner-badge">{{ attr_chip(card.type_label, card.type_color, card.type_icon, false) }}</div>
-      {% if card.is_new %}<div class="corner-badge right"><span class="new-badge">NEW</span></div>{% endif %}
-      <span class="id-tag">{{ (id_overrides | default({})).get(card.id, '#' ~ card.display_id) }}</span>
-      {{ rarity_mark(card.rarity_icon, card.rarity_label) }}
-      {{ picture(card.thumb_url, card.thumb_fallback, card.title, '', '✦') }}
+      {% set frame = resolve_frame_icon('support', 'wide', frame=card.frame_icon|default(''), rarity=card.rarity|default(none), rarity_label=card.rarity_label|default(''), rarity_icon_uri=card.rarity_icon|default('')) %}
+      {% call card_thumb(
+          src=card.thumb_url|default(''),
+          fb=card.thumb_fallback|default(''),
+          alt=card.title|default(''),
+          aspect='wide',
+          fallback='✦',
+          accent=card.type_color|default(''),
+          frame=frame,
+          attr=card.type_icon|default(''),
+          attr_label=card.type_label|default(''),
+          new=card.is_new|default(false)
+      ) %}
+        <span class="id-tag">{{ (id_overrides | default({})).get(card.id, '#' ~ card.display_id) }}</span>
+        {% if not frame %}{{ rarity_mark(card.rarity_icon, card.rarity_label) }}{% endif %}
+      {% endcall %}
     </div>
     <div class="item-body">
       <div class="item-title">{{ card.title }}</div>
       <div class="item-sub">{{ card.name }}{% if card.band_name and card.band_name != card.name %} · {{ card.band_name }}{% endif %}</div>
       <div class="item-foot">
-        <span class="chip power-chip">综合 <b>{{ card.total_power | num }}</b></span>
+        {{ rarity_mark(card.rarity_icon, card.rarity_label) }}
+        <span class="chip power-chip" style="margin-left:auto">综合 <b>{{ card.total_power | num }}</b></span>
         {% if card.rarity == 10 %}<span class="chip power-chip">特殊</span>{% endif %}
       </div>
     </div>

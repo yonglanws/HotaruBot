@@ -632,7 +632,11 @@ def _profile_context(has_save: bool = True) -> dict:
     ]
     return {
         "page_title": "慵懒午睡 · 玩家资料",
-        "background": "",
+        "background": "data:image/jpeg;base64,page1",
+        "profile_cards": [
+            {"page": page, "src": f"data:image/jpeg;base64,page{page}"}
+            for page in range(1, 10)
+        ],
         "player": player,
         "level": 165,
         "favorites": 7,
@@ -641,30 +645,24 @@ def _profile_context(has_save: bool = True) -> dict:
         "region_label": "繁中服",
         "profile_card_name": "Set1",
         "profile_card_pages": 9,
-        "favorite": {
-            "title": "Oblivionis - 君临乐园的女神",
-            "sub": "Oblivionis · Ave Mujica · 成员卡",
-            "art": "https://example.invalid/card.webp",
-            "art_fallback": "",
-            "rarity": "SSR",
-            "rarity_color": "#B86BD8",
-            "attr": "翡翠",
-            "attr_color": "#2FA46B",
-            "awake": 5,
-            "card_rank": 5,
-            "live_skill": 5,
-            "performance_skill": 5,
-            "power": 101132,
-        },
         "deck": {
             "name": "羁绊2",
             "total_power": 1626421,
             "slots": [
                 {
                     "member_art": "https://example.invalid/m.webp",
+                    "member_art_fallback": "https://example.invalid/m_fb.webp",
+                    "member_face_fallback": "https://example.invalid/m_face.webp",
+                    "member_rarity": 4,
+                    "member_rarity_label": "SSR",
+                    "member_attr": "翡翠",
                     "member_awake": 5,
                     "member_rank": 5,
                     "support_art": "https://example.invalid/s.webp",
+                    "support_art_fallback": "https://example.invalid/s_fb.webp",
+                    "support_rarity": 4,
+                    "support_rarity_label": "SSR",
+                    "support_attr": "翡翠",
                     "support_rank": 5,
                 }
             ],
@@ -761,6 +759,17 @@ def test_profile_template_renders() -> None:
     assert "AP" in html
     assert "LEVEL RANGE" not in html
     assert "编队综合力" not in html
+    assert "FAVORITE CARD" not in html
+    assert "Set1" not in html
+    assert "羁绊2" not in html
+    assert "当前编队" in html
+    assert "PROFILE CARD" in html
+    assert "共 9 页" in html
+    assert "card-featured" in html
+    assert html.count('class="card-mini"') == 4
+    assert "+4" in html
+    assert "thumb-frame" in html
+    assert "thumb-attr" in html
     # Removed low-value chrome.
     assert "最近更新" not in html
     assert "PUBLIC ·" not in html
@@ -770,6 +779,92 @@ def test_profile_template_renders() -> None:
     assert "CURRENT EVENT" not in html
     assert "{{" not in html
     assert "1160px" in html
+
+
+def test_profile_deck_includes_frame_attr_and_fallbacks() -> None:
+    from astrbot_plugin_bdon.bdon.assets import AssetBuilder
+    from astrbot_plugin_bdon.bdon.profile import DeckSlot, EventDeck
+    from astrbot_plugin_bdon.main import BdonPlugin
+
+    builder = AssetBuilder("https://assets.example.invalid", REGIONS["tw"], "simplified")
+    dataset = types.SimpleNamespace(
+        cards=[
+            types.SimpleNamespace(
+                id=10,
+                asset_id=1010,
+                character_id=1,
+                rarity=4,
+                rarity_label="SSR",
+                rarity_icon="icon-ssr",
+                type_label="翡翠",
+            )
+        ],
+        supports=[
+            types.SimpleNamespace(
+                id=20,
+                asset_id=2020,
+                rarity=3,
+                rarity_label="SR",
+                rarity_icon="icon-sr",
+                type_label="琥珀",
+            )
+        ],
+        characters={1: types.SimpleNamespace(face_url="https://assets.example.invalid/face1.webp")},
+    )
+    deck = EventDeck(
+        name="羁绊2",
+        total_power=1626421,
+        slots=[DeckSlot(10, 5, 5, 20, 4)],
+    )
+    rendered = BdonPlugin._profile_deck(dataset, builder, deck)
+    assert rendered is not None
+    slot = rendered["slots"][0]
+    assert slot["member_rarity"] == 4
+    assert slot["member_rarity_label"] == "SSR"
+    assert slot["member_attr"] == "翡翠"
+    assert slot["member_art_fallback"]
+    assert slot["member_face_fallback"] == "https://assets.example.invalid/face1.webp"
+    assert slot["support_rarity"] == 3
+    assert slot["support_rarity_label"] == "SR"
+    assert slot["support_attr"] == "琥珀"
+    assert slot["support_art_fallback"]
+
+
+def test_profile_template_card_variants() -> None:
+    env = build_environment(ROOT / "bdon" / "templates")
+    ctx = _profile_context()
+    # Single card falls back to background and omits secondary grid.
+    single_ctx = dict(ctx, profile_cards=[], profile_card_pages=1)
+    single_html = env.get_template("profile.html").render(**single_ctx)
+    assert "card-featured" in single_html
+    assert 'class="card-mini"' not in single_html
+
+    # 13 pages caps rendered cards at 5 (1 featured + 4 mini) with +8 overflow badge.
+    overflow_ctx = dict(
+        ctx,
+        profile_card_pages=13,
+        profile_cards=[{"page": p, "src": f"data:image/jpeg;base64,p{p}"} for p in range(1, 14)],
+    )
+    overflow_html = env.get_template("profile.html").render(**overflow_ctx)
+    assert overflow_html.count('class="card-mini"') == 4
+    assert "+8" in overflow_html
+
+
+def test_profile_extra_cards_fetches_up_to_limit(tmp_path: Path) -> None:
+    from astrbot_plugin_bdon.main import BdonPlugin, MAX_PROFILE_CARDS, PROFILE_CARD_THUMB_SIZE
+
+    plugin = BdonPlugin(None, {})
+    seen: list[tuple[int, tuple[int, int]]] = []
+
+    async def fake_bg(_client, _region, _pid, page=1, *, size=(1224, 688)):
+        seen.append((page, size))
+        return "" if page == 4 else f"data:image/jpeg;base64,p{page}"
+
+    plugin._profile_background = fake_bg  # type: ignore[method-assign]
+    cards = asyncio.run(plugin._profile_extra_cards(object(), "tw", "21119987976", 20))
+    assert [p for p, _ in seen] == list(range(2, MAX_PROFILE_CARDS + 1))
+    assert all(size == PROFILE_CARD_THUMB_SIZE for _, size in seen)
+    assert [c["page"] for c in cards] == [p for p in range(2, MAX_PROFILE_CARDS + 1) if p != 4]
 
 
 def test_profile_template_without_save() -> None:

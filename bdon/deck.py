@@ -10,10 +10,14 @@ from urllib.parse import quote
 
 from .calendar import EventSelectorError, parse_event_selector, resolve_event_selector
 from .constants import (
+    ATTRIBUTES,
+    MEMBER_RARITIES,
     REGIONS,
+    SUPPORT_RARITIES,
     UNSUPPORTED_DIFFICULTY_TEXT,
     UNSUPPORTED_DIFFICULTY_WORDS,
 )
+from .icons import attribute_icon, frame_icon, rank_icon, rarity_icon
 
 DECK_DIFFICULTIES = {
     "easy": "easy",
@@ -922,15 +926,37 @@ def _member_view(
     if skill is not None:
         parts.append(f"Sk{skill}")
     name = pick_name(character.get("name")) or f"卡 {card_id}"
+    card_type = card.get("cardType") if isinstance(card.get("cardType"), int) else None
+    rarity = card.get("rarity") if isinstance(card.get("rarity"), int) else None
+    display_id = card.get("displayId") or card_id
     return {
         "id": card_id,
+        "displayId": display_id,
         "name": name,
         "initial": (name[:1] or "?"),
         "shortName": pick_name(character.get("shortName")) or name,
         "subtitle": "",
-        "meta": " · ".join(parts) or f"#{card_id}",
+        "typeIcon": attribute_icon(card_type) if card_type is not None else "",
+        "typeLabel": (
+            (ATTRIBUTES.get(card_type) or ("",))[0] if card_type is not None else ""
+        ),
+        "typeColor": (
+            (ATTRIBUTES.get(card_type) or ("", "", ""))[2]
+            if card_type is not None
+            else ""
+        ),
+        "rarity": rarity,
+        "rarityIcon": rarity_icon("card", rarity) if rarity is not None else "",
+        "rarityLabel": (
+            (MEMBER_RARITIES.get(rarity) or ("",))[0] if rarity is not None else ""
+        ),
+        "frameIcon": (
+            frame_icon("card", "portrait", rarity) if rarity is not None else ""
+        ),
+        "meta": " · ".join(parts) or f"#{display_id}",
         "level": level,
         "rank": rank,
+        "rankIcon": rank_icon("card", rank) if rank is not None else "",
         "skill": skill,
         "awake": awake,
         "color": character.get("color"),
@@ -963,12 +989,49 @@ def _snap_view(
     if character_ids:
         color = ((catalog.get("_characters") or {}).get(character_ids[0]) or {}).get("color")
     meta = _card_meta(cards, "support", card_id)
+    level = meta.get("level") if isinstance(meta.get("level"), int) else None
     rank = meta.get("rank") if isinstance(meta.get("rank"), int) else None
+    skill = None
+    for skill_key in ("supportSkillLevel", "skillLevel", "liveSkillLevel"):
+        if isinstance(meta.get(skill_key), int):
+            skill = meta[skill_key]
+            break
+    parts = []
+    if level is not None:
+        parts.append(f"Lv.{level}")
+    if rank is not None:
+        parts.append(f"R{rank}")
+    if skill is not None:
+        parts.append(f"Sk{skill}")
+    card_type = card.get("cardType") if isinstance(card.get("cardType"), int) else None
+    rarity = card.get("rarity") if isinstance(card.get("rarity"), int) else None
+    display_id = card.get("displayId") or card_id
     return {
         "id": card_id,
+        "displayId": display_id,
         "name": " / ".join(names) or f"支援 {card_id}",
-        "meta": f"R{rank}" if rank is not None else f"#{card_id}",
+        "typeIcon": attribute_icon(card_type) if card_type is not None else "",
+        "typeLabel": (
+            (ATTRIBUTES.get(card_type) or ("",))[0] if card_type is not None else ""
+        ),
+        "typeColor": (
+            (ATTRIBUTES.get(card_type) or ("", "", ""))[2]
+            if card_type is not None
+            else ""
+        ),
+        "rarity": rarity,
+        "rarityIcon": rarity_icon("support", rarity) if rarity is not None else "",
+        "rarityLabel": (
+            (SUPPORT_RARITIES.get(rarity) or ("",))[0] if rarity is not None else ""
+        ),
+        "frameIcon": (
+            frame_icon("support", "wide", rarity) if rarity is not None else ""
+        ),
+        "meta": " · ".join(parts) or f"#{display_id}",
+        "level": level,
         "rank": rank,
+        "rankIcon": rank_icon("support", rank) if rank is not None else "",
+        "skill": skill,
         "color": color,
         "art": _asset_url(asset_base, region, "support", card_id, script),
     }

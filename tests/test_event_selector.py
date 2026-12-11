@@ -285,22 +285,26 @@ def test_handler_reports_out_of_range_selector() -> None:
     assert results[0][0] == "plain" and "没有找到" in results[0][1]
 
 
-def test_ranking_history_accepts_selector() -> None:
+def test_ranking_accepts_selector_and_step() -> None:
     plugin = plugin_main.BdonPlugin(None, {"auto_sync": False})
     plugin.manager = _FakeManager(_events())  # type: ignore[assignment]
     cloud = _FakeCloud()
     calls: list[tuple[int, str]] = []
 
+    async def fake_line(region, event_id, ranks):
+        return {"tiers": [{"rank": 100, "score": 1000}]}
+
     async def fake_history(region, event_id, ranks, step):
         calls.append((event_id, step))
         return {"series": [{"rank": 100, "points": []}]}
 
+    cloud.ranking_line = fake_line  # type: ignore[assignment]
     cloud.ranking_history = fake_history  # type: ignore[assignment]
     plugin._get_cloud_client = lambda: cloud  # type: ignore[assignment]
     results = asyncio.run(
         _collect(
             plugin._handle_cloud_query(
-                _FakeEvent(), "tw", "", "ranking_history", "下期 100 5m"
+                _FakeEvent(), "tw", "", "ranking", "下期 100 5m"
             )
         )
     )
@@ -391,7 +395,7 @@ def test_real_dispatch_selects_from_the_same_regional_calendar(commands, expecte
 
         async def ranking_history(self, region, event_id, ranks, step):
             calls.append(("history", region, event_id))
-            assert step in {"5m", "1d"}
+            assert step in {"5m", "1h", "1d"}
             return {"series": [{"rank": 100, "points": []}]}
 
         async def event_deck(self, region, event_id, player_id):
@@ -439,7 +443,7 @@ def test_real_dispatch_selects_from_the_same_regional_calendar(commands, expecte
         assert event.stopped and replies, command
         if "jp 活動" == command or command.startswith("jp 查活动 "):
             assert replies == [("image", str(screenshot))]
-    assert calls == [(kind, "jp", expected_id) for kind in ("line", "history", "event_deck", "event", "job")]
+    assert calls == [(kind, "jp", expected_id) for kind in ("line", "history", "line", "history", "event_deck", "event", "job")]
     assert plugin.manager.calls == [("jp", "traditional")] * 5
     assert binding_regions == (["jp"] if commands[-1].endswith(" jp") else [None])
     listing, = asyncio.run(_collect(plugin.on_bdon_message(_FakeEvent("jp 组卡活动"))))

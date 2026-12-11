@@ -62,7 +62,6 @@ def test_profile_render_key_ignores_clock_and_uses_region_generation(tmp_path, m
     plugin.manager = SimpleNamespace(asset_base="https://example.invalid", render_generation=render_generation,
                                      read_table=lambda *_: [])
     plugin._profile_bands = lambda *_: []
-    plugin._profile_favorite = lambda *_: None
     plugin._profile_deck = lambda *_: None
     plugin._song_charts = lambda *_: []
     dataset = SimpleNamespace(cards=[], characters={}, events=[], bands={})

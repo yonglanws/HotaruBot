@@ -230,6 +230,21 @@ async def main(region: str) -> None:
     context = plugin._profile_context(
         region, script, dataset, bundle, summary, background, ""
     )
+    if background:
+        cards = [{"page": 1, "src": background}]
+        thumb_fallback = await asyncio.to_thread(
+            card_data_uri, BACKGROUND.read_bytes(), size=(360, 202)
+        )
+        for page_num in range(2, min(profile.profile_card_pages, 5) + 1):
+            extra = OUTPUT / f"profile-bg-{page_num}.png"
+            src = (
+                await asyncio.to_thread(card_data_uri, extra.read_bytes(), size=(360, 202))
+                if extra.is_file()
+                else thumb_fallback
+            )
+            if src:
+                cards.append({"page": page_num, "src": src})
+        context["profile_cards"] = cards
     renderer = PageRenderer(
         ROOT / "bdon" / "templates",
         RenderService(T2I_ENDPOINT, OUTPUT, timeout=180),

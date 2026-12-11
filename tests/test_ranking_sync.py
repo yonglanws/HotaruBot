@@ -243,11 +243,15 @@ def test_cloud_client_posts_the_calendar_with_cloud_bearer() -> None:
     client = CloudClient("https://cloud.invalid", token, session=SimpleNamespace(closed=False, request=request))
     events = [{"eventId": 1, "startAt": 1, "endAt": 2, "rankingEnabled": False}]
     assert asyncio.run(client.sync_ranking_events("tw", events)) == {"upserted": 2}
-    assert calls == [(
+    assert len(calls) == 1
+    method, url, params, body, headers = calls[0]
+    assert (method, url, params, body) == (
         "POST", "https://cloud.invalid/v1/ranking/events/sync", None,
         {"region": "tw", "source": "plugin-masterdata", "events": events},
-        {"Accept": "application/json", "Authorization": f"Bearer {token}"},
-    )]
+    )
+    assert headers["Accept"] == "application/json"
+    assert headers["Authorization"] == f"Bearer {token}"
+    assert headers.get("X-Request-Id")
 
 
 @pytest.mark.parametrize("command", [f"/jp {alias.upper()}" for alias in constants.RANKING_SYNC_COMMANDS])
