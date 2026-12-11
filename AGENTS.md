@@ -55,6 +55,8 @@ astrbot_plugin_bdon/
 │   ├── aliases.py              # 角色别名加载
 │   ├── cloud.py                # ournotes-cloud 异步客户端
 │   ├── deck.py                 # 组卡参数、视图、文本兜底
+│   ├── qq_buttons.py           # QQ 官机 Markdown + Keyboard 发送与多级降级
+│   ├── binding_ui.py           # 绑定引导、槽位面板、默认区服与报错交互按钮构建
 │   └── templates/              # 3 个共享模板 + 19 个页面模板
 └── tests/                      # pytest 单测 + 渲染/字重脚本
 ```

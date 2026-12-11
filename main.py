@@ -31,6 +31,18 @@ from astrbot.api.star import Context, Star
 from .bdon import aliases as _bdon_aliases
 from .bdon import icons as _bdon_icons
 from .bdon.assets import AssetBuilder, is_public_http_url
+from .bdon.binding_ui import (
+    build_bind_error_prompt,
+    build_bind_onboarding_prompt,
+    build_bind_status_prompt,
+    build_bind_success_prompt,
+    build_default_region_prompt,
+    build_save_error_prompt,
+    build_switch_binding_prompt,
+    build_unbound_action_prompt,
+    region_cmd_prefix,
+    sort_region_bindings,
+)
 from .bdon.chart import ChartError, Score, load_score
 from .bdon.chartsheet import build_sheet, song_chart_metrics
 from .bdon.calendar import (
@@ -116,6 +128,13 @@ from .bdon.params import (
 )
 from .bdon.owner import Actor, SaveAccess, actor_from_event
 from .bdon.progression import build_band_rows, build_profile_overview
+from .bdon.qq_buttons import (
+    QQButton,
+    QQButtonSender,
+    RichPrompt,
+    escape_markdown,
+    plain_text_with_links,
+)
 from .bdon.profile import (
     DEFAULT_API_BASE,
     PROFILE_CARD_SIZE,
@@ -824,6 +843,7 @@ class BdonPlugin(Star):
         self._profile_cooldowns: dict[str, float] = {}
         self._user_default_regions: dict[str, str] = {}
         self._legacy_binding_notified: set[str] = set()
+        self._qq_buttons = QQButtonSender()
 
         sources = self.config.get("data_source_bases") or list(DEFAULT_DATA_SOURCES)
         if not isinstance(sources, list):
@@ -999,6 +1019,7 @@ class BdonPlugin(Star):
         self._profile_cooldowns.clear()
         self._user_default_regions.clear()
         self._legacy_binding_notified.clear()
+        self._qq_buttons.clear_cache()
         clear_card_uri_cache()
         _bdon_aliases.clear_cache()
         _bdon_icons.clear_cache()
@@ -2125,14 +2146,73 @@ class BdonPlugin(Star):
         )
 
     @staticmethod
-    def _profile_id_format_text(region: str) -> str:
+    def _profile_id_format_text(region: str, *, action: str = "查资料") -> str:
         if region == "jp":
-            return "日服资料 ID 应为正整数，例如「jp 查资料 123456789」。"
+            return f"日服资料 ID 应为正整数，例如「jp {action} 123456789」。"
         prefix = {"tw": "2", "en": "3", "kr": "4"}.get(region, "2")
         return (
             f"{REGIONS[region].label}资料 ID 应为 11 位数字并以 {prefix} 开头，"
-            f"例如「{region} 查资料 {prefix}1119987976」。"
+            f"例如「{region} {action} {prefix}1119987976」。"
         )
+
+    async def _emit_prompt(self, event: AstrMessageEvent, prompt: RichPrompt):
+        """Send QQ Official Markdown+Keyboard when enabled, or yield plain text."""
+        if bool(self.config.get("qq_official_buttons", True)):
+            if await self._qq_buttons.send(self.context, event, prompt):
+                return
+        yield event.plain_result(plain_text_with_links(prompt.plain_text, prompt.buttons))
+
+    async def _safe_invite_link(self) -> str:
+        try:
+            return await self._invite_link()
+        except Exception:  # noqa: BLE001 - invite link failure must not block prompts
+            return ""
+
+    async def _emit_unbound_prompt(
+        self,
+        event: AstrMessageEvent,
+        message: str,
+        *,
+        prefix: str = "",
+        actor: Actor | None = None,
+        cloud: Any | None = None,
+    ):
+        is_private = bool(actor and actor.private)
+        has_cloud = cloud is not None
+        invite_url = await self._safe_invite_link() if (has_cloud and is_private) else ""
+        prompt = build_unbound_action_prompt(
+            message,
+            prefix=prefix,
+            invite_url=invite_url,
+            is_private=is_private,
+            has_cloud=has_cloud,
+        )
+        async for result in self._emit_prompt(event, prompt):
+            yield result
+
+    async def _emit_save_error(
+        self,
+        event: AstrMessageEvent,
+        exc: ProfileError | CloudError,
+        *,
+        prefix: str = "",
+        actor: Actor | None = None,
+    ):
+        message = self._save_profile_error_text(exc)
+        code = str(getattr(exc, "code", "") or "")
+        is_private = bool(actor and actor.private)
+        invite_url = ""
+        if code in {"proof_required", "binding_scope_required"} and is_private and isinstance(exc, CloudError):
+            invite_url = await self._safe_invite_link()
+        prompt = build_save_error_prompt(
+            message,
+            code=code,
+            prefix=prefix,
+            invite_url=invite_url,
+            is_private=is_private,
+        )
+        async for result in self._emit_prompt(event, prompt):
+            yield result
 
     @staticmethod
     def _format_request_ref(exc: Any) -> str:
@@ -2259,17 +2339,7 @@ class BdonPlugin(Star):
 
     @staticmethod
     def _sort_region_bindings(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
-        def sort_key(item: tuple[int, dict[str, Any]]) -> tuple[int, int, int]:
-            idx, row = item
-            slot_order = row.get("slotOrder")
-            bid = row.get("id")
-            return (
-                slot_order if isinstance(slot_order, int) and slot_order > 0 else idx + 1,
-                bid if isinstance(bid, int) and bid > 0 else idx + 1,
-                idx,
-            )
-
-        return [row for _, row in sorted(enumerate(rows), key=sort_key)]
+        return sort_region_bindings(rows)
 
     async def _fetch_cloud_bindings(
         self,
@@ -2476,14 +2546,15 @@ class BdonPlugin(Star):
                 yield event.plain_result(self._cloud_error_text(exc))
                 return
             self._user_default_regions[actor.storage_key] = current if current in REGIONS else ""
-            if current in REGIONS:
-                current_text = f"{REGIONS[current].label}（{current}）"
-            else:
-                current_text = "未设置（使用插件全局默认 cn / 繁中服简体）"
-            yield event.plain_result(
-                f"当前个人默认区服：{current_text}\n"
-                f"修改用法：{prefix}默认区服 <tw|jp|en|kr> 或「{prefix}默认区服 清除」"
-            )
+            rows: list[dict[str, Any]] = []
+            if not current:
+                try:
+                    rows, _ = await self._fetch_cloud_bindings(event, cloud)
+                except CloudError:
+                    rows = []
+            prompt = build_default_region_prompt(current=current, rows=rows)
+            async for result in self._emit_prompt(event, prompt):
+                yield result
             return
 
         if raw in {"清除", "清空", "重置", "默认", "取消", "clear", "reset", "none", "default"}:
@@ -2493,9 +2564,17 @@ class BdonPlugin(Star):
                 yield event.plain_result(self._cloud_error_text(exc))
                 return
             self._user_default_regions[actor.storage_key] = saved if saved in REGIONS else ""
-            yield event.plain_result(
-                "已清除个人默认区服设置，未指定区服前缀时将使用插件全局默认（cn / 繁中服简体）。"
+            clear_msg = "已清除个人默认区服设置，未指定区服前缀时将使用插件全局默认（cn / 繁中服简体）。"
+            clear_prompt = RichPrompt(
+                plain_text=clear_msg,
+                markdown_text=escape_markdown(clear_msg),
+                buttons=(
+                    QQButton("设置默认区服", "command", "/默认区服", enter=True, style=0, button_id="bdon_default_region"),
+                    QQButton("绑定列表", "command", "/绑定列表", enter=True, style=0, button_id="bdon_list_bindings"),
+                ),
             )
+            async for result in self._emit_prompt(event, clear_prompt):
+                yield result
             return
 
         target_input = raw or region_prefix.strip().lower()
@@ -2515,10 +2594,21 @@ class BdonPlugin(Star):
             return
         effective = saved if saved in REGIONS else target_region
         self._user_default_regions[actor.storage_key] = effective
-        yield event.plain_result(
+        set_msg = (
             f"已将你的默认区服设为 {REGIONS[effective].label}（{effective}）。\n"
             "后续不带区服前缀的查询将优先使用该区服；发送「默认区服 清除」可恢复全局默认。"
         )
+        eprefix = region_cmd_prefix(effective, default_region=effective)
+        set_prompt = RichPrompt(
+            plain_text=set_msg,
+            markdown_text=escape_markdown(set_msg),
+            buttons=(
+                QQButton("绑定该服账号", "command", f"/{effective} 绑定 ", enter=False, style=1, button_id="bdon_bind_region"),
+                QQButton("查资料", "command", f"/{eprefix}查资料", enter=True, style=0, button_id="bdon_profile"),
+            ),
+        )
+        async for result in self._emit_prompt(event, set_prompt):
+            yield result
 
     async def _handle_list_bindings(
         self,
@@ -2543,9 +2633,26 @@ class BdonPlugin(Star):
                 yield event.plain_result("本地资料绑定不可用，请使用资料 ID 直接查询。")
                 return
             if not lines:
-                yield event.plain_result(f"当前还没有绑定账号。发送「{prefix}绑定存档 资料ID」即可绑定。")
+                async for result in self._emit_unbound_prompt(
+                    event,
+                    f"当前还没有绑定账号。发送「{prefix}绑定存档 资料ID」即可绑定。",
+                    prefix=prefix,
+                    actor=actor,
+                    cloud=None,
+                ):
+                    yield result
                 return
-            yield event.plain_result("当前本地绑定：\n" + "\n".join(lines))
+            plain = "当前本地绑定：\n" + "\n".join(lines)
+            local_prompt = RichPrompt(
+                plain_text=plain,
+                markdown_text=escape_markdown(plain),
+                buttons=(
+                    QQButton("查资料", "command", f"/{prefix}查资料", enter=True, style=1, button_id="bdon_profile"),
+                    QQButton("添加/换绑", "command", f"/{prefix}绑定 ", enter=False, style=0, button_id="bdon_bind_id"),
+                ),
+            )
+            async for result in self._emit_prompt(event, local_prompt):
+                yield result
             return
 
         selected = region if region_prefix else None
@@ -2556,38 +2663,19 @@ class BdonPlugin(Star):
             return
 
         notice = await self._legacy_migration_notice(actor, rows)
-        pref_label = (
-            f"{REGIONS[default_region].label}（{default_region}）"
-            if default_region in REGIONS
-            else "未设置（默认 cn / 繁中服简体）"
+        invite_url = await self._safe_invite_link() if actor.private else ""
+        prompt = build_bind_status_prompt(
+            rows,
+            default_region=default_region,
+            prefix=prefix,
+            selected_region=selected or "",
+            invite_url=invite_url,
+            is_private=actor.private,
+            has_cloud=True,
+            notice=notice,
         )
-        if not rows:
-            yield event.plain_result(
-                f"当前在{'该区服' if selected else '云端'}还没有绑定任何账号。\n"
-                f"个人默认区服：{pref_label}\n"
-                f"发送「{prefix}绑定存档 资料ID」即可绑定。{notice}"
-            )
-            return
-
-        grouped: dict[str, list[dict[str, Any]]] = {}
-        for row in rows:
-            reg = str(row.get("region") or "")
-            if reg in REGIONS:
-                grouped.setdefault(reg, []).append(row)
-
-        lines = [f"当前云端绑定（默认区服：{pref_label}）："]
-        for reg in ("tw", "jp", "en", "kr"):
-            reg_rows = grouped.get(reg)
-            if not reg_rows:
-                continue
-            lines.append(f"[{REGIONS[reg].label} / {reg}]")
-            for idx, row in enumerate(self._sort_region_bindings(reg_rows), start=1):
-                mark = " [主号]" if row.get("isPrimary") else ""
-                name = str(row.get("displayName") or "").strip()
-                name_part = f"（{name}）" if name else ""
-                lines.append(f"  u{idx}{mark}  {row.get('profileId', '?')}{name_part}")
-        lines.append(f"查询指定槽位：查资料 u2 / 组卡 u2 ...；切换主号：{prefix}切换账号 u2")
-        yield event.plain_result("\n".join(lines) + notice)
+        async for result in self._emit_prompt(event, prompt):
+            yield result
 
     async def _handle_switch_binding(
         self,
@@ -2607,11 +2695,18 @@ class BdonPlugin(Star):
             return
         prefix = _display_prefix(region_prefix)
         raw_target = self._first_arg(args)
+        selected = region if region_prefix else None
         if account_slot is None and not raw_target:
-            yield event.plain_result(f"用法：{prefix}切换账号 <u1..uN | 资料ID>")
+            try:
+                rows, default_region = await self._fetch_cloud_bindings(event, cloud, selected)
+            except CloudError as exc:
+                yield event.plain_result(self._cloud_error_text(exc))
+                return
+            prompt = build_switch_binding_prompt(rows, prefix=prefix, default_region=default_region)
+            async for result in self._emit_prompt(event, prompt):
+                yield result
             return
 
-        selected = region if region_prefix else None
         try:
             rows, default_region = await self._fetch_cloud_bindings(event, cloud, selected)
             if account_slot is not None:
@@ -2629,9 +2724,17 @@ class BdonPlugin(Star):
                 ]
                 target_row = matches[0] if matches else None
             if target_row is None or not isinstance(target_row.get("id"), int):
-                yield event.plain_result(
-                    f"没有找到匹配的绑定账号；请先发送「{prefix}绑定列表」确认槽位或资料 ID。"
+                not_found_msg = f"没有找到匹配的绑定账号；请先发送「{prefix}绑定列表」确认槽位或资料 ID。"
+                not_found_prompt = RichPrompt(
+                    plain_text=not_found_msg,
+                    markdown_text=escape_markdown(not_found_msg),
+                    buttons=(
+                        QQButton("绑定列表", "command", "/绑定列表", enter=True, style=1, button_id="bdon_list_bindings"),
+                        QQButton("用 ID 绑定", "command", f"/{prefix}绑定 ", enter=False, style=0, button_id="bdon_bind_id"),
+                    ),
                 )
+                async for result in self._emit_prompt(event, not_found_prompt):
+                    yield result
                 return
             target_region = str(target_row.get("region") or region)
             updated = await cloud.set_primary_binding(
@@ -2648,9 +2751,36 @@ class BdonPlugin(Star):
         name = str(updated.get("displayName") or target_row.get("displayName") or "").strip()
         name_part = f"（{name}）" if name else ""
         slot_label = f"u{account_slot} " if account_slot is not None else ""
-        yield event.plain_result(
-            f"已将{REGIONS[target_region].label}主号切换为 {slot_label}{pid}{name_part}。"
+        msg = f"已将{REGIONS[target_region].label}主号切换为 {slot_label}{pid}{name_part}。"
+        if default_region in REGIONS and default_region != target_region:
+            msg += (
+                f"\n提示：你的个人默认区服当前为{REGIONS[default_region].label}（{default_region}），"
+                f"如需不带前缀默认查{REGIONS[target_region].label}，可发送「默认区服 {target_region}」。"
+            )
+        eprefix = region_cmd_prefix(target_region, default_region=default_region)
+        buttons = [
+            QQButton("查资料", "command", f"/{eprefix}查资料", enter=True, style=1, button_id="bdon_profile"),
+            QQButton("绑定列表", "command", "/绑定列表", enter=True, style=0, button_id="bdon_list_bindings"),
+        ]
+        if default_region in REGIONS and default_region != target_region:
+            buttons.append(
+                QQButton(
+                    f"默认切{REGIONS[target_region].label[:2]}",
+                    "command",
+                    f"/默认区服 {target_region}",
+                    enter=True,
+                    style=0,
+                    button_id="bdon_switch_default",
+                )
+            )
+        switch_prompt = RichPrompt(
+            plain_text=msg,
+            markdown_text=escape_markdown(msg),
+            buttons=tuple(buttons),
+            per_row=2,
         )
+        async for result in self._emit_prompt(event, switch_prompt):
+            yield result
 
     async def _handle_binding(
         self,
@@ -2739,9 +2869,17 @@ class BdonPlugin(Star):
                 yield event.plain_result(self._cloud_error_text(exc))
                 return
             if removed:
-                yield event.plain_result(
-                    f"已解绑资料。{promoted_note}若需撤销平台上的存档授权，请在 bdon.moe 账号页操作。"
+                unbind_msg = f"已解绑资料。{promoted_note}若需撤销平台上的存档授权，请在 bdon.moe 账号页操作。"
+                unbind_prompt = RichPrompt(
+                    plain_text=unbind_msg,
+                    markdown_text=escape_markdown(unbind_msg),
+                    buttons=(
+                        QQButton("绑定列表", "command", "/绑定列表", enter=True, style=1, button_id="bdon_list_bindings"),
+                        QQButton("绑定新账号", "command", f"/{prefix}绑定 ", enter=False, style=0, button_id="bdon_bind_id"),
+                    ),
                 )
+                async for result in self._emit_prompt(event, unbind_prompt):
+                    yield result
             else:
                 yield event.plain_result("该范围内没有已绑定资料。")
             return
@@ -2757,18 +2895,81 @@ class BdonPlugin(Star):
                 profile_tokens.append(token.lstrip("#＃"))
         raw = profile_tokens[0] if profile_tokens else ""
         if not raw:
-            yield event.plain_result(
-                f"用法：{prefix}绑定存档 <资料ID> [主号]。同区支持多账号槽位，绑定只保存公开资料书签。"
-            )
+            invite_url = await self._safe_invite_link() if cloud is not None else ""
+            if cloud is not None:
+                selected = region if region_prefix else None
+                try:
+                    rows, default_region = await self._fetch_cloud_bindings(event, cloud, selected)
+                except CloudError:
+                    rows, default_region = [], ""
+                notice = await self._legacy_migration_notice(actor, rows)
+                if rows:
+                    prompt = build_bind_status_prompt(
+                        rows,
+                        default_region=default_region,
+                        prefix=prefix,
+                        selected_region=selected or "",
+                        invite_url=invite_url if actor.private else "",
+                        is_private=actor.private,
+                        has_cloud=True,
+                        notice=notice,
+                    )
+                else:
+                    prompt = build_bind_onboarding_prompt(
+                        prefix=prefix,
+                        invite_url=invite_url,
+                        is_private=actor.private,
+                        has_cloud=True,
+                        notice=notice,
+                    )
+                async for result in self._emit_prompt(event, prompt):
+                    yield result
+                return
+
+            local_rows: list[dict[str, Any]] = []
+            try:
+                for cand in ((region,) if region_prefix else ("tw", "jp", "en", "kr")):
+                    item = await self.binding_store.get(actor, cand)
+                    if item is not None:
+                        local_rows.append(
+                            {"id": 1, "region": cand, "profileId": item.profile_id, "slotOrder": 1, "isPrimary": True}
+                        )
+            except (OSError, ValueError):
+                local_rows = []
+            if local_rows:
+                prompt = build_bind_status_prompt(
+                    local_rows,
+                    prefix=prefix,
+                    selected_region=region if region_prefix else "",
+                    is_private=actor.private,
+                    has_cloud=False,
+                )
+            else:
+                prompt = build_bind_onboarding_prompt(
+                    prefix=prefix,
+                    is_private=actor.private,
+                    has_cloud=False,
+                )
+            async for result in self._emit_prompt(event, prompt):
+                yield result
             return
+
         effective = region if region_prefix else (infer_profile_region(raw) or "jp")
         profile_id = validate_profile_id(effective, raw)
         if profile_id is None:
-            yield event.plain_result(self._profile_id_format_text(effective))
+            fmt_prompt = build_bind_error_prompt(
+                self._profile_id_format_text(effective, action="绑定"),
+                prefix=prefix,
+            )
+            async for result in self._emit_prompt(event, fmt_prompt):
+                yield result
             return
 
         display_name = ""
-        slot_note = ""
+        slot_order: int | None = None
+        is_primary: bool | None = None
+        primary_row: dict[str, Any] | None = None
+        default_region = ""
         notice = ""
         try:
             if cloud is not None:
@@ -2779,35 +2980,54 @@ class BdonPlugin(Star):
                 if created.get("region") != effective or created.get("profileId") != profile_id:
                     raise CloudError("invalid binding response", code="protocol")
                 display_name = str(created.get("displayName") or "").strip()
-                slot_order = created.get("slotOrder")
-                is_primary = created.get("isPrimary")
-                if isinstance(slot_order, int) and slot_order > 0:
-                    slot_note = f" · 槽位 u{slot_order}"
-                if is_primary is True:
-                    slot_note += "（主号）"
-                rows, _ = await self._fetch_cloud_bindings(event, cloud)
+                raw_slot = created.get("slotOrder")
+                slot_order = raw_slot if isinstance(raw_slot, int) and raw_slot > 0 else None
+                raw_primary = created.get("isPrimary")
+                is_primary = raw_primary if isinstance(raw_primary, bool) else None
+                rows, default_region = await self._fetch_cloud_bindings(event, cloud)
+                if is_primary is False:
+                    region_rows = [row for row in rows if row.get("region") == effective]
+                    primary_row = next((row for row in region_rows if row.get("isPrimary") is True), None)
                 notice = await self._legacy_migration_notice(actor, rows)
             else:
                 await self.binding_store.set(actor, SaveBinding(
                     effective, profile_id, SAVE_SERVERS[effective], datetime.now().isoformat(timespec="seconds")
                 ))
         except CloudError as exc:
-            yield event.plain_result(self._profile_error_text(exc))
+            if exc.not_found:
+                not_found_msg = (
+                    f"❌ 未在{REGIONS[effective].label}找到资料 ID {profile_id}（可能 ID 有误或未公开资料）。\n"
+                    "请核对区服与 ID：繁中服(tw) 2 开头 11 位、国际服(en) 3 开头 11 位、韩服(kr) 4 开头 11 位；"
+                    "日服请加 jp 前缀（如 jp 绑定 123456）。"
+                )
+                err_prompt = build_bind_error_prompt(not_found_msg, prefix=prefix, code="not_found")
+            else:
+                err_prompt = build_bind_error_prompt(
+                    self._profile_error_text(exc), prefix=prefix, code=exc.code
+                )
+            async for result in self._emit_prompt(event, err_prompt):
+                yield result
             return
         except (ValueError, OSError):
             yield event.plain_result("无法保存本地资料绑定，请稍后重试。")
             return
 
-        name_note = f"（{display_name}）" if display_name else ""
-        note = (
-            "绑定只保存公开书签，不代表已授权存档；使用存档请用同一 StarMoe 通行证"
-            "在 bdon.moe 账号页授权。"
+        invite_url = await self._safe_invite_link() if (actor.private and cloud is not None) else ""
+        prompt = build_bind_success_prompt(
+            region=effective,
+            profile_id=profile_id,
+            display_name=display_name,
+            slot_order=slot_order,
+            is_primary=is_primary,
+            primary_row=primary_row,
+            default_region=default_region,
+            invite_url=invite_url,
+            is_private=actor.private,
+            has_cloud=cloud is not None,
+            notice=notice,
         )
-        if actor.private and cloud is not None:
-            note += f" 平台授权页：{await self._invite_link()}"
-        yield event.plain_result(
-            f"已绑定{REGIONS[effective].label}公开资料 {profile_id}{name_note}{slot_note}。 {note}{notice}"
-        )
+        async for result in self._emit_prompt(event, prompt):
+            yield result
 
     async def _handle_profile_command(
         self,
@@ -2867,9 +3087,14 @@ class BdonPlugin(Star):
         profile_id = query or (binding.profile_id if binding else "")
         if not profile_id:
             notice = await self._legacy_migration_notice(actor)
-            yield event.plain_result(
-                self._profile_usage_text(_display_prefix(region_prefix)) + notice
-            )
+            async for result in self._emit_unbound_prompt(
+                event,
+                self._profile_usage_text(_display_prefix(region_prefix)) + notice,
+                prefix=_display_prefix(region_prefix),
+                actor=actor,
+                cloud=self._get_cloud_client(),
+            ):
+                yield result
             return
         effective = (
             self._profile_region(region, bool(region_prefix), profile_id)
@@ -3581,10 +3806,15 @@ class BdonPlugin(Star):
             yield event.plain_result("歌曲进度仅可在私聊查询；开放平台直连只支持公开查询，存档功能需要 ournotes-cloud。")
             return
         if binding is None:
-            yield event.plain_result(
+            async for result in self._emit_unbound_prompt(
+                event,
                 f"还没有绑定存档。请先发送「{prefix}绑定存档 资料ID」，"
-                "并在授权页选择要授权的存档。"
-            )
+                "并在授权页选择要授权的存档。",
+                prefix=prefix,
+                actor=actor,
+                cloud=self._get_cloud_client(),
+            ):
+                yield result
             return
         if query and query != binding.profile_id:
             yield event.plain_result(
@@ -3629,7 +3859,8 @@ class BdonPlugin(Star):
             yield event.plain_result(str(exc))
             return
         except CloudError as exc:
-            yield event.plain_result(self._save_profile_error_text(exc))
+            async for result in self._emit_save_error(event, exc, prefix=prefix, actor=actor):
+                yield result
             return
         except Exception as exc:  # noqa: BLE001
             logger.warning("[bdon] could not load song progression")
@@ -3703,7 +3934,14 @@ class BdonPlugin(Star):
             )
             if row is None or type(row.get("id")) is not int:
                 notice = await self._legacy_migration_notice(actor)
-                yield event.plain_result(f"请先发送「{prefix}绑定存档 资料ID」。{notice}")
+                async for result in self._emit_unbound_prompt(
+                    event,
+                    f"请先发送「{prefix}绑定存档 资料ID」。{notice}",
+                    prefix=prefix,
+                    actor=actor,
+                    cloud=cloud,
+                ):
+                    yield result
                 return
             target = row["region"]
             bid = row["id"]
@@ -3718,7 +3956,8 @@ class BdonPlugin(Star):
             yield event.plain_result(str(exc))
             return
         except CloudError as exc:
-            yield event.plain_result(self._save_profile_error_text(exc))
+            async for result in self._emit_save_error(event, exc, prefix=prefix, actor=actor):
+                yield result
             return
         members = _as_int(data.get("memberCardCount"), 0)
         supports = _as_int(data.get("supportCardCount"), 0)
@@ -4396,21 +4635,40 @@ class BdonPlugin(Star):
             )
             if row is None or not isinstance(row.get("id"), int):
                 notice = await self._legacy_migration_notice(actor)
-                yield event.plain_result(
-                    f"请先发送「{prefix}绑定存档 <资料ID>」并「{prefix}导入存档」。{notice}"
-                )
+                async for result in self._emit_unbound_prompt(
+                    event,
+                    f"请先发送「{prefix}绑定存档 <资料ID>」并「{prefix}导入存档」。{notice}",
+                    prefix=prefix,
+                    actor=actor,
+                    cloud=cloud,
+                ):
+                    yield result
                 return
             target_region = str(row.get("region") or requested_region or region)
             if requested_region and requested_region != target_region:
-                yield event.plain_result(
-                    f"请先发送「{requested_region} 绑定存档 <资料ID>」并导入该区服的存档。"
-                )
+                async for result in self._emit_unbound_prompt(
+                    event,
+                    f"请先发送「{requested_region} 绑定存档 <资料ID>」并导入该区服的存档。",
+                    prefix=f"{requested_region} ",
+                    actor=actor,
+                    cloud=cloud,
+                ):
+                    yield result
                 return
             access = await self._private_access(event, cloud, actor, row["id"], target_region)
             if access.profile_id != row.get("profileId"):
                 raise self._proof_required()
             if not access.snapshot_version:
-                yield event.plain_result("已授权存档，请先在私聊导入当前存档再组卡。")
+                need_import_msg = "已授权存档，请先在私聊导入当前存档再组卡。"
+                import_prompt = RichPrompt(
+                    plain_text=need_import_msg,
+                    markdown_text=escape_markdown(need_import_msg),
+                    buttons=(
+                        QQButton("导入存档", "command", f"/{prefix}导入存档", enter=True, style=1, button_id="bdon_import_save"),
+                    ),
+                )
+                async for result in self._emit_prompt(event, import_prompt):
+                    yield result
                 return
             event_calendar = None
             if any(parse_event_selector(token) is not None for token in tokens):
@@ -4511,7 +4769,8 @@ class BdonPlugin(Star):
         except BindingSlotError as exc:
             yield event.plain_result(str(exc))
         except CloudError as exc:
-            yield event.plain_result(self._save_profile_error_text(exc))
+            async for result in self._emit_save_error(event, exc, prefix=prefix, actor=actor):
+                yield result
         except Exception as exc:  # noqa: BLE001
             logger.warning("[bdon] deck command failed")
             yield event.plain_result("组卡暂不可用，请稍后重试。")

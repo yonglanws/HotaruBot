@@ -369,13 +369,15 @@ COMMAND_SPECS: tuple[CommandSpec, ...] = (
         aliases=("綁定存檔", "绑定", "綁定", "bind"),
         category="玩家资料",
         label="绑定存档",
-        usage="{prefix}绑定存档 <资料ID> [主号]",
-        description="同区支持绑定多个槽位（u1..uN），首绑自动设为主号；加「主号」可设为当前主号。",
-        examples=("{prefix}绑定存档 21119987976", "{prefix}jp 绑定存档 123456789 主号"),
+        usage="{prefix}绑定存档 [资料ID] [主号]",
+        description="不填参数显示绑定引导或当前账号；同区支持多槽位（u1..uN），加「主号」可设为当前主号。",
+        examples=("{prefix}绑定", "{prefix}绑定存档 21119987976", "{prefix}jp 绑定存档 123456789 主号"),
         help_body=(
             "【绑定存档】把资料 ID 绑定到当前账号\n"
-            "用法：{prefix}绑定存档 <资料ID> [主号]\n"
-            "区服按 ID 自动判断；同区支持多账号槽位，绑定只记录公开资料书签，不保存也不授权存档内容。\n"
+            "用法：{prefix}绑定存档 [资料ID] [主号]\n"
+            "不填参数时展示绑定引导（未绑定）或已绑账号列表；区服按 ID 自动判断，"
+            "同区支持多账号槽位，绑定只记录公开资料书签。\n"
+            "例：{prefix}绑定\n"
             "例：{prefix}绑定存档 21119987976"
         ),
         include_in_kind_maps=False,
