@@ -2,7 +2,7 @@
 
 《BanG Dream! Our Notes》全功能 AstrBot 插件（当前版本 `v1.12.0`，兼容 AstrBot `>= 4.5.0`）。提供歌曲、2D 谱面、卡牌、支援卡、贴纸、四格漫画、活动、卡池、图鉴、模拟抽卡、玩家资料卡、实时/历史榜线、游戏公告与 Haneoka 智能组卡查询。
 
-> **前后端分工**：本插件是 HotaruBot 架构中的**前端薄客户端**——负责聊天指令解析、本地 MasterData 同步与检索、HTML 排版与生图（通过 AstrBot `html_render` / `t2i`）；实时查询、绑定、加密存档与组卡计算通过 HTTP 契约调用后端 `ournotes-cloud`（`HotaruBot` 仓库）。
+> **前后端分工**：本插件是 HotaruBot 架构中的**前端薄客户端**——负责聊天指令解析、本地 MasterData 同步与检索、HTML 排版与生图（通过 AstrBot `html_render` / `t2i`）；实时查询、绑定、加密存档与组卡计算通过 HTTP 契约调用后端 `ournotes-cloud`（`HotaruBot-Backend` 仓库）。
 
 > **HotaruBot** Designed by yonglanws。感谢 [StarMoe](https://github.com/StarMoe-org)、[luoxiadesu/moenotes-chart-renderer](https://github.com/luoxiadesu/moenotes-chart-renderer)、[Haneoka](https://haneoka.org) 与 [AstrBot](https://github.com/AstrBotDevs/AstrBot) 等社区项目的支持，详见文末[致谢与关联项目](#7-致谢与关联项目)。
 
@@ -191,7 +191,7 @@ python tests/build_font.py
 | **moenotes-chart-renderer** | [luoxiadesu/moenotes-chart-renderer](https://github.com/luoxiadesu/moenotes-chart-renderer) | MIT | 移植与参考其 2D 24 轨谱面解析、物量/覆盖率统计与整谱分列竖向排版逻辑 |
 | **Haneoka** | [haneoka.org](https://haneoka.org) | AGPL-3.0-only（第 7(b) 条） | 提供智能组卡核心算法与数据集；所有组卡结果保留官方署名 `Team-building algorithm from Haneoka — https://haneoka.org` |
 | **AstrBot** | [AstrBotDevs/AstrBot](https://github.com/AstrBotDevs/AstrBot) | AGPL-3.0 | 提供机器人插件运行框架、事件调度、WebUI 配置表单与 `html_render` 生图通道 |
-| **HotaruBot（`ournotes-cloud` / `moenotes-ranking`）** | 配套后端服务 | — | 负责统一缓存、账号绑定、AES-GCM 存档加密管理、榜线历史采样与 Haneoka 组卡任务队列调度 |
+| **HotaruBot-Backend（`ournotes-cloud` / `moenotes-ranking`）** | 配套后端服务 | — | 负责统一缓存、账号绑定、AES-GCM 存档加密管理、榜线历史采样与 Haneoka 组卡任务队列调度 |
 
 > **版权说明**：游戏内文字、MasterData、卡面与曲绘等原图版权归 **StarMoe** 与游戏权利方所有，仅用于社区非商业查阅与展示。
 
