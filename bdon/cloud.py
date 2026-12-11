@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import uuid
 from typing import Any
 from urllib.parse import quote
 
@@ -28,11 +29,13 @@ class CloudError(RuntimeError):
         status: int = 0,
         code: str = "",
         retry_after: int = 0,
+        request_id: str = "",
     ) -> None:
         super().__init__(message)
         self.status = status
         self.code = code
         self.retry_after = retry_after
+        self.request_id = request_id
 
     @property
     def not_found(self) -> bool:
@@ -124,11 +127,13 @@ class CloudClient:
         accept: str = "application/json",
         actor: Actor | None = None,
         region: str | None = None,
+        request_id: str | None = None,
     ) -> Any:
         if not self.configured:
             raise CloudError("尚未配置 ournotes-cloud 地址（cloud_base）", code="not_configured")
         url = f"{self.base}/{path.lstrip('/')}"
-        headers: dict[str, str] = {"Accept": accept}
+        req_id = (request_id or "").strip() or uuid.uuid4().hex[:16]
+        headers: dict[str, str] = {"Accept": accept, "X-Request-Id": req_id}
         if self.api_key:
             headers["Authorization"] = f"Bearer {self.api_key}"
         options = {}
@@ -141,6 +146,7 @@ class CloudClient:
             ) as response:
                 raw = await response.read()
                 content_type = response.headers.get("content-type", "")
+                resp_req_id = (response.headers.get("X-Request-Id") or req_id).strip()
                 if response.status in {200, 201, 202, 204}:
                     if response.status == 204 or not raw:
                         return None
@@ -154,21 +160,29 @@ class CloudClient:
                                 "ournotes-cloud 返回了无法解析的 JSON",
                                 status=response.status,
                                 code="invalid_json",
+                                request_id=resp_req_id,
                             ) from exc
                     return raw
-                raise self._error(response.status, raw, response.headers)
+                raise self._error(response.status, raw, response.headers, request_id=resp_req_id)
         except CloudError:
             raise
         except (asyncio.TimeoutError, TimeoutError) as exc:
-            raise CloudError("ournotes-cloud 请求超时，请稍后重试", code="timeout") from exc
+            raise CloudError(
+                "ournotes-cloud 请求超时，请稍后重试", code="timeout", request_id=req_id
+            ) from exc
         except aiohttp.ClientError as exc:
-            raise CloudError(f"无法连接 ournotes-cloud：{exc}", code="network") from exc
+            raise CloudError(
+                f"无法连接 ournotes-cloud：{exc}", code="network", request_id=req_id
+            ) from exc
 
     @staticmethod
-    def _error(status: int, raw: bytes, headers: Any) -> CloudError:
+    def _error(
+        status: int, raw: bytes, headers: Any, *, request_id: str = ""
+    ) -> CloudError:
         text = raw.decode("utf-8", errors="replace")[:300]
         code = ""
         message = text
+        resolved_req_id = (headers.get("X-Request-Id") or request_id or "").strip() if headers else request_id
         try:
             payload = json.loads(raw.decode("utf-8"))
             if isinstance(payload, dict):
@@ -176,12 +190,14 @@ class CloudClient:
                 if isinstance(error, dict):
                     code = str(error.get("code") or "")
                     message = str(error.get("message") or message)
+                    resolved_req_id = str(error.get("requestId") or resolved_req_id or "").strip()
                 elif isinstance(error, str):
                     code = error
+                resolved_req_id = str(payload.get("requestId") or resolved_req_id or "").strip()
         except Exception:  # noqa: BLE001
             pass
         try:
-            retry_after = int(headers.get("Retry-After") or 0)
+            retry_after = int(headers.get("Retry-After") or 0) if headers else 0
         except (TypeError, ValueError):
             retry_after = 0
         return CloudError(
@@ -189,6 +205,7 @@ class CloudClient:
             status=status,
             code=code or f"http_{status}",
             retry_after=retry_after,
+            request_id=resolved_req_id,
         )
 
     async def get_json(self, path: str, params: dict[str, Any] | None = None) -> Any:
@@ -305,23 +322,40 @@ class CloudClient:
 
     # -- binding / save / deck endpoints --------------------------------------
 
-    async def list_bindings(
+    async def list_bindings_with_preferences(
         self, platform: str, user_id: str, *, actor: Actor | None = None, region: str | None = None
-    ) -> list[dict[str, Any]]:
+    ) -> tuple[list[dict[str, Any]], str]:
+        params = {"region": region} if region else None
         payload = await self.request(
             "GET", f"/v1/bindings/{quote(platform, safe='')}/{quote(user_id, safe='')}",
-            actor=actor, region=region,
+            params=params, actor=actor, region=region,
         )
         if isinstance(payload, dict) and "bindings" in payload:
             rows = payload["bindings"]
+            default_region = str(payload.get("defaultRegion") or "").strip().lower()
             if rows is None:
-                return []
+                return [], default_region
             if isinstance(rows, list) and all(isinstance(row, dict) for row in rows):
-                return rows
+                return rows, default_region
         raise CloudError("ournotes-cloud 返回了无法识别的绑定列表", code="protocol")
 
+    async def list_bindings(
+        self, platform: str, user_id: str, *, actor: Actor | None = None, region: str | None = None
+    ) -> list[dict[str, Any]]:
+        rows, _ = await self.list_bindings_with_preferences(
+            platform, user_id, actor=actor, region=region
+        )
+        return rows
+
     async def create_binding(
-        self, platform: str, user_id: str, region: str, profile_id: str, *, actor: Actor | None = None
+        self,
+        platform: str,
+        user_id: str,
+        region: str,
+        profile_id: str,
+        *,
+        set_primary: bool = False,
+        actor: Actor | None = None,
     ) -> dict[str, Any]:
         payload = await self.request(
             "POST", "/v1/bindings",
@@ -330,15 +364,53 @@ class CloudClient:
                 "platformUserId": user_id,
                 "region": region,
                 "profileId": profile_id,
+                "setPrimary": bool(set_primary),
             },
             actor=actor, region=region,
         )
         return payload if isinstance(payload, dict) else {}
 
+    async def set_primary_binding(
+        self, binding_id: int, *, actor: Actor | None = None, region: str | None = None
+    ) -> dict[str, Any]:
+        payload = await self.request(
+            "PATCH", f"/v1/bindings/{int(binding_id)}/primary",
+            json_body={}, actor=actor, region=region,
+        )
+        return payload if isinstance(payload, dict) else {}
+
     async def delete_binding(
         self, binding_id: int, *, actor: Actor | None = None, region: str | None = None
-    ) -> None:
-        await self.request("DELETE", f"/v1/bindings/{int(binding_id)}", actor=actor, region=region)
+    ) -> dict[str, Any]:
+        payload = await self.request(
+            "DELETE", f"/v1/bindings/{int(binding_id)}", actor=actor, region=region
+        )
+        return payload if isinstance(payload, dict) else {}
+
+    async def get_preferences(
+        self, platform: str, user_id: str, *, actor: Actor | None = None
+    ) -> str:
+        payload = await self.request(
+            "GET",
+            f"/v1/preferences/{quote(platform, safe='')}/{quote(user_id, safe='')}",
+            actor=actor,
+        )
+        if isinstance(payload, dict):
+            return str(payload.get("defaultRegion") or "").strip().lower()
+        return ""
+
+    async def set_preferences(
+        self, platform: str, user_id: str, default_region: str, *, actor: Actor | None = None
+    ) -> str:
+        payload = await self.request(
+            "PUT",
+            f"/v1/preferences/{quote(platform, safe='')}/{quote(user_id, safe='')}",
+            json_body={"defaultRegion": default_region},
+            actor=actor,
+        )
+        if isinstance(payload, dict):
+            return str(payload.get("defaultRegion") or "").strip().lower()
+        return default_region
 
     async def save_access(self, binding_id: int, *, actor: Actor, region: str) -> SaveAccess:
         payload = await self.request(
@@ -346,7 +418,10 @@ class CloudClient:
         )
         access = SaveAccess.from_response(payload, binding_id, region)
         if access is None:
-            raise CloudError("无法核验当前存档归属", status=403, code="proof_required")
+            raise CloudError(
+                "无法核验当前存档归属（需要 bdon.moe 存档授权与云端核验来源）",
+                status=403, code="proof_required",
+            )
         return access
 
     async def import_save(

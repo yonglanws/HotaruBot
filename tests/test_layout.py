@@ -15,7 +15,7 @@ from test_render_budget import ROOT, _cards, _renderer, constants, models, searc
 
 from astrbot_plugin_bdon.bdon.chart import parse_score  # noqa: E402
 from astrbot_plugin_bdon.bdon.chartsheet import build_sheet  # noqa: E402
-from astrbot_plugin_bdon.bdon.deck import build_deck_view  # noqa: E402
+from astrbot_plugin_bdon.bdon.deck import build_deck_view, index_catalog  # noqa: E402
 from astrbot_plugin_bdon.bdon.render import _inject_font_face, _inject_icons, screenshot_options  # noqa: E402
 
 LONG_LABEL = "UnbrokenLabel" * 15
@@ -245,9 +245,14 @@ def _profile_fixture() -> dict:
     return dict(
         page_title="合成资料卡", player=SimpleNamespace(name="版式测试", profile_id="20000000000", rank_exp=12345),
         region_label="繁中服", level=50, avatar_face=SYNTHETIC_ART,
-        favorite=dict(art=SYNTHETIC_ART, title="测试卡牌", sub="测试乐队 · 成员卡",
-                      awake=5, card_rank=5, live_skill=5, performance_skill=5),
-        deck=dict(name="测试编队", slots=[dict(member_art=SYNTHETIC_ART, support_art=SYNTHETIC_ART)] * 5),
+        background=SYNTHETIC_ART,
+        profile_card_name="Set1",
+        profile_card_pages=9,
+        profile_cards=[dict(page=p, src=SYNTHETIC_ART) for p in range(1, 10)],
+        deck=dict(name="测试编队", slots=[dict(
+            member_art=SYNTHETIC_ART, member_rarity=4, member_attr="翡翠", member_rank=5,
+            support_art=SYNTHETIC_ART, support_rarity=4, support_attr="翡翠", support_rank=5,
+        )] * 5),
         overview=dict(hsr=250000, hsr_label="黄金", stage_points=200, deck_power=1626421),
         band_rows=[dict(name=band["name"], color=band["color"], rating=512345, rank_label="C1",
                         hsr=30000, hsr_label="白银", hsr_grade="silver", ap=7, arena="新手")
@@ -263,10 +268,12 @@ def test_fixed_profile_raster_keeps_key_fields(chromium, render_markup) -> None:
         canvas = _box(page, ".canvas")
         assert (canvas["width"], canvas["height"]) == (1160, 688)
         assert page.evaluate("[document.documentElement.scrollWidth, document.documentElement.scrollHeight]") == [1160, 688]
-        for selector in (".name", ".level-badge", ".fav-title", ".deck-wrap", ".band-row", ".rank-tile", ".song-trow:last-child"):
+        for selector in (".name", ".level-badge", ".deck-wrap", ".cards-wrap", ".card-featured", ".card-mini:last-child", ".band-row", ".rank-tile", ".song-trow:last-child"):
             field = _box(page, selector)
             assert field["x"] >= 0 and field["x"] + field["width"] <= 1160, selector
             assert field["y"] >= 0 and field["y"] + field["height"] <= 688, selector
+        assert page.locator(".deck .member-thumb .thumb-frame").count() == 5
+        assert page.locator(".deck .support-thumb .thumb-frame").count() == 5
         raster = _raster(page, options)
         assert (raster.width, raster.height) == (1508, 894)
 
@@ -275,13 +282,25 @@ def test_fixed_profile_raster_keeps_key_fields(chromium, render_markup) -> None:
 def test_deck_canvas_is_not_its_configured_viewport(chromium, render_markup, viewport) -> None:
     team = dict(rank=1, power=10000, score=20000, payoff=42,
                 layout=dict(members=[1, 2, 3, 4, 5], snaps=[None] * 5))
-    view = build_deck_view({"result": {"status": "ok", "result": {"teams": [team]}}}, {})
+    catalog = index_catalog({
+        "memberCards": [
+            {"id": i, "characterId": 100 + i, "cardType": 1, "rarity": 4}
+            for i in range(1, 6)
+        ],
+        "characters": [
+            {"id": 100 + i, "name": {"zh-Hans": f"测试角色{i}"}}
+            for i in range(1, 6)
+        ],
+    })
+    view = build_deck_view({"result": {"status": "ok", "result": {"teams": [team]}}}, catalog)
     html = render_markup("deck_result.html", **view)
     options = screenshot_options(viewport, "webp", 90, constants.DECK_SCALE, 120)
     with _offline_page(chromium, html, options) as page:
         assert _box(page, ".page")["width"] == 1200
         assert page.viewport_size["width"] == viewport
         assert page.locator(".best-deck .member-card").count() == 5
+        assert page.locator(".best-deck .attr-icon").count() == 5
+        assert page.locator(".best-deck .member-thumb .thumb-frame").count() == 5
         credit = page.locator(".footer .attr")
         assert credit.is_visible()
         assert credit.inner_text() == "Team-building algorithm from Haneoka — https://haneoka.org"

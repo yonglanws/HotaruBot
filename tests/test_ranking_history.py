@@ -215,31 +215,12 @@ def test_format_ranking_line() -> None:
     assert "过期" in text
 
 
-def test_format_ranking_history() -> None:
-    data = {
-        "step": "1h",
-        "coverage": 0.98,
-        "gaps": [{"from": 1, "to": 2}],
-        "gapsAvailable": True,
-        "series": [
-            {"rank": 1000, "points": []},
-            {"rank": 100, "points": [{"t": 1, "score": 1000}, {"t": 2, "score": 1500}]},
-        ],
-    }
-    text = plugin_main.BdonPlugin._format_ranking_history("tw", "42", data)
-    assert "覆盖率 98%" in text
-    assert "断档 1 段" in text
-    assert "1,000 → 1,500" in text and "+500" in text
-    assert "#1000  暂无数据" in text
-    assert [line.split()[0] for line in text.splitlines() if line.startswith("#")] == ["#100", "#1000"]
-
-
-def test_ranking_history_commands_route() -> None:
+def test_ranking_history_aliases_route_to_ranking() -> None:
     for word in ("榜线历史", "榜線歷史", "查线历史", "查線歷史", "ranking-history"):
         match = plugin_main.COMMAND_RE.match(f"{word} 42 100 1h")
         assert match is not None, word
         assert (match.group("cmd") or "").lower() == word.lower()
-        assert constants.COMMAND_ALIASES[word] == "ranking_history"
+        assert constants.COMMAND_ALIASES[word] == "ranking"
     match = plugin_main.COMMAND_RE.match("查线 42")
     assert match is not None and match.group("cmd") == "查线"
 
@@ -275,36 +256,70 @@ def test_handler_falls_back_to_snapshot_text() -> None:
     assert cloud.snapshot_calls == 1
 
 
-def test_handler_ranking_history_text() -> None:
+def test_handler_ranking_with_step_passes_step_to_history() -> None:
     plugin = plugin_main.BdonPlugin(None, {"auto_sync": False})
+    plugin.renderer = _FailingRenderer()  # type: ignore[assignment]
+    calls: list[tuple[str, int, str, str]] = []
     cloud = _FakeCloud(
+        line={"tiers": [{"rank": 100, "score": 2000}]},
         history={
             "step": "5m",
-            "coverage": 1.0,
-            "series": [
-                {"rank": 100, "points": [{"t": 1, "score": 10}, {"t": 2, "score": 20}]}
-            ],
-        }
+            "series": [{"rank": 100, "points": [{"t": 1, "score": 10}, {"t": 2, "score": 20}]}],
+        },
     )
+
+    async def tracked_history(region: str, event_id: int, ranks: str, step: str):
+        calls.append((region, event_id, ranks, step))
+        return cloud.history
+
+    cloud.ranking_history = tracked_history  # type: ignore[assignment]
     plugin._get_cloud_client = lambda: cloud  # type: ignore[assignment]
     results = asyncio.run(
         _collect(
-            plugin._handle_cloud_query(_FakeEvent(), "tw", "", "ranking_history", "42 100 5m")
+            plugin._handle_cloud_query(_FakeEvent(), "tw", "", "ranking", "42 100 5m")
         )
     )
     assert results[0][0] == "plain"
-    assert "榜线历史（5m）" in results[0][1] and "10 → 20" in results[0][1]
-    assert cloud.history_calls == 1
+    assert "2,000" in results[0][1]
+    assert calls == [("tw", 42, "100", "5m")]
 
 
-def test_handler_ranking_history_unavailable() -> None:
+def test_monotone_cubic_svg_path_and_history_charts() -> None:
+    path_d = plugin_main._monotone_cubic_svg_path([(0.0, 100.0), (50.0, 60.0), (100.0, 20.0)])
+    assert path_d.startswith("M 0.0,100.0 C ")
+    assert plugin_main._monotone_cubic_svg_path([(10.0, 20.0)]) == ""
+
     plugin = plugin_main.BdonPlugin(None, {"auto_sync": False})
-    cloud = _FakeCloud(history_error=CloudError("down", status=503))
-    plugin._get_cloud_client = lambda: cloud  # type: ignore[assignment]
-    results = asyncio.run(
-        _collect(
-            plugin._handle_cloud_query(_FakeEvent(), "tw", "", "ranking_history", "42 100")
-        )
+    data = {
+        "eventName": "测试活动",
+        "step": "1h",
+        "coverage": 0.95,
+        "gaps": [{"from": 1790007200, "to": 1790010800}],
+        "gapsAvailable": True,
+        "series": [
+            {
+                "rank": 100,
+                "points": [
+                    {"t": 1790000000, "score": 10000},
+                    {"t": 1790003600, "score": 25000},
+                    {"t": 1790014400, "score": 55000},
+                    {"t": 1790018000, "score": 80000},
+                ],
+            }
+        ],
+    }
+    env = plugin_main.PageRenderer(ROOT / "bdon" / "templates", None).env
+    line_ctx = plugin._ranking_context(
+        "tw",
+        "cn",
+        "",
+        "42",
+        {"tiers": [{"rank": 100, "score": 80000, "delta": 25000, "speedPerHour": 25000}]},
+        "line",
+        data,
     )
-    assert results[0][0] == "plain"
-    assert "暂时不可用" in results[0][1]
+    assert len(line_ctx["history_charts"]) == 2
+    ranking_html = env.get_template("ranking.html").render(**line_ctx)
+    assert "点数走势" in ranking_html and "时速 / 增量走势" in ranking_html
+    assert "断档" in ranking_html
+    assert "HotaruBot" in ranking_html and "Designed by yonglanws" in ranking_html

@@ -140,7 +140,7 @@ def test_command_help_returns_text_before_any_data_load() -> None:
     assert results and results[0][0] == "plain", results
     assert "查榜" in results[0][1]
     assert "1-10" in results[0][1]
-    assert "图片最多 40 档" in results[0][1] and "文本不显示玩家名" in results[0][1]
+    assert "图片最多展示 40 档" in results[0][1] and "图片默认隐藏玩家名" in results[0][1]
     assert "-1/+1" in results[0][1] and "最近将开始" in results[0][1]
 
 
@@ -196,7 +196,7 @@ def test_help_page_lists_the_haruki_group() -> None:
             "page_title": "帮助",
         },
     )
-    assert "Haruki 兼容写法" in html
+    assert "常用兼容写法" in html
     assert "图片最多 40 档" in html and "同步榜线活动" in html
     for word in ("个人信息", "打歌进度", "卡牌列表", "sk线", "挑战组卡", "长草组卡", "查bpm"):
         assert word in html, word
@@ -206,3 +206,18 @@ def test_help_page_lists_the_haruki_group() -> None:
     # Group descriptions are autoescaped, so markup inside them would leak as
     # literal "&lt;b&gt;" text on the page.
     assert "&lt;b&gt;" not in html
+
+
+def test_registry_drives_text_and_html_help_groups() -> None:
+    groups = help_mod.help_groups("jp ")
+    assert groups
+    by_kind = {
+        item["kind"]: item
+        for group in groups
+        for item in group["items"]
+    }
+    for kind in ("song", "card", "profile", "bind_save", "list_bindings", "switch_binding", "default_region", "deck"):
+        assert kind in by_kind, kind
+        assert by_kind[kind]["command"], kind
+        assert "{prefix}" not in by_kind[kind]["usage"], kind
+        assert help_mod.help_text(kind, "jp "), kind

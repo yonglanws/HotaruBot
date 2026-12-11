@@ -2,7 +2,7 @@
 {% from "_macros.html" import section_title %}
 
 {# Help content lives here so the font subset builder sees every glyph. #}
-{# 字体子集补充字符（含 Jinja 表达式内字符）：帐档梯碑铺榜线線公告组組导導图圖池绑綁解原证證优優耗时時候选員队隊无無综合力击撃激奏单單挑战戰冲衝徽章跳过過消期望理论論协協房间間均帧幀覆盖蓋偏差达達限法计算來自历史歷断斷抽稀秒 #}
+{# 字体子集补充字符（含 Jinja 表达式内字符）：帐档梯碑铺榜线線公告组組导導图圖池绑綁解原证證优優耗时時候选員队隊无無综合力击撃激奏单單挑战戰冲衝徽章跳过過消期望理论論协協房间間均帧幀覆盖蓋偏差达達限法计算來自历史歷断斷抽稀秒谢謝联聯开源源态態架调調核算采樣样储儲道通权權归歸游遊戏戲方算法接口框架后端开源代码基于 #}
 {% set help_groups = [
   {
     "title": "资料查询",
@@ -129,14 +129,14 @@
         "icon": "▣",
         "command": "绑定存档",
         "aliases": ["綁定存檔", "绑定", "bind", "解绑存档", "解绑"],
-        "desc": "绑定自己的公开资料 ID（繁中服 2 开头、国际服 3 开头、韩服 4 开头，均 11 位；日服为数字 ID）。绑定后按提示到 bdon.moe 授权存档；接入 ournotes-cloud 后可发送「导入存档」持久化缓存。",
+        "desc": "绑定自己的公开资料 ID（繁中服 2 开头、国际服 3 开头、韩服 4 开头，均 11 位；日服为数字 ID）。只保存公开资料书签，不证明存档属主；要用存档，请按「导入存档」的步骤在 bdon.moe 账号页授权并由云端核验归属。",
         "examples": ["绑定存档 21111111111", "jp 绑定 123456789", "解绑存档"]
       },
       {
         "icon": "⇩",
         "command": "导入存档",
         "aliases": ["導入存檔", "导入卡池", "import-save"],
-        "desc": "通过 ournotes-cloud 下载并加密保存已授权存档，返回成员卡与支援卡数量摘要，供「查资料」「查歌曲进度」与「组卡」复用。",
+        "desc": "开始使用存档：1. 用官方 StarMoe Box 把存档上传到 StarMoe；2. 用同一个 StarMoe 通行证登录 https://bdon.moe/account；3. 在账号页给应用授权存档（saves:read）；4. 云端核验归属可用后，在私聊发送「导入存档」，返回成员卡与支援卡数量。当前部署未配置核验来源时，第 4 步暂不可用。",
         "examples": ["导入存档", "jp 导入存档"]
       },
       {
@@ -164,16 +164,10 @@
       {
         "icon": "♯",
         "command": "查榜",
-        "aliases": ["榜线", "榜線", "查线", "sk线", "ranking"],
-        "desc": "查询活动当前的榜线，历史服务不可用时退回实时快照。图片最多 40 档，超出请减少名次；渲染失败改发文本（最多 100 档）。图片默认隐藏玩家名，文本不显示玩家名。活动可写当期 / 上期 / 下期，不填名次用常用档位。",
-        "examples": ["查榜 4", "查榜 当期 1-10"]
-      },
-      {
-        "icon": "↗",
-        "command": "榜线历史",
-        "aliases": ["榜線歷史", "查线历史", "ranking-history"],
-        "desc": "查看指定活动档位从开赛到现在的曲线摘要：覆盖率、采样断档、首末点数与变化。活动可写当期 / 上期 / 下期（-1 / +1）；名次写法同查榜，粒度可选 5m / 1h / 1d。",
-        "examples": ["榜线历史 上期 100 1h", "榜线历史 42 1-10 5m"]
+        "aliases": ["榜线", "榜線", "查线", "sk线", "榜线历史", "查线历史", "ranking"],
+        "wide": true,
+        "desc": "查询活动当前榜线与时间轴平滑曲线（含点数走势、时速走势与采样断档；历史服务不可用时退回实时快照）。图片最多 40 档，末尾可加 5m / 1h / 1d 切换曲线粒度（默认 1h）；渲染失败改发文本（最多 100 档）。",
+        "examples": ["查榜 4", "查榜 当期 1-10", "查榜 当期 100 5m"]
       },
       {
         "icon": "↗",
@@ -243,8 +237,8 @@
     ]
   },
   {
-    "title": "Haruki 兼容写法",
-    "sub": "世界计划 bot 用户的常用指令",
+    "title": "常用兼容写法",
+    "sub": "常见别名与快捷指令写法",
     "accent": "#8F57B6",
     "items": [
       {
@@ -305,7 +299,7 @@
   .help-hero-bar{position:relative;padding-left:18px}
   .help-hero-bar::before{content:"";position:absolute;top:3px;bottom:3px;left:0;width:6px;border-radius:3px;background:var(--primary-container)}
   .help-kicker{font-size:13px;letter-spacing:.08em;font-weight:600;color:var(--primary)}
-  .help-title{font-size:34px;font-weight:600;line-height:1.2;margin:4px 0 0;color:var(--text)}
+  .help-title{font-size:40px;font-weight:700;line-height:1.18;margin:0;letter-spacing:-.01em;color:var(--text)}
   .help-intro{font-size:16.5px;line-height:1.65;margin:10px 0 0;max-width:860px;color:var(--muted)}
   .help-intro b{font-weight:600;color:var(--text)}
   .format-bar{
@@ -351,20 +345,44 @@
   .tip p{font-size:15.5px;line-height:1.6;color:var(--muted);margin:0}
   .cmd-code{font-family:"SFMono-Regular",Consolas,"Noto Sans Mono",monospace;font-size:.92em;padding:1px 6px;border-radius:6px;background:var(--surface-2);border:1px solid var(--outline);color:var(--text);white-space:nowrap}
   /* ---- credit ---- */
-  .credit-strip{
-    display:flex;align-items:flex-start;gap:12px;margin-top:18px;padding:15px 18px;
-    border-radius:var(--radius-lg);border:1px solid color-mix(in srgb,var(--primary) 22%, transparent);
+  .credit-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+  .credit-card{
+    background:var(--surface);border:1px solid var(--outline);
+    border-left:4px solid var(--credit);
+    border-radius:var(--radius-lg);padding:15px 17px 14px;box-shadow:var(--shadow-soft);min-width:0;
+  }
+  .credit-head{display:flex;align-items:center;gap:10px}
+  .credit-icon{
+    width:34px;height:34px;flex:0 0 34px;display:grid;place-items:center;border-radius:10px;
+    font-size:17px;line-height:1;background:color-mix(in srgb,var(--credit) 11%, #ffffff);
+    color:var(--credit);
+  }
+  .credit-name{font-size:18.5px;font-weight:700;color:var(--text)}
+  .credit-role{
+    margin-left:auto;font-size:12px;font-weight:600;white-space:nowrap;
+    color:var(--credit);background:color-mix(in srgb,var(--credit) 10%, #ffffff);
+    border:1px solid color-mix(in srgb,var(--credit) 22%, transparent);
+    border-radius:999px;padding:3px 10px;
+  }
+  .credit-tags{display:flex;flex-wrap:wrap;gap:6px;margin-top:9px}
+  .credit-tag{
+    font-size:13px;color:var(--muted);background:var(--surface-low);border:1px solid var(--outline);
+    border-radius:6px;padding:2px 8px;font-family:"SFMono-Regular",Consolas,"Noto Sans Mono",monospace;
+  }
+  .credit-desc{font-size:14.5px;line-height:1.6;color:var(--muted);margin:9px 0 0}
+  .credit-note{
+    display:flex;align-items:center;gap:12px;margin-top:12px;padding:12px 16px;
+    border-radius:var(--radius-md);border:1px solid color-mix(in srgb,var(--primary) 22%, transparent);
     background:var(--primary-soft);
   }
-  .credit-mark{width:34px;height:34px;flex:0 0 34px;display:grid;place-items:center;border-radius:10px;background:var(--surface);color:var(--primary);font-size:17px;line-height:1;border:1px solid color-mix(in srgb,var(--primary) 20%, transparent)}
-  .credit-strip p{margin:0;font-size:15px;line-height:1.68;color:var(--primary-deep)}
-  .credit-strip b{font-weight:600;color:var(--text)}
+  .credit-mark{width:30px;height:30px;flex:0 0 30px;display:grid;place-items:center;border-radius:9px;background:var(--surface);color:var(--primary);font-size:15px;line-height:1;border:1px solid color-mix(in srgb,var(--primary) 20%, transparent)}
+  .credit-note p{margin:0;font-size:14px;line-height:1.6;color:var(--primary-deep)}
+  .credit-note b{font-weight:600;color:var(--text)}
 {% endblock %}
 
 {% block content %}
 <section class="help-hero">
   <div class="help-hero-bar">
-    <div class="help-kicker">OUR NOTES · 指令指南</div>
     <h1 class="help-title">邦多利 Our Notes 使用指南</h1>
     <p class="help-intro">直接发送指令即可查询，不需要斜杠。不带区服前缀时默认 <b>cn</b>：繁中服数据、简体中文。单条结果直接给出图片，多条结果返回列表，所有列表均不分页。</p>
   </div>
@@ -419,8 +437,59 @@
   <div class="tip"><span class="tip-dot"></span><p>世界计划专属玩法在邦多利<b>不适用</b>：MASTER / APPEND 谱面、烤森（MySekai）、5v5、3D 服装、PJSK Rating / B30、箱活 <span class="cmd-code">mnr1</span>。发送 <span class="cmd-code">ma</span> / <span class="cmd-code">apd</span> 会提示不支持，不会静默当成 EX。</p></div>
 </div>
 
-<div class="credit-strip">
+{{ section_title('致谢与关联项目', '感谢以下开源项目、算法与数据支持') }}
+<div class="credit-grid">
+  <article class="credit-card" style="--credit:#0072C2">
+    <div class="credit-head">
+      <span class="credit-icon">✦</span>
+      <span class="credit-name">StarMoe / bdon.moe</span>
+      <span class="credit-role">数据 · 规范 · 平台</span>
+    </div>
+    <div class="credit-tags">
+      <span class="credit-tag">StarMoe-org/moenotes</span>
+      <span class="credit-tag">moenotes-masterdata</span>
+      <span class="credit-tag">assets.bdon.moe</span>
+    </div>
+    <p class="credit-desc">视觉规范、技能数值与词条文案参考；提供 4 区服 MasterData 与游戏素材原图，以及 Open Platform / StarMoe Box 资料与存档授权接口。</p>
+  </article>
+  <article class="credit-card" style="--credit:#4F51BE">
+    <div class="credit-head">
+      <span class="credit-icon">♫</span>
+      <span class="credit-name">moenotes-chart-renderer</span>
+      <span class="credit-role">MIT · 谱面</span>
+    </div>
+    <div class="credit-tags">
+      <span class="credit-tag">luoxiadesu/moenotes-chart-renderer</span>
+    </div>
+    <p class="credit-desc">参考并移植其 2D 24 轨谱面解析、物量与技能覆盖率统计逻辑，以及整谱分列竖向排版方式。</p>
+  </article>
+  <article class="credit-card" style="--credit:#006D38">
+    <div class="credit-head">
+      <span class="credit-icon">★</span>
+      <span class="credit-name">Haneoka</span>
+      <span class="credit-role">AGPL-3.0 §7(b) · 组卡</span>
+    </div>
+    <div class="credit-tags">
+      <span class="credit-tag">haneoka.org</span>
+      <span class="credit-tag">Team-building algorithm</span>
+    </div>
+    <p class="credit-desc">智能组卡计算引擎与数据集源自 Haneoka（Team-building algorithm from Haneoka — https://haneoka.org），用于 PT、挑战与综合力最优配队。</p>
+  </article>
+  <article class="credit-card" style="--credit:#8F57B6">
+    <div class="credit-head">
+      <span class="credit-icon">◈</span>
+      <span class="credit-name">AstrBot · HotaruBot</span>
+      <span class="credit-role">框架 · 配套后端</span>
+    </div>
+    <div class="credit-tags">
+      <span class="credit-tag">AstrBotDevs/AstrBot</span>
+      <span class="credit-tag">ournotes-cloud</span>
+    </div>
+    <p class="credit-desc">AstrBot 提供插件运行框架与图文渲染通道；HotaruBot（ournotes-cloud / moenotes-ranking）提供云端缓存、榜线历史采样、存档加密存储与组卡调度。</p>
+  </article>
+</div>
+<div class="credit-note">
   <span class="credit-mark">★</span>
-  <p>本项目的谱面解析与排版参考了 <b>luoxiadesu/moenotes-chart-renderer</b>（MIT），视觉规范、技能数值与词条文案参考了 <b>bdon.moe</b>（StarMoe-org/moenotes），特此致谢。MasterData 与游戏素材来自 moenotes-masterdata 与 assets.bdon.moe，版权归原作者与游戏权利方所有。</p>
+  <p>MasterData、游戏素材与原图版权归 <b>StarMoe</b> 与游戏权利方所有；本插件代码采用 <b>GPL-3.0</b> 开源，特此向以上社区项目与作者致谢。</p>
 </div>
 {% endblock %}

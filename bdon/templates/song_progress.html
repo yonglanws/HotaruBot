@@ -12,7 +12,7 @@
     background:linear-gradient(to bottom,var(--accent) 0 64%,#4c9df0 64% 100%);
   }
   .progress-kicker{font-size:13px;letter-spacing:.08em;color:var(--primary);font-weight:600}
-  .progress-title{font-size:32px;font-weight:600;line-height:1.2;margin-top:4px}
+  .progress-title{font-size:40px;font-weight:700;line-height:1.18;margin-top:0;letter-spacing:-.01em}
   .progress-sub{font-size:16px;color:var(--muted);margin-top:6px}
   .progress-sub b{color:var(--text);font-weight:600}
   .progress-summary{display:flex;flex-wrap:wrap;gap:8px;margin-top:14px}
@@ -55,7 +55,6 @@
 {% block content %}
 <section class="progress-hero">
   <div class="progress-hero-bar">
-    <div class="progress-kicker">SONG PROGRESS · 存档解析</div>
     <h1 class="progress-title">歌曲达成</h1>
     <div class="progress-sub"><b>{{ player_name }}</b> · ID {{ profile_id }} · {{ region.label }}</div>
   </div>
@@ -114,9 +113,4 @@
   {% endfor %}
 </div>
 <p class="progress-note">数据来自你授权的存档，只解析角色 Rank 与歌曲达成，原始存档不会落盘或写入日志。歌曲数量以当前 MasterData 中已发布的谱面为准。</p>
-{% endblock %}
-
-{% block footer %}
-<span><b>汐见萤Bot</b> · {{ region.label }} · 歌曲进度 · 数据来自授权存档</span>
-<span class="right">Designed by 慵懒午睡</span>
 {% endblock %}

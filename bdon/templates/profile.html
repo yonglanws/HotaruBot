@@ -1,3 +1,4 @@
+{% from "_macros.html" import card_thumb %}
 <!doctype html>
 <html lang="zh-CN">
 <head>
@@ -28,59 +29,50 @@
     linear-gradient(180deg,rgba(7,11,18,.30) 0%,rgba(7,11,18,0) 26%,rgba(7,11,18,0) 60%,rgba(7,11,18,.55) 100%),
     linear-gradient(90deg,rgba(7,11,18,.78) 0%,rgba(7,11,18,.34) 42%,rgba(7,11,18,.06) 64%,rgba(7,11,18,.02) 100%)}
 
-  /* ---------------- left: identity + favorite + deck ---------------- */
-  .left{position:absolute;left:0;top:0;width:440px;height:100%;z-index:2;padding:26px 18px 26px 28px;display:flex;flex-direction:column;color:#fff}
-  .identity{display:flex;align-items:center;gap:15px;margin-top:2px}
-  .avatar{width:84px;height:84px;border-radius:19px;overflow:hidden;border:2px solid rgba(255,255,255,.85);box-shadow:0 10px 24px -10px rgba(0,0,0,.55);flex:0 0 84px;background:#223}
+  /* ---------------- left: identity + deck + profile cards ---------------- */
+  .left{position:absolute;left:0;top:0;width:440px;height:100%;z-index:2;padding:22px 18px 20px 28px;display:flex;flex-direction:column;color:#fff}
+  .identity{display:flex;align-items:center;gap:14px}
+  .avatar{width:76px;height:76px;border-radius:17px;overflow:hidden;border:2px solid rgba(255,255,255,.85);box-shadow:0 10px 24px -10px rgba(0,0,0,.55);flex:0 0 76px;background:#223}
   .avatar img{width:100%;height:100%;object-fit:cover;display:block}
-  .name{font-size:38px;line-height:1.04;font-weight:800;letter-spacing:-.02em;text-shadow:0 2px 16px rgba(0,0,0,.30);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:295px}
-  .sub{margin-top:7px;font-size:12.5px;font-weight:600;color:rgba(255,255,255,.78);letter-spacing:.01em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:295px}
+  .name{font-size:34px;line-height:1.05;font-weight:800;letter-spacing:-.02em;text-shadow:0 2px 16px rgba(0,0,0,.30);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:303px}
+  .sub{margin-top:6px;font-size:12px;font-weight:600;color:rgba(255,255,255,.78);letter-spacing:.01em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:303px}
   .sub .sep{margin:0 7px;opacity:.45}
-  .level-row{display:flex;align-items:flex-end;gap:16px;margin-top:18px}
-  .level-badge{display:flex;align-items:baseline;gap:8px;padding:10px 16px 11px;border-radius:13px;background:rgba(255,255,255,.14);border:1px solid rgba(255,255,255,.24);backdrop-filter:blur(10px)}
-  .level-badge .k{font-size:11px;font-weight:800;letter-spacing:.14em;color:rgba(255,255,255,.62)}
-  .level-badge .v{font-size:40px;font-weight:800;line-height:1}
-  .exp{display:flex;flex-direction:column;gap:1px;padding:0 0 5px 14px;border-left:1px solid rgba(255,255,255,.18)}
-  .exp .k{font-size:8px;font-weight:800;letter-spacing:.14em;color:rgba(255,255,255,.45)}
-  .exp b{font-size:14px;font-weight:800;color:#fff;font-variant-numeric:tabular-nums}
-
-  .fav{display:flex;gap:11px;align-items:center;margin:17px 0 0;padding:9px 10px;border-radius:13px;background:rgba(10,14,21,.42);border:1px solid rgba(255,255,255,.14);backdrop-filter:blur(8px);min-height:95px}
-  .fav-empty{font-size:11px;color:rgba(255,255,255,.55);font-weight:600;padding:6px 2px}
-  .fav-art{position:relative;width:56px;height:75px;flex:0 0 56px;border-radius:8px;overflow:hidden;background:#223;box-shadow:0 6px 14px -8px rgba(0,0,0,.5)}
-  .fav-art img{width:100%;height:100%;object-fit:cover;display:block}
-  .fav-art .r{position:absolute;left:4px;top:4px;padding:1px 4px;border-radius:3px;background:rgba(184,107,216,.94);color:#fff;font-size:8px;font-weight:800;letter-spacing:.04em}
-  .fav-art .a{position:absolute;right:4px;top:4px;padding:1px 4px;border-radius:3px;background:rgba(47,164,107,.94);color:#fff;font-size:8px;font-weight:800}
-  .fav-body{flex:1;min-width:0}
-  .fav-kicker{font-size:8.5px;font-weight:800;letter-spacing:.16em;color:rgba(255,255,255,.52)}
-  .fav-title{font-size:14.5px;font-weight:800;letter-spacing:-.01em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-top:1px}
-  .fav-sub{margin-top:1px;font-size:10px;color:rgba(255,255,255,.66);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-  .fav-chips{display:flex;flex-wrap:wrap;gap:4px;margin-top:5px}
-  .fchip{display:inline-flex;align-items:center;gap:3px;padding:2px 6px;border-radius:4px;background:rgba(255,255,255,.12);border:1px solid rgba(255,255,255,.16);font-size:9px;font-weight:700;color:rgba(255,255,255,.82);white-space:nowrap}
-  .fchip b{color:#fff;font-weight:800}
+  .level-row{display:flex;align-items:flex-end;gap:14px;margin-top:14px}
+  .level-badge{display:flex;align-items:baseline;gap:7px;padding:8px 15px 9px;border-radius:12px;background:rgba(255,255,255,.14);border:1px solid rgba(255,255,255,.24);backdrop-filter:blur(10px)}
+  .level-badge .k{font-size:10.5px;font-weight:800;letter-spacing:.14em;color:rgba(255,255,255,.62)}
+  .level-badge .v{font-size:34px;font-weight:800;line-height:1}
+  .exp{display:flex;flex-direction:column;gap:1px;padding:0 0 4px 13px;border-left:1px solid rgba(255,255,255,.18)}
+  .exp .k{font-size:9px;font-weight:600;letter-spacing:.12em;color:rgba(255,255,255,.45)}
+  .exp b{font-size:13.5px;font-weight:800;color:#fff;font-variant-numeric:tabular-nums}
 
   .deck-wrap{margin-top:auto}
-  .deck-head{display:flex;align-items:baseline;gap:7px;margin-bottom:6px}
-  .deck-head .k{font-size:9px;font-weight:800;letter-spacing:.14em;color:rgba(255,255,255,.52)}
-  .deck-head .t{font-size:12px;font-weight:800;color:#fff;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-  .deck{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:8px}
+  .deck-head,.cards-head{display:flex;align-items:baseline;gap:7px;margin-bottom:5px;text-shadow:0 1px 6px rgba(0,0,0,.65)}
+  .deck-head .k,.cards-head .k{font-size:9.5px;font-weight:600;letter-spacing:.12em;color:rgba(255,255,255,.72)}
+  .deck-head .t,.cards-head .t{font-size:12px;font-weight:800;color:#fff;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .cards-head .meta{margin-left:auto;font-size:9.5px;font-weight:600;color:rgba(255,255,255,.76);white-space:nowrap}
+  .deck{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:7px}
   .slot{min-width:0}
-  .member{position:relative;border-radius:7px;overflow:hidden;background:rgba(255,255,255,.10);aspect-ratio:3/4;box-shadow:0 0 0 1px rgba(255,255,255,.14)}
-  .member img{width:100%;height:100%;object-fit:cover;display:block}
-  .member .badge{position:absolute;left:3px;bottom:3px;padding:1px 4px;border-radius:3px;background:rgba(9,13,20,.72);color:#fff;font-size:7.5px;font-weight:800}
-  .member .badge.rank{left:auto;right:3px;background:rgba(0,114,194,.82)}
-  .member .badge.leader{left:50%;top:3px;bottom:auto;transform:translateX(-50%);background:rgba(190,18,60,.92);letter-spacing:.06em;padding:1px 5px}
-  .support{position:relative;margin-top:3px;border-radius:5px;overflow:hidden;background:rgba(255,255,255,.10);aspect-ratio:16/9;box-shadow:0 0 0 1px rgba(255,255,255,.12);display:grid;place-items:center}
-  .support img{width:100%;height:100%;object-fit:cover;display:block}
-  .support .badge{position:absolute;right:3px;bottom:3px;padding:0 3px;border-radius:3px;background:rgba(0,114,194,.82);color:#fff;font-size:7px;font-weight:800}
-  .slot-empty{font-size:7.5px;font-weight:700;color:rgba(255,255,255,.42);letter-spacing:.04em}
-  .deck-empty{font-size:11px;color:rgba(255,255,255,.55);font-weight:600;padding:10px 2px}
+  .slot .member-thumb{--thumb-radius:7px;background:rgba(255,255,255,.10);box-shadow:0 0 0 1px rgba(255,255,255,.14)}
+  .slot .support-thumb{margin-top:3px;--thumb-radius:5px;background:rgba(255,255,255,.10);box-shadow:0 0 0 1px rgba(255,255,255,.12)}
+  .slot .thumb-bg{background:rgba(255,255,255,.08);color:rgba(255,255,255,.45)}
+  .deck-empty,.cards-empty{font-size:11px;color:rgba(255,255,255,.55);font-weight:600;padding:8px 10px;border-radius:10px;background:rgba(10,14,21,.34);border:1px solid rgba(255,255,255,.10)}
+
+  .cards-wrap{margin-top:12px}
+  .cards-stage{display:flex;align-items:flex-start;gap:7px}
+  .card-featured{position:relative;width:196px;flex:0 0 196px;aspect-ratio:16/9;border-radius:8px;overflow:hidden;background:rgba(10,14,21,.50);border:1px solid rgba(255,255,255,.28);box-shadow:0 10px 24px -10px rgba(0,0,0,.68)}
+  .card-featured.is-solo{width:210px;flex:0 0 210px}
+  .card-featured img,.card-mini img{width:100%;height:100%;object-fit:cover;display:block}
+  .cards-grid{flex:1;min-width:0;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px}
+  .card-mini{position:relative;aspect-ratio:16/9;border-radius:5px;overflow:hidden;background:rgba(10,14,21,.45);border:1px solid rgba(255,255,255,.16);box-shadow:0 3px 8px -4px rgba(0,0,0,.5);opacity:.86}
+  .card-mini-page{position:absolute;right:3px;bottom:2px;padding:0 4px;border-radius:3px;background:rgba(7,11,18,.70);font-size:8px;font-weight:700;line-height:1.35;color:rgba(255,255,255,.86);font-variant-numeric:tabular-nums}
+  .card-mini-more{position:absolute;inset:0;display:grid;place-items:center;background:rgba(7,11,18,.62);font-size:12px;font-weight:800;color:#fff;letter-spacing:.02em}
 
   /* ---------------- right: frosted data panel ---------------- */
   .right{position:absolute;right:0;top:0;width:720px;height:100%;z-index:3;padding:14px 18px 14px;background:rgba(247,248,249,.88);backdrop-filter:blur(30px) saturate(1.12);border-left:1px solid rgba(255,255,255,.55);box-shadow:-24px 0 60px -30px rgba(7,11,18,.45);display:flex;flex-direction:column;gap:6px}
 
   .panel{background:rgba(255,255,255,.90);border:1px solid rgba(221,223,226,.85);border-radius:12px;padding:6px 10px;box-shadow:0 1px 2px rgba(20,26,38,.04)}
   .panel-head{display:flex;align-items:center;gap:8px;margin-bottom:5px}
-  .panel-head .kicker{font-size:9px;font-weight:800;letter-spacing:.16em;color:var(--primary)}
+  .panel-head .kicker{font-size:9.5px;font-weight:600;letter-spacing:.12em;color:var(--primary)}
   .panel-head h2{margin:0;font-size:12.5px;font-weight:800}
   .panel-head .spacer{flex:1}
   .panel-head .head-stats{font-size:9.5px;color:var(--muted);font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
@@ -89,7 +81,7 @@
   /* overall: overall High Score Rating / stage points / deck power */
   .overview{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:7px}
   .ov-cell{display:flex;flex-direction:column;align-items:flex-start;gap:1px;padding:5px 9px;border-radius:9px;background:rgba(248,249,249,.9);border:1px solid rgba(221,223,226,.8);min-width:0}
-  .ov-k{font-size:8px;font-weight:800;letter-spacing:.06em;color:var(--faint);white-space:nowrap}
+  .ov-k{font-size:10px;font-weight:600;letter-spacing:.04em;color:var(--faint);white-space:nowrap}
   .ov-v{font-size:21px;font-weight:800;line-height:1.05;font-variant-numeric:tabular-nums;color:var(--text)}
   .ov-sub{font-size:8.5px;font-weight:700;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:100%}
   .ov-sub.hsr-bronze{color:#8a4b12}
@@ -121,7 +113,7 @@
   .hsr-gold{background:#fff4d6;color:#9a6a00}
   .band-arena{display:flex;flex-direction:column;align-items:center;gap:1px;min-width:0;font-variant-numeric:tabular-nums}
   .band-arena b{font-size:11.5px;font-weight:800;line-height:1;color:var(--text);white-space:nowrap}
-  .band-arena b i{font-style:normal;font-size:7.5px;font-weight:700;color:var(--faint)}
+  .band-arena b i{font-style:normal;font-size:8px;font-weight:700;color:var(--faint)}
   .band-arena small{font-size:8.5px;font-weight:700;color:var(--muted);white-space:nowrap}
 
   .rank-row{display:flex;align-items:center;gap:8px;padding:2px 0}
@@ -131,7 +123,6 @@
   .rank-tile{display:flex;align-items:center;justify-content:center;gap:6px;height:33px;padding:2px 6px;border-radius:7px;background:rgba(248,249,249,.9);border:1px solid rgba(221,223,226,.8);min-width:0}
   .rank-tile img{width:28px;height:28px;border-radius:50%;object-fit:cover;flex:0 0 28px;background:var(--surface-2)}
   .rank-meta{display:flex;flex-direction:column;align-items:flex-start;line-height:1;min-width:0}
-  .rank-kicker{font-size:6px;font-weight:800;letter-spacing:.08em;color:var(--faint)}
   .rank-num{font-size:14px;font-weight:800;letter-spacing:-.02em;color:var(--text);font-variant-numeric:tabular-nums}
 
   .song-table{display:flex;flex-direction:column;gap:3px}
@@ -148,7 +139,7 @@
     border:1px solid rgba(221,223,226,.8);font-variant-numeric:tabular-nums;line-height:1.1}
   .song-cell b{font-size:12.5px;font-weight:800;color:var(--text)}
   .song-cell i{font-size:8.5px;font-style:normal;font-weight:600;color:var(--faint)}
-  .song-cell em{margin-left:auto;font-size:7.5px;font-style:normal;font-weight:700;color:var(--diff-text);white-space:nowrap}
+  .song-cell em{margin-left:auto;font-size:8px;font-style:normal;font-weight:700;color:var(--diff-text);white-space:nowrap}
   .song-cell.total{--diff:#4c9df0;--diff-text:#00528e;background:
     linear-gradient(90deg,color-mix(in srgb,#4c9df0 18%,#ffffff) var(--pct),rgba(248,249,249,.92) var(--pct))}
 
@@ -157,6 +148,7 @@
   .diff-hard{--diff:#f59e0b;--diff-text:#b45309}
   .diff-expert{--diff:#f43f5e;--diff-text:#be123c}
 
+  {% include "_thumb_styles.html" %}
 </style>
 </head>
 <body>
@@ -168,7 +160,7 @@
   {% endif %}
   <div class="vignette"></div>
 
-  <!-- LEFT: identity, favorite card, deck -->
+  <!-- LEFT: identity, deck, profile cards -->
   <div class="left">
     <div class="identity">
       <div class="avatar">
@@ -185,51 +177,89 @@
       <div class="exp"><span class="k">EXP</span><b>{{ player.rank_exp | num }}</b></div>
     </div>
 
-    <div class="fav">
-      {% if favorite %}
-      <div class="fav-art">
-        <img src="{{ favorite.art }}" alt="" {% if favorite.art_fallback %}onerror="this.onerror=null;this.src='{{ favorite.art_fallback }}'"{% endif %}>
-        {% if favorite.rarity %}<span class="r" style="background:{{ favorite.rarity_color }}">{{ favorite.rarity }}</span>{% endif %}
-        {% if favorite.attr %}<span class="a" style="background:{{ favorite.attr_color }}">{{ favorite.attr }}</span>{% endif %}
-      </div>
-      <div class="fav-body">
-        <div class="fav-kicker">FAVORITE CARD</div>
-        <div class="fav-title">{{ favorite.title }}</div>
-        <div class="fav-sub">{{ favorite.sub }}</div>
-        <div class="fav-chips">
-          <span class="fchip">觉醒 <b>{{ favorite.awake }}</b></span>
-          <span class="fchip">卡阶 <b>{{ favorite.card_rank }}</b></span>
-          <span class="fchip">Live <b>Lv.{{ favorite.live_skill }}</b></span>
-          <span class="fchip">击奏 <b>Lv.{{ favorite.performance_skill }}</b></span>
-        </div>
-      </div>
-      {% else %}
-      <div class="fav-empty">玩家资料中未展示最爱卡</div>
-      {% endif %}
-    </div>
-
     <div class="deck-wrap">
       {% if deck %}
-      <div class="deck-head"><span class="k">DECK</span><span class="t">{{ deck.name }}</span></div>
+      <div class="deck-head"><span class="k">DECK</span><span class="t">当前编队</span></div>
       <div class="deck">
         {% for slot in deck.slots %}
+        {% set m_view = slot.member if slot.member is defined else none %}
+        {% set s_view = slot.support if slot.support is defined else none %}
+        {% set m_frame = resolve_frame_icon('card', 'portrait', frame=slot.member_frame_icon|default(''), rarity=slot.member_rarity|default(none), rarity_label=slot.member_rarity_label|default(''), rarity_icon_uri=slot.member_rarity_icon|default('')) %}
+        {% set m_attr = resolve_attribute_icon(slot.member_attr|default(''), slot.member_attr_icon|default('')) %}
+        {% set m_rank = resolve_rank_icon('card', rank_uri=slot.member_rank_icon|default(''), rank=slot.member_rank|default(none)) %}
+        {% set m_leader = slot.is_leader if slot.is_leader is defined else (loop.index == 3) %}
+        {% set s_frame = resolve_frame_icon('support', 'wide', frame=slot.support_frame_icon|default(''), rarity=slot.support_rarity|default(none), rarity_label=slot.support_rarity_label|default(''), rarity_icon_uri=slot.support_rarity_icon|default('')) %}
+        {% set s_attr = resolve_attribute_icon(slot.support_attr|default(''), slot.support_attr_icon|default('')) %}
+        {% set s_rank = resolve_rank_icon('support', rank_uri=slot.support_rank_icon|default(''), rank=slot.support_rank|default(none)) %}
         <div class="slot">
-          <div class="member">
-            {% if slot.member_art %}<img src="{{ slot.member_art }}" alt="">{% else %}<span class="slot-empty">未收录</span>{% endif %}
-            {% if loop.index == 3 %}<span class="badge leader">LEADER</span>{% endif %}
-            {% if slot.member_awake %}<span class="badge">觉{{ slot.member_awake }}</span>{% endif %}
-            {% if slot.member_rank %}<span class="badge rank">阶{{ slot.member_rank }}</span>{% endif %}
-          </div>
-          <div class="support">
-            {% if slot.support_art %}<img src="{{ slot.support_art }}" alt="">{% else %}<span class="slot-empty">未收录</span>{% endif %}
-            {% if slot.support_rank %}<span class="badge">阶{{ slot.support_rank }}</span>{% endif %}
-          </div>
+          {{ card_thumb(
+              src=slot.member_art|default(''),
+              fb=slot.member_art_fallback|default(''),
+              face_fb=slot.member_face_fallback|default(''),
+              aspect='portrait',
+              cls='member-thumb',
+              frame=m_frame,
+              attr=m_attr,
+              rank_icon_uri=m_rank,
+              level=slot.member_level|default(none),
+              leader=m_leader,
+              compact=true,
+              empty_text='未收录',
+              view=m_view
+          ) }}
+          {{ card_thumb(
+              src=slot.support_art|default(''),
+              fb=slot.support_art_fallback|default(''),
+              aspect='wide',
+              cls='support-thumb',
+              frame=s_frame,
+              attr=s_attr,
+              rank_icon_uri=s_rank,
+              compact=true,
+              empty_text='未收录',
+              view=s_view
+          ) }}
         </div>
         {% endfor %}
       </div>
       {% else %}
-      <div class="deck-head"><span class="k">DECK</span><span class="t">编队</span></div>
+      <div class="deck-head"><span class="k">DECK</span><span class="t">当前编队</span></div>
       <div class="deck-empty">暂无公开编队数据</div>
+      {% endif %}
+    </div>
+
+    {% set cards_list = profile_cards if profile_cards is defined and profile_cards else ([{'page': 1, 'src': background}] if background else []) %}
+    {% set total_card_pages = profile_card_pages if (profile_card_pages is defined and profile_card_pages) else (cards_list|length) %}
+    {% set shown_cards = cards_list[:5] %}
+    {% set extra_cards = shown_cards[1:] %}
+    <div class="cards-wrap">
+      <div class="cards-head">
+        <span class="k">PROFILE CARD</span>
+        <span class="t">名片</span>
+        {% if total_card_pages > 1 %}<span class="meta">共 {{ total_card_pages }} 页</span>{% endif %}
+      </div>
+      {% if shown_cards %}
+      <div class="cards-stage">
+        <div class="card-featured{% if not extra_cards %} is-solo{% endif %}">
+          <img src="{{ shown_cards[0].src }}" alt="">
+        </div>
+        {% if extra_cards %}
+        <div class="cards-grid">
+          {% for card in extra_cards %}
+          <div class="card-mini">
+            <img src="{{ card.src }}" alt="">
+            {% if loop.last and total_card_pages > (shown_cards|length) %}
+            <span class="card-mini-more">+{{ total_card_pages - (shown_cards|length) }}</span>
+            {% else %}
+            <span class="card-mini-page">P{{ card.page }}</span>
+            {% endif %}
+          </div>
+          {% endfor %}
+        </div>
+        {% endif %}
+      </div>
+      {% else %}
+      <div class="cards-empty">暂无公开名片</div>
       {% endif %}
     </div>
   </div>
@@ -306,7 +336,6 @@
           <div class="rank-tile" title="{{ character.full_name }}">
             <img src="{{ character.face }}" alt="{{ character.full_name }}" {% if character.face_fallback %}onerror="this.onerror=null;this.src='{{ character.face_fallback }}'"{% endif %}>
             <span class="rank-meta">
-              <span class="rank-kicker">RANK</span>
               <span class="rank-num">{% if character.rank %}{{ character.rank }}{% else %}—{% endif %}</span>
             </span>
           </div>

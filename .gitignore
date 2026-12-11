@@ -7,7 +7,6 @@ data/
 tests/.data/
 tests/output/
 .venv/
-.zcode/
 .DS_Store
 Thumbs.db
 # Intermediate WOFF2 subset. res/noto-subset.b64.txt is what the renderer reads

@@ -1,13 +1,12 @@
 {% extends "base.html" %}
-{% from "_macros.html" import img, icon_el, picture, rarity_mark, avatar_stack %}
+{% from "_macros.html" import card_thumb, img, icon_el, picture, rarity_mark, avatar_stack %}
 {% block styles %}{% include "_gacha_styles.html" %}{% endblock %}
 {% block content %}
 <div class="gacha-page">
 <header class="page-head">
   <div class="head-main">
-    <div class="kicker">{{ '十连' if count >= 10 else '单抽' }} · 模拟抽卡</div>
     <h1 class="page-title">{{ gacha.name }}</h1>
-    <div class="page-sub">第 {{ stats.pulls - count + 1 }} – {{ stats.pulls }} 抽 · 本次 {{ count }} 抽</div>
+    <div class="page-sub">{{ '十连' if count >= 10 else '单抽' }}模拟 · 第 {{ stats.pulls - count + 1 }} – {{ stats.pulls }} 抽 · 本次 {{ count }} 抽</div>
   </div>
   <div class="page-side">
     <div class="count-block"><b>{{ stats.pulls }}</b><span>累计抽数</span></div>
@@ -86,16 +85,25 @@
     {% for result in results %}
     <article class="draw-card{% if result.pickup %} is-pickup{% endif %}" style="--rarity:{{ result.rarity_color }}">
       <div class="draw-cover">
-        {{ picture(result.image_url, result.image_fallback, result.name, '', '★') }}
-        {{ rarity_mark(result.rarity_icon, result.rarity_label) }}
-        {{ icon_el(result.attribute_icon, "draw-attr-icon", result.type_label) }}
-        <span class="draw-index">{{ result.index }}</span>
-        {% if result.pickup or result.guaranteed %}
-        <div class="draw-badges-tr">
-          {% if result.guaranteed %}<span class="guarantee-badge">保底</span>{% endif %}
-          {% if result.pickup %}<span class="pickup-badge">PICK UP</span>{% endif %}
-        </div>
-        {% endif %}
+        {% set draw_kind = 'support' if result.kind == 'support' else ('card' if result.kind != 'item' else '') %}
+        {% set frame = resolve_frame_icon(draw_kind, 'square', frame=result.frame_icon|default(''), rarity=result.rarity|default(none), rarity_label=result.rarity_label|default(''), rarity_icon_uri=result.rarity_icon|default('')) if draw_kind else '' %}
+        {% call card_thumb(
+            src=result.image_url|default(''),
+            fb=result.image_fallback|default(''),
+            alt=result.name|default(''),
+            aspect='square',
+            fallback='★',
+            accent=result.rarity_color|default(''),
+            frame=frame,
+            attr=result.attribute_icon|default(''),
+            attr_label=result.type_label|default(''),
+            pickup=result.pickup|default(false),
+            guaranteed=result.guaranteed|default(false),
+            art_top=true
+        ) %}
+          {% if not frame %}{{ rarity_mark(result.rarity_icon, result.rarity_label) }}{% endif %}
+          <span class="draw-index">{{ result.index }}</span>
+        {% endcall %}
       </div>
       <div class="draw-body">
         <div class="draw-rarity">

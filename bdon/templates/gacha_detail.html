@@ -1,11 +1,10 @@
 {% extends "base.html" %}
-{% from "_macros.html" import img, icon_el, picture, section_title, rarity_mark, schedule_badge, limited_chip %}
+{% from "_macros.html" import card_thumb, img, icon_el, picture, section_title, rarity_mark, schedule_badge, limited_chip %}
 {% block styles %}{% include "_gacha_styles.html" %}{% endblock %}
 {% block content %}
 <div class="gacha-page">
 <header class="page-head">
   <div class="head-main">
-    <div class="kicker">招募详情</div>
     <h1 class="page-title">卡池详情</h1>
   </div>
   <div class="page-side">
@@ -83,9 +82,23 @@
       {% set card = gacha.pickup_cards[0] %}
       <article class="pickup-feature">
         <div class="pickup-cover">
-          {{ picture(card.thumb_url, card.thumb_fallback, card.title, '', '★') }}
-          {{ rarity_mark(card.rarity_icon, card.rarity_label) }}
-          <span class="pickup-tag">PICK UP</span>
+          {% set pk_kind = 'card' if card.character_name else 'support' %}
+          {% set pk_frame = resolve_frame_icon(pk_kind, 'square', frame=card.frame_icon|default(''), rarity=card.rarity|default(none), rarity_label=card.rarity_label|default(''), rarity_icon_uri=card.rarity_icon|default('')) %}
+          {% call card_thumb(
+              src=card.thumb_url|default(''),
+              fb=card.thumb_fallback|default(''),
+              alt=card.title|default(''),
+              aspect='square',
+              fallback='★',
+              accent=card.rarity_color|default(''),
+              frame=pk_frame,
+              attr=card.type_icon|default(''),
+              attr_label=card.type_label|default(''),
+              pickup=true,
+              art_top=true
+          ) %}
+          {% if not pk_frame %}{{ rarity_mark(card.rarity_icon, card.rarity_label) }}{% endif %}
+          {% endcall %}
         </div>
         <div class="pickup-info">
           <div class="pickup-title">{{ card.title }}</div>
@@ -103,9 +116,23 @@
       {% for card in gacha.pickup_cards %}
       <article class="pickup-card">
         <div class="pickup-cover">
-          {{ picture(card.thumb_url, card.thumb_fallback, card.title, '', '★') }}
-          {{ rarity_mark(card.rarity_icon, card.rarity_label) }}
-          <span class="pickup-tag">PICK UP</span>
+          {% set pk_kind = 'card' if card.character_name else 'support' %}
+          {% set pk_frame = resolve_frame_icon(pk_kind, 'square', frame=card.frame_icon|default(''), rarity=card.rarity|default(none), rarity_label=card.rarity_label|default(''), rarity_icon_uri=card.rarity_icon|default('')) %}
+          {% call card_thumb(
+              src=card.thumb_url|default(''),
+              fb=card.thumb_fallback|default(''),
+              alt=card.title|default(''),
+              aspect='square',
+              fallback='★',
+              accent=card.rarity_color|default(''),
+              frame=pk_frame,
+              attr=card.type_icon|default(''),
+              attr_label=card.type_label|default(''),
+              pickup=true,
+              art_top=true
+          ) %}
+          {% if not pk_frame %}{{ rarity_mark(card.rarity_icon, card.rarity_label) }}{% endif %}
+          {% endcall %}
         </div>
         <div class="pickup-body">
           <div class="pickup-title">{{ card.title }}</div>

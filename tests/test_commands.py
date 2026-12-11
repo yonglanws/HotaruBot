@@ -871,7 +871,7 @@ def test_public_keyword_dispatch(public_query, kind, alias, matches):
         assert "合成标题" in screenshots[-1]
     else:
         assert result == "image" and _candidate_ids(screenshots[-1]) == ["#200", "#201"]
-        assert "Designed by 慵懒午睡" in screenshots[-1]
+        assert "Designed by yonglanws" in screenshots[-1]
 
 
 @pytest.mark.parametrize("kind, alias", _PUBLIC_SEARCH_COMMANDS)
@@ -1141,3 +1141,72 @@ def test_public_screenshot_failure_delivers_one_actionable_public_reply(
     for i in range(1, count + 1):
         assert f"合成标题 {i}" in body and f"#{i}" in body
     assert f"jp {constants.KIND_COMMANDS[kind]} #1" in body
+
+
+def test_command_registry_prevents_prefix_preemption() -> None:
+    commands_mod = importlib.import_module("astrbot_plugin_bdon.bdon.commands")
+
+    cases = {
+        "查卡池 招募": ("查卡池", "gacha", "招募"),
+        "查卡组 4 player1": ("查卡组", "event_deck", "4 player1"),
+        "查卡牌 64": ("查卡牌", "card", "64"),
+        "查卡 64": ("查卡", "card", "64"),
+        "查歌曲进度 u2": ("查歌曲进度", "song_progress", "u2"),
+        "查歌曲 迷星叫": ("查歌曲", "song", "迷星叫"),
+        "查歌 u2": ("查歌", "song", "u2"),
+        "绑定存档 21111111111": ("绑定存档", "bind_save", "21111111111"),
+        "绑定列表": ("绑定列表", "list_bindings", ""),
+        "绑定 21111111111": ("绑定", "bind_save", "21111111111"),
+        "解绑存档 u2": ("解绑存档", "unbind_save", "u2"),
+        "解绑": ("解绑", "unbind_save", ""),
+        "切换账号 u2": ("切换账号", "switch_binding", "u2"),
+        "默认区服 jp": ("默认区服", "default_region", "jp"),
+        "组卡歌曲 迷星叫": ("组卡歌曲", "deck_songs", "迷星叫"),
+        "组卡活动": ("组卡活动", "deck_events", ""),
+        "组卡结果 job-1": ("组卡结果", "deck_result", "job-1"),
+        "挑战组卡 当前": ("挑战组卡", "deck_challenge", "当前"),
+        "长草组卡": ("长草组卡", "deck_power", ""),
+        "组卡 u2 当前 迷星叫 ex": ("组卡", "deck", "u2 当前 迷星叫 ex"),
+        "查线历史 42 100 1h": ("查线历史", "ranking", "42 100 1h"),
+        "查线 42": ("查线", "ranking", "42"),
+        "deck-challenge": ("deck-challenge", "deck_challenge", ""),
+        "card-list 64": ("card-list", "card", "64"),
+    }
+    for raw, (expected_cmd, expected_kind, expected_args) in cases.items():
+        match = commands_mod.COMMAND_RE.match(raw)
+        assert match is not None, raw
+        assert match.group("cmd") == expected_cmd, (raw, match.group("cmd"))
+        spec = commands_mod.resolve_command_spec(match.group("cmd"))
+        assert spec is not None and spec.kind == expected_kind, (raw, spec)
+        assert (match.group("args") or "").strip() == expected_args, raw
+
+
+def test_account_slot_preparse_pipeline() -> None:
+    commands_mod = importlib.import_module("astrbot_plugin_bdon.bdon.commands")
+    help_mod = importlib.import_module("astrbot_plugin_bdon.bdon.help")
+
+    assert commands_mod.extract_account_slot("u1") == (1, "")
+    assert commands_mod.extract_account_slot("Ｕ２ 2") == (2, "2")
+    assert commands_mod.extract_account_slot("u10 当前 迷星叫 ex") == (10, "当前 迷星叫 ex")
+    # Ordinary English words and numeric tokens must never be stripped.
+    assert commands_mod.extract_account_slot("yuri unit1 u2024 mu1 u0") == (None, "yuri unit1 u2024 mu1 u0")
+
+    with pytest.raises(commands_mod.SlotArgumentError):
+        commands_mod.extract_account_slot("u1 u2")
+
+    # Multi-account command strips u2; song search keeps u2 intact.
+    parsed_profile = commands_mod.parse_command("jp 查资料 u2", help_checker=help_mod.is_help_arg)
+    assert parsed_profile is not None
+    assert parsed_profile.region_prefix == "jp"
+    assert parsed_profile.kind == "profile"
+    assert parsed_profile.account_slot == 2
+    assert parsed_profile.args == ""
+
+    parsed_song = commands_mod.parse_command("查歌 u2", help_checker=help_mod.is_help_arg)
+    assert parsed_song is not None
+    assert parsed_song.kind == "song"
+    assert parsed_song.account_slot is None
+    assert parsed_song.args == "u2"
+
+    parsed_help = commands_mod.parse_command("默认区服 help", help_checker=help_mod.is_help_arg)
+    assert parsed_help is not None and parsed_help.is_help and parsed_help.kind == "default_region"

@@ -139,11 +139,11 @@ def _sample_catalog() -> dict[str, Any]:
             ],
             "challengeMusics": [{"id": 1, "eventId": 4, "musicId": 100109}],
             "memberCards": [
-                {"id": 64, "characterId": 10},
-                {"id": 65, "characterId": 11},
-                {"id": 66, "characterId": 12},
-                {"id": 67, "characterId": 13},
-                {"id": 68, "characterId": 14},
+                {"id": 64, "characterId": 10, "cardType": 1, "rarity": 4},
+                {"id": 65, "characterId": 11, "cardType": 2, "rarity": 3},
+                {"id": 66, "characterId": 12, "cardType": 3, "rarity": 3},
+                {"id": 67, "characterId": 13, "cardType": 4, "rarity": 2},
+                {"id": 68, "characterId": 14, "cardType": 1, "rarity": 2},
             ],
             "supportCards": [{"id": 51, "characterIds": [10]}],
             "characters": [
@@ -248,6 +248,9 @@ def test_deck_args_and_render_html_template():
     view = deck_mod.build_deck_view(job_payload, catalog, default_region="tw", script="simplified")
     assert view["metricValue"] == "31"
     assert view["others"][0]["behindText"] == "−2"
+    member = view["top"]["slots"][0][0]
+    assert (member["rarity"], member["rarityLabel"]) == (4, "SSR")
+    assert member["rarityIcon"].startswith("data:image/")
     text = deck_mod.format_deck_text(view)
     assert "Haneoka" in text
     assert "31" in text
@@ -426,5 +429,204 @@ def test_plugin_cloud_handlers(tmp_path):
         _, res = await run_cmd("组卡 活动4 迷星叫 ex pt 加成3")
         assert res[0][0] == "plain"
         assert "Team-building algorithm from Haneoka — https://haneoka.org" in res[0][1]
+
+    asyncio.run(scenario())
+
+
+def test_cloud_ssot_multi_account_preferences_and_errors(tmp_path):
+    from astrbot_plugin_bdon.bdon.cloud import CloudClient, CloudError
+    from astrbot_plugin_bdon.bdon.owner import actor_from_event
+    from astrbot_plugin_bdon.bdon.profile import SaveBinding, ScopedBindingStore
+
+    class _MultiCloud:
+        configured = True
+
+        def __init__(self):
+            self.default_region = ""
+            self.bindings = [
+                {"id": 10, "region": "tw", "profileId": "21111111111", "displayName": "MainTW", "slotOrder": 1, "isPrimary": True},
+                {"id": 11, "region": "tw", "profileId": "22222222222", "displayName": "AltTW", "slotOrder": 2, "isPrimary": False},
+                {"id": 12, "region": "jp", "profileId": "999888", "displayName": "MainJP", "slotOrder": 1, "isPrimary": True},
+            ]
+            self.catalog = _sample_catalog()
+            self.deck_binding_ids: list[int] = []
+            self.ranking_regions: list[str] = []
+
+        async def close(self):
+            return None
+
+        async def get_preferences(self, platform: str, user_id: str, **_):
+            return self.default_region
+
+        async def set_preferences(self, platform: str, user_id: str, default_region: str, **_):
+            self.default_region = default_region
+            return self.default_region
+
+        async def list_bindings_with_preferences(self, platform: str, user_id: str, *, region=None, **_):
+            rows = [dict(r) for r in self.bindings if region is None or r["region"] == region]
+            return rows, self.default_region
+
+        async def list_bindings(self, platform: str, user_id: str, *, region=None, **_):
+            rows, _ = await self.list_bindings_with_preferences(platform, user_id, region=region)
+            return rows
+
+        async def create_binding(self, platform: str, user_id: str, region: str, profile_id: str, *, set_primary: bool = False, **_):
+            if profile_id == "29999999999":
+                raise CloudError("limit", status=400, code="binding_limit_exceeded", request_id="req12345678abcd")
+            new_row = {
+                "id": 13, "region": region, "profileId": profile_id,
+                "displayName": "NewAcc", "slotOrder": 3, "isPrimary": set_primary,
+            }
+            if set_primary:
+                for row in self.bindings:
+                    if row["region"] == region:
+                        row["isPrimary"] = False
+            self.bindings.append(new_row)
+            return new_row
+
+        async def set_primary_binding(self, binding_id: int, **_):
+            target = next(r for r in self.bindings if r["id"] == binding_id)
+            for row in self.bindings:
+                if row["region"] == target["region"]:
+                    row["isPrimary"] = row["id"] == binding_id
+            return dict(target)
+
+        async def delete_binding(self, binding_id: int, **_):
+            idx = next(i for i, r in enumerate(self.bindings) if r["id"] == binding_id)
+            removed = self.bindings.pop(idx)
+            promoted_id = None
+            if removed.get("isPrimary"):
+                remaining = [r for r in self.bindings if r["region"] == removed["region"]]
+                if remaining:
+                    remaining[0]["isPrimary"] = True
+                    promoted_id = remaining[0]["id"]
+            res = {"deleted": True}
+            if promoted_id is not None:
+                res["promotedBindingId"] = promoted_id
+            return res
+
+        async def openplatform_invite(self):
+            return "https://bdon.moe/account?invite=app_test"
+
+        async def save_access(self, binding_id: int, *, actor, region):
+            if binding_id == 12:
+                raise CloudError("verifier down", status=503, code="owner_verifier_unavailable", request_id="verif99887766")
+            if binding_id == 10:
+                raise CloudError("proof required", status=403, code="proof_required", request_id="proof11223344")
+            return plugin_main.SaveAccess(binding_id, region, "22222222222", 1, 2, "ok")
+
+        async def deck_catalog(self, region: str):
+            return self.catalog
+
+        async def create_deck_job(self, **kwargs):
+            self.deck_binding_ids.append(kwargs["binding_id"])
+            return {
+                "bindingId": kwargs["binding_id"], "generation": 1, "snapshotVersion": 2, "proofVersion": "ok",
+                "id": "job-u2", "region": kwargs["region"] if "region" in kwargs else "tw",
+                "eventId": kwargs["event_id"], "songId": kwargs["song_id"],
+                "difficulty": kwargs["difficulty"], "goal": kwargs["goal"],
+                "status": "queued",
+            }
+
+        async def ranking_line(self, region: str, event_id: int, ranks: str = "1,10,100"):
+            self.ranking_regions.append(region)
+            return {"tiers": [{"rank": 1, "score": 12345}]}
+
+    plugin = plugin_main.BdonPlugin(
+        context=types.SimpleNamespace(),
+        config={"cloud_base": "http://127.0.0.1:8081", "cloud_api_key": "k", "deck_wait_seconds": 0},
+    )
+    plugin.data_dir = tmp_path
+    plugin.binding_store = ScopedBindingStore(tmp_path / "profile_bindings_v2.json", tmp_path / "profile_bindings.json")
+    cloud = _MultiCloud()
+    plugin._cloud_client = cloud
+    plugin._cloud_client_key = ("http://127.0.0.1:8081", "k")
+
+    async def _render_fail(*args, **kwargs):
+        raise RuntimeError("skip render")
+
+    plugin.renderer.render = _render_fail  # type: ignore[method-assign]
+
+    async def run_cmd(text: str):
+        ev = _FakeEvent(text)
+        out = []
+        async for item in plugin.on_bdon_message(ev):
+            out.append(item)
+        return out
+
+    async def scenario():
+        # 1. Cloud mode initialize() must NOT create profile_bindings_v2.json
+        await plugin.initialize()
+        await plugin.terminate()
+        plugin._cloud_client = cloud
+        plugin._cloud_client_key = ("http://127.0.0.1:8081", "k")
+        assert not plugin.binding_store.path.exists()
+
+        # 2. Seed a legacy profile_bindings_v2.json on disk (simulating pre-cloud install)
+        actor = actor_from_event(_FakeEvent("绑定列表"))
+        assert actor is not None
+        legacy_store = ScopedBindingStore(tmp_path / "profile_bindings_v2.json", tmp_path / "profile_bindings.json")
+        await legacy_store.set(actor, SaveBinding("tw", "25555555555", "intl", "2026-01-01T00:00:00"))
+        before_bytes = legacy_store.path.read_bytes()
+
+        # First listing shows one-time migration notice without modifying the file
+        res = await run_cmd("绑定列表")
+        assert "u1 [主号]  21111111111" in res[0][1]
+        assert "u2  22222222222" in res[0][1]
+        assert "25555555555" in res[0][1] and "云端单真源" in res[0][1]
+        assert legacy_store.path.read_bytes() == before_bytes
+
+        # Second listing does NOT repeat the one-time notice
+        res2 = await run_cmd("绑定列表")
+        assert "25555555555" not in res2[0][1]
+
+        # 3. Default region preference & priority
+        res = await run_cmd("默认区服 jp")
+        assert "日服（jp）" in res[0][1] and cloud.default_region == "jp"
+        await run_cmd("查榜 4")
+        await run_cmd("tw 查榜 4")
+        assert cloud.ranking_regions == ["jp", "tw"]
+
+        res = await run_cmd("默认区服 清除")
+        assert "清除" in res[0][1] and cloud.default_region == ""
+
+        # 4. Switch primary & u1/u2 slot routing & error differentiation
+        res = await run_cmd("切换账号 u2")
+        assert "主号切换为 u2 22222222222" in res[0][1]
+
+        # u1 now hits id=10 -> 403 proof_required
+        res = await run_cmd("导入存档 u1")
+        assert "proof_required" in res[0][1] and "11223344" in res[0][1]
+
+        # jp u1 hits id=12 -> 503 owner_verifier_unavailable
+        res = await run_cmd("jp 导入存档 u1")
+        assert "owner_verifier_unavailable" in res[0][1] and "99887766" in res[0][1]
+
+        # deck u2 routes to id=11 (AltTW)
+        res = await run_cmd("组卡 u2 活动4 迷星叫 ex pt 加成3")
+        assert "job-u2" in res[0][1]
+        assert cloud.deck_binding_ids == [11]
+
+        # Out-of-range slot returns friendly error
+        res = await run_cmd("组卡 u9 活动4 迷星叫 ex pt 加成3")
+        assert "没有 u9 槽位" in res[0][1]
+
+        # Limit exceeded error
+        res = await run_cmd("绑定存档 29999999999")
+        assert "binding_limit_exceeded" in res[0][1] and "78abcd" in res[0][1]
+
+        # Unbind primary slot reports auto-promoted binding and does NOT write local JSON
+        res = await run_cmd("解绑存档 u2")
+        assert "递补为主号" in res[0][1]
+        assert legacy_store.path.read_bytes() == before_bytes
+
+        # CloudError extracts X-Request-Id from headers when body omits it
+        err = CloudClient._error(
+            503,
+            b'{"error":{"code":"owner_verifier_unavailable","message":"down"}}',
+            {"X-Request-Id": "req-abc-99887766"},
+            request_id="fallback-id",
+        )
+        assert err.status == 503 and err.code == "owner_verifier_unavailable" and err.request_id == "req-abc-99887766"
 
     asyncio.run(scenario())

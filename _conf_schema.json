@@ -163,8 +163,8 @@
   "invite_base": {
     "description": "存档授权邀请链接前缀",
     "type": "string",
-    "default": "https://bdon.moe/open-platform",
-    "hint": "当云端未返回邀请链接时，按 <前缀>?invite=<Client ID> 拼接。"
+    "default": "https://bdon.moe/account",
+    "hint": "当云端未返回邀请链接时，按 <前缀>?invite=<Client ID> 拼接；授权面板在 /account，不是 /open-platform。"
   },
   "deck_vip_rank": {
     "description": "组卡使用的 VIP Rank",

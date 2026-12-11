@@ -624,6 +624,66 @@ class ScopedBindingStore:
     async def migrate(self) -> None:
         await asyncio.to_thread(self._apply, lambda _data: None)
 
+    def _read_existing_readonly(self) -> dict[str, Any] | None:
+        """Reads ``profile_bindings_v2.json`` without ever creating or writing files."""
+        try:
+            data = json.loads(self.path.read_text(encoding="utf-8"))
+        except (FileNotFoundError, OSError, ValueError):
+            return None
+        if (
+            not isinstance(data, dict)
+            or data.get("version") != 2
+            or not isinstance(data.get("bookmarks"), dict)
+            or not isinstance(data.get("unbound"), dict)
+        ):
+            return None
+        return data
+
+    async def peek_actor_bookmarks(self, actor: Actor) -> list[SaveBinding]:
+        """Returns valid local bookmarks for ``actor`` without mutating disk."""
+        def inspect() -> list[SaveBinding]:
+            with self._lock:
+                data = self._read_existing_readonly()
+            if data is None:
+                return []
+            rows = data["bookmarks"].get(actor.storage_key, {})
+            if not isinstance(rows, dict):
+                return []
+            unbound = set(data["unbound"].get(actor.storage_key, []) or [])
+            found: list[SaveBinding] = []
+            for candidate in ("tw", "jp", "en", "kr"):
+                row = rows.get(candidate)
+                if not isinstance(row, dict) or candidate in unbound:
+                    continue
+                profile_id = validate_profile_id(candidate, str(row.get("profile_id") or ""))
+                if profile_id:
+                    found.append(
+                        SaveBinding(
+                            candidate,
+                            profile_id,
+                            SAVE_SERVERS[candidate],
+                            str(row.get("bound_at") or ""),
+                        )
+                    )
+            return found
+
+        return await asyncio.to_thread(inspect)
+
+    async def has_legacy_bookmarks(self) -> bool:
+        """True when ``profile_bindings_v2.json`` exists with legacy or scoped records."""
+        def inspect() -> bool:
+            with self._lock:
+                data = self._read_existing_readonly()
+            if data is None:
+                return False
+            legacy = data.get("legacyBookmarks")
+            if isinstance(legacy, list) and len(legacy) > 0:
+                return True
+            bookmarks = data.get("bookmarks")
+            return isinstance(bookmarks, dict) and any(bool(v) for v in bookmarks.values())
+
+        return await asyncio.to_thread(inspect)
+
     async def get(self, actor: Actor, region: str | None = None) -> SaveBinding | None:
         def select(data):
             rows = data["bookmarks"].get(actor.storage_key, {})
@@ -716,7 +776,13 @@ def _card_image_mime(raw: bytes) -> str:
     return ""
 
 
-def _encode_card_uri(raw: bytes, mime: str) -> str:
+def _encode_card_uri(
+    raw: bytes,
+    mime: str,
+    *,
+    size: tuple[int, int] = PROFILE_CARD_SIZE,
+    quality: int = 90,
+) -> str:
     try:
         from PIL import Image
     except ImportError:
@@ -727,11 +793,11 @@ def _encode_card_uri(raw: bytes, mime: str) -> str:
             image.load()
             try:
                 with image.convert("RGB") as converted:
-                    if converted.size == PROFILE_CARD_SIZE:
-                        converted.save(output, "JPEG", quality=90, optimize=True)
+                    if converted.size == size:
+                        converted.save(output, "JPEG", quality=quality, optimize=True)
                     else:
-                        with converted.resize(PROFILE_CARD_SIZE, Image.Resampling.LANCZOS) as resized:
-                            resized.save(output, "JPEG", quality=90, optimize=True)
+                        with converted.resize(size, Image.Resampling.LANCZOS) as resized:
+                            resized.save(output, "JPEG", quality=quality, optimize=True)
             except (OSError, KeyError, ValueError):
                 return f"data:{mime};base64," + base64.b64encode(raw).decode("ascii")
             return "data:image/jpeg;base64," + base64.b64encode(output.getvalue()).decode("ascii")
@@ -739,27 +805,33 @@ def _encode_card_uri(raw: bytes, mime: str) -> str:
         return ""
 
 
-def card_data_uri(raw: bytes) -> str:
+def card_data_uri(
+    raw: bytes,
+    *,
+    size: tuple[int, int] = PROFILE_CARD_SIZE,
+) -> str:
     """Encode the profile-card image for detached HTML; do not retain raw bytes."""
     mime = _card_image_mime(raw)
     if not mime:
         return ""
     digest = hashlib.blake2b(raw, digest_size=16).digest()
+    cache_key = (digest, size)
     with _CARD_URI_LOCK:
         now = time.monotonic()
         for key, (expires_at, _) in list(_CARD_URI_CACHE.items()):
             if expires_at <= now:
                 del _CARD_URI_CACHE[key]
-        cached = _CARD_URI_CACHE.get(digest)
+        cached = _CARD_URI_CACHE.get(cache_key)
         if cached is not None:
-            _CARD_URI_CACHE.move_to_end(digest)
+            _CARD_URI_CACHE.move_to_end(cache_key)
             return cached[1]
-    value = _encode_card_uri(raw, mime)
+    quality = 90 if size == PROFILE_CARD_SIZE else 84
+    value = _encode_card_uri(raw, mime, size=size, quality=quality)
     if not value or len(value) > _CARD_URI_CACHE_MAX_BYTES:
         return value
     with _CARD_URI_LOCK:
-        _CARD_URI_CACHE[digest] = (time.monotonic() + _CARD_URI_CACHE_TTL, value)
-        _CARD_URI_CACHE.move_to_end(digest)
+        _CARD_URI_CACHE[cache_key] = (time.monotonic() + _CARD_URI_CACHE_TTL, value)
+        _CARD_URI_CACHE.move_to_end(cache_key)
         retained = sum(len(uri) for _, uri in _CARD_URI_CACHE.values())
         while len(_CARD_URI_CACHE) > _CARD_URI_CACHE_LIMIT or retained > _CARD_URI_CACHE_MAX_BYTES:
             _, (_, evicted) = _CARD_URI_CACHE.popitem(last=False)
