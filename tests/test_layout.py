@@ -278,11 +278,12 @@ def test_fixed_profile_raster_keeps_key_fields(chromium, render_markup) -> None:
         assert (raster.width, raster.height) == (1508, 894)
 
 
-def test_profile_with_ten_bands_stays_inside_the_fixed_canvas(chromium, render_markup) -> None:
+@pytest.mark.parametrize("band_count", [5, 10])
+def test_profile_with_many_bands_stays_inside_the_fixed_canvas(chromium, render_markup, band_count: int) -> None:
     fixture = _profile_fixture()
     bands = []
     band_rows = []
-    for index in range(10):
+    for index in range(band_count):
         band = {
             "name": f"测试乐队 {index}",
             "color": "#3388BB",
@@ -308,8 +309,11 @@ def test_profile_with_ten_bands_stays_inside_the_fixed_canvas(chromium, render_m
         canvas = _box(page, ".canvas")
         assert (canvas["width"], canvas["height"]) == (1160, 688)
         assert page.evaluate("[document.documentElement.scrollWidth, document.documentElement.scrollHeight]") == [1160, 688]
-        assert page.locator(".band-table.many .band-row").count() == 10
-        assert page.locator(".rank-grid.many .rank-row").count() == 10
+        assert page.locator(".band-row").count() == band_count
+        assert page.locator(".rank-row").count() == band_count
+        if band_count > 5:
+            assert page.locator(".band-table.many .band-row").count() == band_count
+            assert page.locator(".rank-grid.many .rank-row").count() == band_count
         assert page.locator(".right").evaluate("el => el.scrollHeight <= el.clientHeight + 1")
         for selector in (".band-row", ".rank-row", ".song-trow:last-child"):
             boxes = [item.bounding_box() for item in page.locator(selector).all()]
