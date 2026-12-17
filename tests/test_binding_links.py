@@ -225,14 +225,14 @@ async def test_bookmarks_keep_status_and_offer_explicit_private_pairing(bot):
     await plugin.terminate()
 
 
-@pytest.mark.parametrize("command", ["绑定", "绑定存档", "绑定 MoeNotes"])
+@pytest.mark.parametrize("command", ["绑定", "绑定存档", "绑定 MoeNotes", "绑定 21111111111", "jp 绑定存档 123456"])
 @_run_async
 async def test_group_never_creates_fetches_or_sends_links(bot, command):
     plugin, cloud, _ = bot
     event = _Event(command, group_id="room", private=False)
     text = await _command(plugin, event)
     assert not cloud.link_count and not cloud.polls and not cloud.invites
-    assert "私聊" in text and "MoeNotes" in text and "资料ID" in text
+    assert "绑定仅限私聊" in text and "MoeNotes" in text and "资料ID" in text
     assert "?invite" not in text and "#bind=" not in text
     prompt = binding_ui.build_bind_onboarding_prompt(is_private=False, invite_url=LEGACY_INVITE)
     assert all(b.kind != "link" for b in prompt.buttons)
@@ -532,11 +532,23 @@ async def test_bare_bind_starts_pairing_even_when_binding_list_fails(bot):
 
 
 @_run_async
-async def test_explicit_pairing_without_cloud_still_offers_id(bot):
+async def test_explicit_pairing_without_cloud_requires_cloud_and_offers_lookup(bot):
     plugin, _, _ = bot
     plugin._cloud_client = None
-    text = await _command(plugin, _Event("绑定 MoeNotes"))
-    assert "资料ID" in text and "暂不可用" in text and "#bind=" not in text
+    for command in ("绑定", "绑定 MoeNotes", "绑定 21111111111"):
+        text = await _command(plugin, _Event(command))
+        assert "ournotes-cloud" in text and "查资料 资料ID" in text and "#bind=" not in text
+    await plugin.terminate()
+
+
+@_run_async
+async def test_private_id_binding_rejects_bookmark_and_guides_to_link(bot):
+    plugin, cloud, _ = bot
+    cloud.create_binding = AsyncMock()
+    text = await _command(plugin, _Event("绑定 21111111111"))
+    assert "MoeNotes 链接" in text and "查资料 资料ID" in text
+    assert cloud.link_count == 0
+    cloud.create_binding.assert_not_awaited()
     await plugin.terminate()
 
 

@@ -43,12 +43,11 @@ from .bdon.binding_ui import (
     SAVE_STATE_UNAUTHORIZED,
     SAVE_STATE_UNAVAILABLE,
     build_bind_error_prompt,
-    build_bind_onboarding_prompt,
     build_bind_status_prompt,
-    build_bind_success_prompt,
     build_binding_link_prompt,
     format_binding_results,
     build_default_region_prompt,
+    build_private_only_bind_prompt,
     build_save_error_prompt,
     build_switch_binding_prompt,
     build_unbind_prompt,
@@ -275,7 +274,7 @@ class BindingSlotError(RuntimeError):
         region_prefix = f"{region} " if region in REGIONS and region != "tw" else ""
         if total <= 0:
             message = (
-                f"{label}当前还没有绑定任何账号，请先发送「{region_prefix}绑定存档 资料ID」。"
+                f"{label}当前还没有绑定任何账号，请先私聊发送「{region_prefix}绑定」配对 MoeNotes 存档。"
             )
             if other_regions:
                 labels = "、".join(
@@ -2776,12 +2775,12 @@ class BdonPlugin(Star):
     def _profile_usage_text(prefix: str, *, has_cloud: bool = True) -> str:
         if has_cloud:
             return (
-                f"还没有绑定账号。发送「{prefix}绑定 资料ID」绑定公开资料，"
-                f"或私聊发送「{prefix}绑定」配对 MoeNotes 存档。"
+                f"还没有绑定账号。请私聊发送「{prefix}绑定」获取 MoeNotes 链接配对并同步存档；"
+                f"临时查公开资料可发送「{prefix}查资料 资料ID」。"
             )
         return (
-            f"还没有绑定账号。发送「{prefix}绑定 资料ID」绑定公开资料；"
-            "存档进度需要管理员配置 ournotes-cloud 后私聊发送「绑定」配对。"
+            f"还没有绑定账号。绑定与同步存档需要管理员配置 ournotes-cloud 后私聊发送「{prefix}绑定」配对；"
+            f"临时查公开资料可发送「{prefix}查资料 资料ID」。"
         )
 
     @staticmethod
@@ -2892,15 +2891,17 @@ class BdonPlugin(Star):
             return RichPrompt(
                 plain_text=message, markdown_text=escape_markdown(message),
                 buttons=(
-                    QQButton("用 ID 绑定", "command", f"/{prefix}绑定 ", enter=False, style=1, button_id="bdon_bind_id"),
                     QQButton("绑定列表", "command", "/绑定列表", enter=True, style=0, button_id="bdon_list_bindings"),
                 ),
             )
-        message = "MoeNotes 配对服务暂不可用；可发送「绑定 资料ID」绑定公开资料。"
+        message = (
+            "MoeNotes 配对服务暂不可用，请稍后重试；"
+            f"如需临时查询公开资料，可发送「{prefix}查资料 资料ID」。"
+        )
         return RichPrompt(
             plain_text=message, markdown_text=escape_markdown(message),
             buttons=(
-                QQButton("用 ID 绑定", "command", f"/{prefix}绑定 ", enter=False, style=1, button_id="bdon_bind_id"),
+                QQButton("重试配对", "command", "/绑定 MoeNotes", enter=True, style=1, button_id="bdon_pair"),
                 QQButton("绑定列表", "command", "/绑定列表", enter=True, style=0, button_id="bdon_list_bindings"),
             ),
         )
@@ -3118,7 +3119,7 @@ class BdonPlugin(Star):
         prefix: str = "",
         actor: Actor | None = None,
         cloud: Any | None = None,
-        allow_id_bind: bool = True,
+        allow_id_bind: bool = False,
     ):
         is_private = bool(actor and actor.private)
         has_cloud = cloud is not None
@@ -3608,16 +3609,10 @@ class BdonPlugin(Star):
         if pending:
             self._legacy_binding_notified.add(actor.storage_key)
             summary = "、".join(f"{REGIONS[item.region].label} {item.profile_id}" for item in pending)
-            first = pending[0]
-            cmd_hint = (
-                f"{first.region} 绑定存档 {first.profile_id}"
-                if first.region != "tw"
-                else f"绑定存档 {first.profile_id}"
-            )
             return (
                 f"\n\n💡 检测到旧版本地绑定文件 {self.binding_store.path.name} 保留有未迁移记录"
-                f"（{summary}）。当前已切换为云端单真源，本地文件不再写入；"
-                f"可发送「{cmd_hint}」迁移至云端。"
+                f"（{summary}）。当前已切换为云端单真源且仅支持私聊链接配对，本地文件不再写入；"
+                "可私聊发送「绑定」重新配对至云端。"
             )
         return ""
 
@@ -3720,13 +3715,21 @@ class BdonPlugin(Star):
             "后续不带区服前缀的查询将优先使用该区服；发送「默认区服 清除」可恢复全局默认。"
         )
         eprefix = region_cmd_prefix(effective, default_region=effective)
+        set_buttons: list[QQButton] = [
+            QQButton("查资料", "command", f"/{eprefix}查资料", enter=True, style=1, button_id="bdon_profile"),
+        ]
+        if actor.private:
+            set_buttons.append(
+                QQButton("绑定 MoeNotes", "command", "/绑定 MoeNotes", enter=True, style=0, button_id="bdon_pair")
+            )
+        else:
+            set_buttons.append(
+                QQButton("绑定列表", "command", "/绑定列表", enter=True, style=0, button_id="bdon_list_bindings")
+            )
         set_prompt = RichPrompt(
             plain_text=set_msg,
             markdown_text=escape_markdown(set_msg),
-            buttons=(
-                QQButton("绑定该服账号", "command", f"/{effective} 绑定 ", enter=False, style=1, button_id="bdon_bind_region"),
-                QQButton("查资料", "command", f"/{eprefix}查资料", enter=True, style=0, button_id="bdon_profile"),
-            ),
+            buttons=tuple(set_buttons),
         )
         async for result in self._emit_prompt(event, set_prompt):
             yield result
@@ -3756,7 +3759,7 @@ class BdonPlugin(Star):
             if not lines:
                 async for result in self._emit_unbound_prompt(
                     event,
-                    f"当前还没有绑定账号。发送「{prefix}绑定存档 资料ID」即可绑定。",
+                    f"当前还没有绑定账号。请先由管理员配置 ournotes-cloud 后，私聊发送「绑定」配对 MoeNotes 存档。",
                     prefix=prefix,
                     actor=actor,
                     cloud=None,
@@ -3769,7 +3772,6 @@ class BdonPlugin(Star):
                 markdown_text=escape_markdown(plain),
                 buttons=(
                     QQButton("查资料", "command", f"/{prefix}查资料", enter=True, style=1, button_id="bdon_profile"),
-                    QQButton("添加/换绑", "command", f"/{prefix}绑定 ", enter=False, style=0, button_id="bdon_bind_id"),
                 ),
             )
             async for result in self._emit_prompt(event, local_prompt):
@@ -3875,13 +3877,17 @@ class BdonPlugin(Star):
                 target_row = matches[0] if matches else None
             if target_row is None or not isinstance(target_row.get("id"), int):
                 not_found_msg = f"没有找到匹配的绑定账号；请先发送「{prefix}绑定列表」确认槽位或资料 ID。"
+                not_found_buttons: list[QQButton] = [
+                    QQButton("绑定列表", "command", "/绑定列表", enter=True, style=1, button_id="bdon_list_bindings"),
+                ]
+                if actor.private:
+                    not_found_buttons.append(
+                        QQButton("绑定 MoeNotes", "command", "/绑定 MoeNotes", enter=True, style=0, button_id="bdon_pair")
+                    )
                 not_found_prompt = RichPrompt(
                     plain_text=not_found_msg,
                     markdown_text=escape_markdown(not_found_msg),
-                    buttons=(
-                        QQButton("绑定列表", "command", "/绑定列表", enter=True, style=1, button_id="bdon_list_bindings"),
-                        QQButton("用 ID 绑定", "command", f"/{prefix}绑定 ", enter=False, style=0, button_id="bdon_bind_id"),
-                    ),
+                    buttons=tuple(not_found_buttons),
                 )
                 async for result in self._emit_prompt(event, not_found_prompt):
                     yield result
@@ -4096,13 +4102,17 @@ class BdonPlugin(Star):
                 return
             if removed:
                 unbind_msg = f"已解绑资料。{promoted_note}若需撤销平台上的存档授权，请在 bdon.moe 账号页操作。"
+                unbind_buttons: list[QQButton] = [
+                    QQButton("绑定列表", "command", "/绑定列表", enter=True, style=1, button_id="bdon_list_bindings"),
+                ]
+                if actor.private:
+                    unbind_buttons.append(
+                        QQButton("绑定 MoeNotes", "command", "/绑定 MoeNotes", enter=True, style=0, button_id="bdon_pair")
+                    )
                 unbind_prompt = RichPrompt(
                     plain_text=unbind_msg,
                     markdown_text=escape_markdown(unbind_msg),
-                    buttons=(
-                        QQButton("绑定列表", "command", "/绑定列表", enter=True, style=1, button_id="bdon_list_bindings"),
-                        QQButton("绑定新账号", "command", f"/{prefix}绑定 ", enter=False, style=0, button_id="bdon_bind_id"),
-                    ),
+                    buttons=tuple(unbind_buttons),
                 )
                 async for result in self._emit_prompt(event, unbind_prompt):
                     yield result
@@ -4110,203 +4120,37 @@ class BdonPlugin(Star):
                 yield event.plain_result("该范围内没有已绑定资料。")
             return
 
-        tokens = tokenize_args(args)
-        if len(tokens) == 1 and tokens[0].casefold() == "moenotes":
-            if not actor.private or actor.group:
-                yield event.plain_result("MoeNotes 配对仅限私聊；群聊可发送「绑定 资料ID」。")
-                return
-            if cloud is None:
-                yield event.plain_result("MoeNotes 配对暂不可用；可发送「绑定 资料ID」绑定公开资料。")
-                return
-            prompt = await self._begin_binding_link(event, actor, cloud, prefix=prefix)
-            if prompt is not None:
-                async for result in self._emit_prompt(event, prompt):
-                    yield result
-            return
-        # In private chat, a bare 绑定/绑定存档 goes straight to MoeNotes
-        # pairing even when public bookmarks already exist; 绑定列表 shows the
-        # slot panel, and 绑定 资料ID remains the public-bookmark path.
-        if not tokens and cloud is not None and actor.private:
-            prompt = await self._begin_binding_link(event, actor, cloud, prefix=prefix)
-            if prompt is not None:
-                async for result in self._emit_prompt(event, prompt):
-                    yield result
-            return
-        set_primary = False
-        profile_tokens: list[str] = []
-        for token in tokens:
-            lowered = token.lower()
-            if lowered in {"主号", "主號", "主", "primary", "main"}:
-                set_primary = True
-            else:
-                profile_tokens.append(token.lstrip("#＃"))
-        raw = profile_tokens[0] if profile_tokens else ""
-        if not raw:
-            if cloud is not None:
-                selected = region if region_prefix else None
-                fetch_failed = False
-                try:
-                    rows, default_region = await self._fetch_cloud_bindings(event, cloud, selected)
-                except CloudError:
-                    rows, default_region, fetch_failed = [], "", True
-                notice = await self._legacy_migration_notice(actor, rows)
-                if not rows and actor.private and not fetch_failed:
-                    prompt = await self._begin_binding_link(
-                        event, actor, cloud, prefix=prefix, notice=notice,
-                    )
-                    if prompt is not None:
-                        async for result in self._emit_prompt(event, prompt):
-                            yield result
-                    return
-                if rows:
-                    save_states, save_notice = await self._binding_save_states(event, cloud, rows)
-                    prompt = build_bind_status_prompt(
-                        rows,
-                        default_region=default_region,
-                        prefix=prefix,
-                        selected_region=selected or "",
-                        is_private=actor.private,
-                        has_cloud=True,
-                        notice=notice,
-                        save_states=save_states,
-                        save_notice=save_notice,
-                    )
-                else:
-                    prompt = build_bind_onboarding_prompt(
-                        prefix=prefix,
-                        is_private=actor.private,
-                        has_cloud=True,
-                        notice=notice,
-                    )
-                async for result in self._emit_prompt(event, prompt):
-                    yield result
-                return
-
-            local_rows: list[dict[str, Any]] = []
-            try:
-                for cand in ((region,) if region_prefix else ("tw", "jp", "en", "kr")):
-                    item = await self.binding_store.get(actor, cand)
-                    if item is not None:
-                        local_rows.append(
-                            {"id": 1, "region": cand, "profileId": item.profile_id, "slotOrder": 1, "isPrimary": True}
-                        )
-            except (OSError, ValueError):
-                local_rows = []
-            if local_rows:
-                prompt = build_bind_status_prompt(
-                    local_rows,
-                    prefix=prefix,
-                    selected_region=region if region_prefix else "",
-                    is_private=actor.private,
-                    has_cloud=False,
-                )
-            else:
-                prompt = build_bind_onboarding_prompt(
-                    prefix=prefix,
-                    is_private=actor.private,
-                    has_cloud=False,
-                )
+        # Binding is restricted to private chat via MoeNotes one-time pairing
+        # links so every bound account directly syncs its save.
+        if not actor.private or actor.group:
+            prompt = build_private_only_bind_prompt(
+                prefix=prefix,
+                has_cloud=cloud is not None,
+            )
             async for result in self._emit_prompt(event, prompt):
                 yield result
             return
 
-        effective = region if region_prefix else (infer_profile_region(raw) or "jp")
-        profile_id = validate_profile_id(effective, raw)
-        if profile_id is None:
-            fmt_prompt = build_bind_error_prompt(
-                self._profile_id_format_text(effective, action="绑定"),
-                prefix=prefix,
+        if cloud is None:
+            yield event.plain_result(
+                "当前仅支持通过 MoeNotes 链接配对绑定并同步存档，请先由管理员配置 ournotes-cloud 后端。\n"
+                f"临时查公开资料可发送「{prefix}查资料 资料ID」。"
             )
-            async for result in self._emit_prompt(event, fmt_prompt):
-                yield result
             return
 
-        display_name = ""
-        slot_order: int | None = None
-        is_primary: bool | None = None
-        primary_row: dict[str, Any] | None = None
-        default_region = ""
-        notice = ""
-        save_state = ""
-        save_notice = ""
-        try:
-            if cloud is not None:
-                created = await cloud.create_binding(
-                    actor.platform, actor.sender, effective, profile_id,
-                    set_primary=set_primary, actor=actor,
-                )
-                if created.get("region") != effective or created.get("profileId") != profile_id:
-                    raise CloudError("invalid binding response", code="protocol")
-                self._invalidate_binding_save_cache(actor)
-                display_name = str(created.get("displayName") or "").strip()
-                raw_slot = created.get("slotOrder")
-                slot_order = raw_slot if isinstance(raw_slot, int) and raw_slot > 0 else None
-                raw_primary = created.get("isPrimary")
-                is_primary = raw_primary if isinstance(raw_primary, bool) else None
-                try:
-                    rows, default_region = await self._fetch_cloud_bindings(event, cloud)
-                except CloudError:
-                    # The binding was created; a transient list refresh failure
-                    # must not turn success into an error message.
-                    rows, default_region = [created], ""
-                    refresh_ok = False
-                    notice = "已绑定，但读取账号列表失败；可发送「绑定列表」确认。"
-                else:
-                    refresh_ok = True
-                    notice = ""
-                if refresh_ok and not default_region and rows and all(
-                    str(row.get("region") or "") == effective for row in rows
-                ):
-                    try:
-                        saved = await cloud.set_preferences(
-                            actor.platform, actor.sender, effective, actor=actor
-                        )
-                        default_region = saved if saved in REGIONS else effective
-                        self._user_default_regions[actor.storage_key] = default_region
-                    except CloudError:
-                        pass
-                if is_primary is False:
-                    region_rows = [row for row in rows if row.get("region") == effective]
-                    primary_row = next((row for row in region_rows if row.get("isPrimary") is True), None)
-                if not notice:
-                    notice = await self._legacy_migration_notice(actor, rows)
-                save_states, save_notice = await self._binding_save_states(event, cloud, [created])
-                save_state = next(iter(save_states.values()), "")
-            else:
-                await self.binding_store.set(actor, SaveBinding(
-                    effective, profile_id, SAVE_SERVERS[effective], datetime.now().isoformat(timespec="seconds")
-                ))
-        except CloudError as exc:
-            if exc.not_found:
-                not_found_msg = (
-                    f"未在{REGIONS[effective].label}找到资料 ID {profile_id}。"
-                    "请确认 ID 正确且资料已公开。"
-                )
-                err_prompt = build_bind_error_prompt(not_found_msg, prefix=prefix, code="not_found")
-            else:
-                err_prompt = build_bind_error_prompt(
-                    self._profile_error_text(exc), prefix=prefix, code=exc.code
-                )
-            async for result in self._emit_prompt(event, err_prompt):
-                yield result
-            return
-        except (ValueError, OSError):
-            yield event.plain_result("无法保存本地资料绑定，请稍后重试。")
+        tokens = tokenize_args(args)
+        if not tokens or (len(tokens) == 1 and tokens[0].casefold() == "moenotes"):
+            prompt = await self._begin_binding_link(event, actor, cloud, prefix=prefix)
+            if prompt is not None:
+                async for result in self._emit_prompt(event, prompt):
+                    yield result
             return
 
-        prompt = build_bind_success_prompt(
-            region=effective,
-            profile_id=profile_id,
-            display_name=display_name,
-            slot_order=slot_order,
-            is_primary=is_primary,
-            primary_row=primary_row,
-            default_region=default_region,
-            is_private=actor.private,
-            has_cloud=cloud is not None,
-            notice=notice,
-            save_state=save_state,
-            save_notice=save_notice,
+        prompt = build_bind_error_prompt(
+            "当前仅支持通过 MoeNotes 链接绑定并同步存档，无需输入资料 ID。\n"
+            f"请直接发送「绑定」获取配对链接；临时查公开资料请发送「{prefix}查资料 资料ID」。",
+            prefix=prefix,
+            code="private_link_only",
         )
         async for result in self._emit_prompt(event, prompt):
             yield result
@@ -5326,8 +5170,7 @@ class BdonPlugin(Star):
         if binding is None:
             async for result in self._emit_unbound_prompt(
                 event,
-                "还没有绑定存档。请先私聊发送「绑定」或「绑定 MoeNotes」配对存档（推荐），"
-                f"或发送「{prefix}绑定 资料ID」只保存公开资料书签。",
+                "还没有绑定存档。请先私聊发送「绑定」或「绑定 MoeNotes」配对并同步存档。",
                 prefix=prefix,
                 actor=actor,
                 cloud=self._get_cloud_client(),
@@ -5498,7 +5341,7 @@ class BdonPlugin(Star):
         profile_id = query or (binding.profile_id if binding else "")
         if not profile_id:
             yield event.plain_result(
-                f"用法：{prefix}名片原图 [资料ID] [页码]，或先发送「{prefix}绑定存档 资料ID」。"
+                f"用法：{prefix}名片原图 [资料ID] [页码]，或先私聊发送「{prefix}绑定」配对存档。"
             )
             return
         effective = (

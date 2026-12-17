@@ -346,7 +346,7 @@ async def test_default_region_script_preference_survives_restart(monkeypatch, tm
 def test_binding_slot_error_mentions_other_regions():
     error = plugin_main.BindingSlotError("jp", 2, 0, other_regions=("tw",))
     text = str(error)
-    assert "jp 绑定存档" in text and "繁中服" in text
+    assert "jp 绑定" in text and "繁中服" in text
 
 
 @_run_async
@@ -372,24 +372,17 @@ async def test_bare_unbind_with_single_cloud_binding_asks_for_confirmation(monke
 
 
 @_run_async
-async def test_failed_binding_refresh_does_not_overwrite_default_region(monkeypatch, tmp_path):
+async def test_private_id_binding_does_not_call_create_binding_or_set_preferences(monkeypatch, tmp_path):
     class _Cloud:
         base = "https://cloud.invalid"
 
         def __init__(self):
             self.set_calls = 0
+            self.create_calls = 0
 
         async def create_binding(self, *_args, **_kwargs):
-            return {
-                "id": 1,
-                "region": "jp",
-                "profileId": "123456",
-                "slotOrder": 1,
-                "isPrimary": True,
-            }
-
-        async def list_bindings_with_preferences(self, *_args, **_kwargs):
-            raise cloud_mod.CloudError("down", status=503, code="down")
+            self.create_calls += 1
+            return {}
 
         async def set_preferences(self, *_args, **_kwargs):
             self.set_calls += 1
@@ -397,13 +390,9 @@ async def test_failed_binding_refresh_does_not_overwrite_default_region(monkeypa
 
     cloud = _Cloud()
     plugin = _cloud_plugin(monkeypatch, tmp_path, cloud)
-
-    async def no_states(*_args, **_kwargs):
-        return {}, ""
-
-    plugin._binding_save_states = no_states  # type: ignore[method-assign]
     replies = await _collect(plugin._handle_binding(_FakeEvent("绑定存档 123456"), "jp", "jp ", "bind_save", "123456"))
-    assert replies and "已绑定" in replies[0][1]
+    assert replies and "MoeNotes 链接" in replies[0][1]
+    assert cloud.create_calls == 0
     assert cloud.set_calls == 0
 
 

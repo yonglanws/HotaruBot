@@ -430,72 +430,65 @@ def test_end_to_end_binding_flow_with_qq_buttons_and_fallbacks(tmp_path: Path, m
         assert out == []
         assert len(sent_rich_calls) == 1
         md = sent_rich_calls[0]["markdown"]["markdown"]["content"]
-        assert "配对服务暂不可用" in md and "资料ID" in md
+        assert "配对服务暂不可用" in md and "查资料" in md
         assert "bdon.moe/account" not in md
         kb_rows = sent_rich_calls[0]["keyboard"]["keyboard"]["content"]["rows"]
-        assert kb_rows[0]["buttons"][0]["action"]["data"] == "/绑定 "
-        assert kb_rows[0]["buttons"][0]["action"]["enter"] is False
+        assert kb_rows[0]["buttons"][0]["action"]["data"] == "/绑定 MoeNotes"
+        assert kb_rows[0]["buttons"][0]["action"]["enter"] is True
 
         # 2. Same bare "绑定" on OneBot yields plain text with the safe failure.
         ev_ob_bind = _FakeQQEvent("绑定", platform_name="aiocqhttp", private=True)
         out_ob = await _collect(plugin.on_bdon_message(ev_ob_bind))
         assert len(out_ob) == 1 and out_ob[0][0] == "plain"
-        assert "暂不可用" in out_ob[0][1] and "资料ID" in out_ob[0][1]
+        assert "暂不可用" in out_ob[0][1] and "查资料" in out_ob[0][1]
         assert "bdon.moe/account" not in out_ob[0][1]
 
-        # 3. Unbound "查资料" on QQ Official sends button prompt.
+        # 3. Unbound "查资料" on QQ Official sends button prompt (no ID-bind button).
         sent_rich_calls.clear()
-        out = await _collect(plugin.on_bdon_message(_FakeQQEvent("查资料", platform_name="qq_official")))
+        out = await _collect(plugin.on_bdon_message(_FakeQQEvent("查资料", platform_name="qq_official", private=True)))
         assert out == []
         assert len(sent_rich_calls) == 1
         bind_buttons = sent_rich_calls[0]["keyboard"]["keyboard"]["content"]["rows"][0]["buttons"]
         assert any(b["action"]["data"] == "/绑定 MoeNotes" for b in bind_buttons)
-        assert any(b["action"]["data"] == "/绑定 " for b in bind_buttons)
+        assert not any(b["action"]["data"] == "/绑定 " for b in bind_buttons)
 
-        # 4. Invalid format & 404 on "绑定" give bind-specific message + retry button.
-        out_fmt = await _collect(plugin.on_bdon_message(_FakeQQEvent("绑定 abc", platform_name="aiocqhttp")))
-        assert "绑定" in out_fmt[0][1] and "查资料" not in out_fmt[0][1]
-
-        out_404 = await _collect(plugin.on_bdon_message(_FakeQQEvent("jp 绑定 999999999", platform_name="aiocqhttp")))
-        assert "未在日服找到资料 ID 999999999" in out_404[0][1]
-
-        # 5. Bind first TW account -> u1 primary, then second TW account -> u2 non-primary notices primary.
+        # 4. Group binding (even with a profile ID) is rejected with private-link guidance;
+        # private ID binding also rejects bookmark-only input and offers pairing button.
         sent_rich_calls.clear()
-        out1 = await _collect(plugin.on_bdon_message(_FakeQQEvent("绑定 21111111111", platform_name="aiocqhttp")))
-        assert "已绑定 [繁中服(tw)] 21111111111（Player_111） · u1（主号）" in out1[0][1]
-        assert "仅公开资料" in out1[0][1] or "存档已导入" in out1[0][1]
-        assert cloud.default_region == "tw"
+        out_grp = await _collect(plugin.on_bdon_message(_FakeQQEvent("绑定 21111111111", platform_name="aiocqhttp", private=False)))
+        assert out_grp and "绑定仅限私聊" in out_grp[0][1]
+        assert cloud.bindings == []
 
-        out2 = await _collect(plugin.on_bdon_message(_FakeQQEvent("绑定 22222222222", platform_name="qq_official")))
-        assert out2 == []
-        md2 = sent_rich_calls[-1]["markdown"]["markdown"]["content"]
-        assert "u2" in md2
-        assert "21111111111" in md2
-        assert "已配对，存档待导入" in md2 or "存档已导入" in md2
-        assert "尚未上传存档" in md2
-        btns2 = [b for r in sent_rich_calls[-1]["keyboard"]["keyboard"]["content"]["rows"] for b in r["buttons"]]
-        assert any(b["action"]["data"] == "/查资料 u2" for b in btns2)
-        assert any(b["action"]["data"] == "/切换账号 u2" for b in btns2)
-        assert not any(b["action"]["data"] == "/导入存档 u2" for b in btns2)
+        out_priv_id = await _collect(plugin.on_bdon_message(_FakeQQEvent("绑定 21111111111", platform_name="qq_official", private=True)))
+        assert out_priv_id == []
+        md_priv_id = sent_rich_calls[-1]["markdown"]["markdown"]["content"]
+        assert "MoeNotes 链接" in md_priv_id
+        assert cloud.bindings == []
+
+        # 5. Seed paired bindings (as produced by MoeNotes link confirmation):
+        # u1 (unauthorized bookmark) and u2 (paired, snapshot pending).
+        await cloud.create_binding("qq", "123456", "tw", "21111111111")
+        await cloud.create_binding("qq", "123456", "tw", "22222222222")
+        await cloud.create_binding("qq", "123456", "jp", "123456")
 
         # 6. Bound user sending "绑定列表" shows status, save-state tags & quick switch button.
         sent_rich_calls.clear()
-        out_status = await _collect(plugin.on_bdon_message(_FakeQQEvent("绑定列表", platform_name="qq_official")))
+        out_status = await _collect(plugin.on_bdon_message(_FakeQQEvent("绑定列表", platform_name="qq_official", private=True)))
         assert out_status == []
         md_st = sent_rich_calls[-1]["markdown"]["markdown"]["content"]
         assert "存档未配对" in md_st and ("已配对·待导入" in md_st or "存档已导入" in md_st)
         btns_st = [b for r in sent_rich_calls[-1]["keyboard"]["keyboard"]["content"]["rows"] for b in r["buttons"]]
         assert any(b["action"]["data"] == "/切换账号 u2" for b in btns_st)
+        assert not any(b["action"]["data"] == "/绑定 " for b in btns_st)
 
-        # 7. Set default_region tw, then bind jp -> warns about default_region override and offers switch button.
+        # 7. Default region command on QQ Official in private chat includes MoeNotes pair button.
         cloud.default_region = "tw"
         sent_rich_calls.clear()
-        out_jp = await _collect(plugin.on_bdon_message(_FakeQQEvent("jp 绑定 123456", platform_name="qq_official")))
-        assert out_jp == []
-        md_jp = sent_rich_calls[-1]["markdown"]["markdown"]["content"]
-        assert "默认区服为繁中服" in md_jp
-        btns_jp = [b for r in sent_rich_calls[-1]["keyboard"]["keyboard"]["content"]["rows"] for b in r["buttons"]]
-        assert any(b["action"]["data"] == "/默认区服 jp" for b in btns_jp)
+        out_set_dr = await _collect(plugin.on_bdon_message(_FakeQQEvent("默认区服 jp", platform_name="qq_official", private=True)))
+        assert out_set_dr == []
+        btns_set_dr = [b for r in sent_rich_calls[-1]["keyboard"]["keyboard"]["content"]["rows"] for b in r["buttons"]]
+        assert any(b["action"]["data"] == "/绑定 MoeNotes" for b in btns_set_dr)
+        cloud.default_region = "tw"
 
         # 8. Bare "默认区服" on QQ Official sends 4 region buttons + clear button.
         sent_rich_calls.clear()

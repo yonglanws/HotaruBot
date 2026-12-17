@@ -518,21 +518,23 @@ def test_bind_and_unbind_command(tmp_path: Path) -> None:
 
     plugin = BdonPlugin(None, {})
     from astrbot_plugin_bdon.bdon.owner import actor_from_event
-    from astrbot_plugin_bdon.bdon.profile import ScopedBindingStore
+    from astrbot_plugin_bdon.bdon.profile import SaveBinding, ScopedBindingStore
 
     plugin.binding_store = ScopedBindingStore(tmp_path / "bindings.json", tmp_path / "legacy.json")
     event = _Event("绑定存档 21119987976")
     results = asyncio.run(_collect(plugin.on_bdon_message(event)))
     assert event.stopped
     assert results and results[0][0] == "plain"
-    assert "已绑定" in results[0][1]
+    assert "ournotes-cloud" in results[0][1] and "MoeNotes 链接" in results[0][1]
+    assert asyncio.run(plugin.binding_store.get(actor_from_event(event))) is None
 
-    binding = asyncio.run(plugin.binding_store.get(actor_from_event(event)))
-    assert binding is not None
-    assert binding.region == "tw"
-    assert binding.profile_id == "21119987976"
-    assert binding.save_server == "intl"
-
+    # Existing legacy local bindings can still be removed via 解绑存档.
+    asyncio.run(
+        plugin.binding_store.set(
+            actor_from_event(event),
+            SaveBinding("tw", "21119987976", "intl", "2026-01-01T00:00:00"),
+        )
+    )
     event = _Event("解绑存档")
     results = asyncio.run(_collect(plugin.on_bdon_message(event)))
     assert results and "已解绑" in results[0][1]

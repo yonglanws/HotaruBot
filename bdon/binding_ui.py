@@ -1,10 +1,9 @@
 """用户绑定流程与 QQ 官机引导交互文案/按钮构建器。
 
-参考 StarMoe-org/moebot-sekai 的绑定引导设计：
-- 私聊「绑定」/「绑定 MoeNotes」直接引导网页选档确认，这是存档进度/组卡的唯一配对入口；
-- 「绑定 资料ID」只保存公开资料书签，群聊/私聊均可使用；
-- 已绑定用户直接展示账号槽位与快捷操作按钮；
-- 绑定成功后提示槽位、主号状态、默认区服覆盖关系及下一步查询/导入按钮；
+仅支持私聊通过 MoeNotes 一次性配对链接绑定并自动同步存档：
+- 私聊「绑定」/「绑定 MoeNotes」直接下发一次性网页选档确认链接，是唯一的绑定与存档配对入口；
+- 群聊发送「绑定」一律引导前往私聊配对（群内查公开资料可使用「查资料 资料ID」）；
+- 已绑定用户可通过「绑定列表」查看账号槽位与存档状态，并附带快捷操作按钮；
 - 「绑定列表」「切换账号」「默认区服」「解绑」及各功能未绑定/未配对提示统一附带
   可点击指令/跳转按钮，在非官机或未开通权限的机器人上自动回退为纯文本。
 """
@@ -223,6 +222,26 @@ def _first_switchable_slot(
     return None
 
 
+def build_private_only_bind_prompt(
+    *,
+    prefix: str = "",
+    has_cloud: bool = True,
+    notice: str = "",
+) -> RichPrompt:
+    """群聊触发「绑定」时统一引导前往私聊获取配对链接。"""
+    if has_cloud:
+        plain = (
+            "绑定仅限私聊：请私聊发送「绑定」获取 MoeNotes 一次性配对链接，选档确认后自动绑定并同步存档。\n"
+            f"群内临时查询公开资料请发送「{prefix}查资料 资料ID」。{notice}"
+        )
+    else:
+        plain = (
+            "绑定仅限私聊，且需管理员配置 ournotes-cloud 后私聊发送「绑定」配对 MoeNotes 存档。\n"
+            f"群内临时查询公开资料请发送「{prefix}查资料 资料ID」。{notice}"
+        )
+    return RichPrompt(plain_text=plain, markdown_text=escape_markdown(plain))
+
+
 def build_bind_onboarding_prompt(
     *,
     prefix: str = "",
@@ -232,31 +251,24 @@ def build_bind_onboarding_prompt(
     notice: str = "",
 ) -> RichPrompt:
     """未绑定用户发送无参数「绑定 / 绑定存档」时的简短引导。"""
-    if has_cloud and is_private:
+    if not is_private:
+        return build_private_only_bind_prompt(
+            prefix=prefix, has_cloud=has_cloud, notice=notice
+        )
+    if has_cloud:
         plain = (
             "还没有绑定游戏账号。\n"
-            f"私聊发送「{prefix}绑定」配对 MoeNotes 存档（自动绑定并导入）。\n"
-            f"只查公开资料：发送「{prefix}绑定 资料ID」。{notice}"
+            f"请发送「{prefix}绑定」获取 MoeNotes 一次性配对链接，选档确认后自动绑定并同步存档。\n"
+            f"临时查公开资料：发送「{prefix}查资料 资料ID」。{notice}"
         )
-    elif has_cloud:
-        plain = (
-            "还没有绑定游戏账号。\n"
-            f"发送「{prefix}绑定 资料ID」绑定公开资料；\n"
-            f"存档进度与组卡需私聊发送「{prefix}绑定」配对 MoeNotes。{notice}"
-        )
+        buttons: tuple[QQButton, ...] = (_PAIR_BUTTON,)
     else:
-        plain = f"还没有绑定游戏账号。\n发送「{prefix}绑定 资料ID」绑定公开资料。{notice}"
+        plain = (
+            "当前仅支持通过 MoeNotes 链接配对绑定并同步存档，请先由管理员配置 ournotes-cloud 后端。\n"
+            f"临时查公开资料：发送「{prefix}查资料 资料ID」。{notice}"
+        )
+        buttons = ()
 
-    id_button = QQButton(
-        "用 ID 绑定",
-        "command",
-        f"/{prefix}绑定 ",
-        enter=False,
-        style=0 if (has_cloud and is_private) else 1,
-        unsupport_tips=f"请发送 {prefix}绑定 你的资料ID",
-        button_id="bdon_bind_id",
-    )
-    buttons = (_PAIR_BUTTON, id_button) if (has_cloud and is_private) else (id_button,)
     return RichPrompt(
         plain_text=plain,
         markdown_text=escape_markdown(plain),
@@ -279,15 +291,17 @@ def build_bind_status_prompt(
     """已绑定用户的账号列表（Haruki 风格一行一个账号）。"""
     pref = _pref_label(default_region)
     if not rows:
-        plain = (
-            f"还没有绑定账号。发送「{prefix}绑定 资料ID」绑定公开资料"
-            + ("，或私聊发送「绑定」配对 MoeNotes 存档。" if has_cloud and is_private else "。")
-            + notice
-        )
-        id_button = QQButton(
-            "用 ID 绑定", "command", f"/{prefix}绑定 ", enter=False, style=1, button_id="bdon_bind_id"
-        )
-        buttons = (_PAIR_BUTTON, id_button) if (has_cloud and is_private) else (id_button,)
+        if has_cloud:
+            plain = (
+                "还没有绑定账号。请私聊发送「绑定」获取 MoeNotes 链接配对并同步存档；"
+                f"临时查公开资料可发送「{prefix}查资料 资料ID」。{notice}"
+            )
+        else:
+            plain = (
+                "还没有绑定账号。绑定与同步存档需管理员配置 ournotes-cloud 后私聊发送「绑定」配对；"
+                f"临时查公开资料可发送「{prefix}查资料 资料ID」。{notice}"
+            )
+        buttons = (_PAIR_BUTTON,) if (has_cloud and is_private) else ()
         return RichPrompt(
             plain_text=plain,
             markdown_text=escape_markdown(plain),
@@ -301,18 +315,22 @@ def build_bind_status_prompt(
         plain_lines.append(save_hint)
     if save_notice.strip():
         plain_lines.append(save_notice.strip())
-    footer = f"添加账号：{prefix}绑定 资料ID"
-    if has_cloud and is_private:
-        footer += f"；配对存档：{prefix}绑定"
-    plain_lines.append(footer)
+    if has_cloud:
+        footer = (
+            "添加/同步账号：发送「绑定」配对 MoeNotes"
+            if is_private
+            else "添加/同步账号：请私聊发送「绑定」配对 MoeNotes"
+        )
+        plain_lines.append(footer)
     if notice.strip():
         plain_lines.append(notice.strip())
     plain = "\n".join(plain_lines)
 
-    row1 = [
+    row1: list[QQButton] = [
         QQButton("查资料", "command", f"/{prefix}查资料", enter=True, style=1, button_id="bdon_profile"),
-        QQButton("添加账号", "command", f"/{prefix}绑定 ", enter=False, style=0, button_id="bdon_add_bind"),
     ]
+    if has_cloud and is_private:
+        row1.append(_PAIR_BUTTON)
     row2: list[QQButton] = []
     switchable = _first_switchable_slot(rows, default_region=default_region)
     if switchable is not None:
@@ -328,8 +346,6 @@ def build_bind_status_prompt(
                 button_id="bdon_switch_primary",
             )
         )
-    if has_cloud and is_private:
-        row2.append(_PAIR_BUTTON)
     rows_list = [tuple(row1)]
     if row2:
         rows_list.append(tuple(row2))
@@ -503,9 +519,8 @@ def build_switch_binding_prompt(
 ) -> RichPrompt:
     """无参数「切换账号」展示当前槽位并附带一键设为主号按钮。"""
     if not rows:
-        plain = f"还没有绑定账号。发送「{prefix}绑定 资料ID」绑定公开资料。"
-        btn = QQButton("用 ID 绑定", "command", f"/{prefix}绑定 ", enter=False, style=1, button_id="bdon_bind_id")
-        return RichPrompt(plain_text=plain, markdown_text=escape_markdown(plain), buttons=(btn,), rows=((btn,),))
+        plain = f"还没有绑定账号。请私聊发送「绑定」获取 MoeNotes 链接配对并同步存档。"
+        return RichPrompt(plain_text=plain, markdown_text=escape_markdown(plain))
 
     lines = _format_binding_lines(rows)
     grouped: dict[str, list[dict[str, Any]]] = {}
@@ -619,41 +634,19 @@ def build_unbound_action_prompt(
     invite_url: str = "",
     is_private: bool = False,
     has_cloud: bool = True,
-    allow_id_bind: bool = True,
+    allow_id_bind: bool = False,
 ) -> RichPrompt:
-    """在查资料/进度/组卡提示未绑定时附带「用 ID 绑定」等按钮。"""
+    """在查资料/进度/组卡提示未绑定时附带私聊配对按钮。"""
     row1: list[QQButton] = []
     if has_cloud and is_private:
         row1.append(_PAIR_BUTTON)
-    if allow_id_bind:
-        row1.append(
-            QQButton(
-                "用 ID 绑定",
-                "command",
-                f"/{prefix}绑定 ",
-                enter=False,
-                style=0 if (has_cloud and is_private) else 1,
-                button_id="bdon_bind_id",
-            )
-        )
-    if not row1:
-        row1.append(
-            QQButton(
-                "绑定列表",
-                "command",
-                "/绑定列表",
-                enter=True,
-                style=0,
-                button_id="bdon_list_bindings",
-            )
-        )
     if has_cloud and "配对" not in message:
         message = f"{message}\n{_PAIR_HINT}"
     return RichPrompt(
         plain_text=message,
         markdown_text=escape_markdown(message),
         buttons=tuple(row1),
-        rows=(tuple(row1),),
+        rows=(tuple(row1),) if row1 else None,
     )
 
 def build_bind_error_prompt(
@@ -662,16 +655,16 @@ def build_bind_error_prompt(
     prefix: str = "",
     code: str = "",
 ) -> RichPrompt:
-    """绑定格式/不存在/上限报错时附带重试或列表解绑按钮。"""
+    """绑定异常或提示仅支持链接配对时附带引导/列表按钮。"""
     if code == "binding_limit_exceeded":
-        buttons = (
+        buttons: tuple[QQButton, ...] = (
             QQButton("绑定列表", "command", "/绑定列表", enter=True, style=1, button_id="bdon_list_bindings"),
             QQButton("解绑账号", "command", f"/{prefix}解绑存档 ", enter=False, style=0, button_id="bdon_unbind"),
         )
     else:
         buttons = (
-            QQButton("重新输入 ID", "command", f"/{prefix}绑定 ", enter=False, style=1, button_id="bdon_retry_bind"),
-            QQButton("绑定引导", "command", f"/{prefix}绑定", enter=True, style=0, button_id="bdon_bind_guide"),
+            _PAIR_BUTTON,
+            QQButton("绑定列表", "command", "/绑定列表", enter=True, style=0, button_id="bdon_list_bindings"),
         )
     return RichPrompt(
         plain_text=message,

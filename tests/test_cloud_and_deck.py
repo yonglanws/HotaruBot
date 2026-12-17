@@ -624,9 +624,12 @@ def test_cloud_ssot_multi_account_preferences_and_errors(tmp_path):
         res = await run_cmd("组卡 u9 活动4 迷星叫 ex pt 加成3")
         assert "没有 u9 槽位" in res[0][1]
 
-        # Limit exceeded error
+        # ID binding is disabled in favor of private MoeNotes link pairing;
+        # binding_limit_exceeded formatting still produces the expected message.
         res = await run_cmd("绑定存档 29999999999")
-        assert "绑定数量已达上限" in res[0][1] and "78abcd" in res[0][1]
+        assert "MoeNotes 链接" in res[0][1]
+        limit_err = CloudError("limit", status=400, code="binding_limit_exceeded", request_id="req12345678abcd")
+        assert "绑定数量已达上限" in plugin._save_profile_error_text(limit_err) and "78abcd" in plugin._save_profile_error_text(limit_err)
 
         # Unbind primary slot reports auto-promoted binding and does NOT write local JSON
         res = await run_cmd("解绑存档 u2")
