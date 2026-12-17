@@ -30,6 +30,10 @@
   <div class="sum-cell"><div class="k">榜单上限</div><div class="v">{{ max_rank or '未知' }}</div></div>
 </div>
 
+{% if auto_band_note %}
+<div class="notice info" style="margin:0 0 12px">{{ auto_band_note }}</div>
+{% endif %}
+
 {% if rows %}
 <div class="pr-table is-arena">
   <div class="pr-head">

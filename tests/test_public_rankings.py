@@ -662,3 +662,171 @@ def test_song_ranking_enriches_artwork_and_gap_without_leaking_identity() -> Non
     assert calls == [
         ("/v1/arena/tw/2/player/21119987976", {"bandId": "1", "window": "5"})
     ]
+
+
+def test_arena_ranking_auto_falls_back_to_band_when_omitted_pool_is_sparse() -> None:
+    plugin = plugin_main.BdonPlugin(None, {"auto_sync": False})
+    dataset = _personal_dataset()
+    seasons = [{
+        "_id": 2,
+        "_startAt": "2020/01/01 00:00:00",
+        "_endAt": "2099/01/01 00:00:00",
+    }]
+    _stub_personal_manager(plugin, dataset=dataset, seasons=seasons)
+
+    class _SparseArenaCloud(_Cloud):
+        async def arena_ranking(self, region, season_id, start, end, *, band_id=None):
+            self.calls.append(("arena", region, season_id, start, end, band_id))
+            if band_id is None:
+                return {"ranking": [{"rank": 1, "point": 4158}], "maxRank": "9"}
+            return {"ranking": [{"rank": 1, "point": 99000}], "maxRank": "42940"}
+
+    cloud = _SparseArenaCloud()
+    renderer = _FakeRenderer("out/arena-auto.jpg")
+    plugin.renderer = renderer
+    result = _run_query(plugin, cloud, "arena_ranking", "")
+    assert result == [("image", "out/arena-auto.jpg")]
+    assert cloud.calls == [("arena", "tw", 2, 1, 10, None), ("arena", "tw", 2, 1, 10, 1)]
+    _, context, _ = renderer.calls[0]
+    assert context["band_id"] == 1 and context["band_name"] == "MyGO!!!!!"
+    assert "自动切换至 MyGO!!!!!" in context["auto_band_note"]
+    html = _render_template("arena_ranking.html", context)
+    assert "MyGO!!!!!" in html and "42940" in html
+
+
+def test_challenge_ranking_song_and_total_flow_and_privacy() -> None:
+    from datetime import timedelta
+
+    now = datetime.now(timezone.utc)
+    song1 = types.SimpleNamespace(
+        id=100056,
+        title="影色舞",
+        search_names=("影色舞",),
+        jacket_url="https://assets.invalid/s1.webp",
+        jacket_fallback="",
+        band_name="MyGO!!!!!",
+        band_color="#3388BB",
+    )
+    song2 = types.SimpleNamespace(
+        id=100063,
+        title="迷星叫",
+        search_names=("迷星叫",),
+        jacket_url="https://assets.invalid/s2.webp",
+        jacket_fallback="",
+        band_name="MyGO!!!!!",
+        band_color="#3388BB",
+    )
+    ev7 = types.SimpleNamespace(
+        id=7,
+        name="第七期挑战",
+        event_type=1,
+        start_dt=now - timedelta(days=20),
+        end_dt=now - timedelta(days=10),
+        banner_url="https://assets.invalid/ev7.webp",
+        banner_fallback="",
+        logo_url="",
+        logo_fallback="",
+        ranking_music=True,
+        ranking_total_music=True,
+        challenge_songs=[
+            types.SimpleNamespace(id=19, song=song1),
+            types.SimpleNamespace(id=20, song=song2),
+        ],
+        status_at=lambda: "ended",
+    )
+    ev8 = types.SimpleNamespace(
+        id=8,
+        name="第八期普通",
+        event_type=2,
+        start_dt=now - timedelta(days=2),
+        end_dt=now + timedelta(days=3),
+        banner_url="",
+        banner_fallback="",
+        logo_url="",
+        logo_fallback="",
+        ranking_music=False,
+        ranking_total_music=False,
+        challenge_songs=[],
+        status_at=lambda: "ongoing",
+    )
+
+    plugin = plugin_main.BdonPlugin(None, {"auto_sync": False})
+    plugin.manager.has_required_data = lambda *args: True
+
+    async def get_dataset(*args):
+        return types.SimpleNamespace(events=[ev7, ev8], items_for=lambda k: [ev7, ev8])
+
+    plugin.manager.get_dataset = get_dataset
+
+    class _ChallengeCloud:
+        def __init__(self):
+            self.calls = []
+
+        async def challenge_ranking(self, region, challenge_music_id):
+            self.calls.append(("ch_song", region, challenge_music_id))
+            return {
+                "players": [
+                    {"score": 2500000, "playerData": {"name": "SecretCH1"}, "highScoreDeck": {"totalPower": 410000}},
+                    {"score": 2400000, "playerData": {"name": "SecretCH2"}, "highScoreDeck": {"totalPower": 398000}},
+                ]
+            }
+
+        async def challenge_total_ranking(self, region, event_id):
+            self.calls.append(("ch_total", region, event_id))
+            return {
+                "players": [
+                    {"score": 7100000, "playerData": {"name": "SecretTotal1"}, "highScoreDeck": {"totalPower": 420000}},
+                ]
+            }
+
+    cloud = _ChallengeCloud()
+    renderer = _FakeRenderer("out/challenge.jpg")
+    plugin.renderer = renderer
+    plugin._get_cloud_client = lambda: cloud
+
+    # Empty args auto-pick latest challenge event #7 when current #8 has no challenge songs.
+    res = asyncio.run(_collect_query(plugin, cloud, "challenge_ranking", "", raw_command="挑战榜"))
+    assert res == [("image", "out/challenge.jpg")]
+    assert cloud.calls[-1] == ("ch_song", "tw", 19)
+    tpl, ctx, _ = renderer.calls[-1]
+    assert tpl == "challenge_ranking.html"
+    assert ctx["event_id"] == 7 and ctx["board_title"] == "影色舞"
+    assert "自动展示最近一期挑战活动 #7" in ctx["auto_event_note"]
+    assert "SecretCH" not in repr(ctx)
+    html = _render_template(tpl, ctx)
+    assert "影色舞" in html and "2,500,000" in html and "-100,000" in html
+    assert "SecretCH" not in html
+
+    # Ordinal #2 switches to second challenge song.
+    res2 = asyncio.run(_collect_query(plugin, cloud, "challenge_ranking", "7 #2", raw_command="挑战榜"))
+    assert res2 == [("image", "out/challenge.jpg")]
+    assert cloud.calls[-1] == ("ch_song", "tw", 20)
+    assert renderer.calls[-1][1]["board_title"] == "迷星叫"
+
+    # Total ranking mode via command alias "挑战总榜".
+    res_total = asyncio.run(_collect_query(plugin, cloud, "challenge_ranking", "", raw_command="挑战总榜"))
+    assert res_total == [("image", "out/challenge.jpg")]
+    assert cloud.calls[-1] == ("ch_total", "tw", 7)
+    assert renderer.calls[-1][1]["is_total"] is True
+    html_total = _render_template("challenge_ranking.html", renderer.calls[-1][1])
+    assert "7,100,000" in html_total and "SecretTotal" not in html_total
+
+    # CloudClient routes for challenge_ranking and challenge_total_ranking.
+    client = cloud_mod.CloudClient("https://cloud.invalid")
+    client_calls = []
+
+    async def fake_get(path, **kwargs):
+        client_calls.append(path)
+        return {}
+
+    client.get_json = fake_get
+    asyncio.run(client.challenge_ranking("tw", 19))
+    asyncio.run(client.challenge_total_ranking("tw", 7))
+    assert client_calls == ["/v1/challenge/tw/19/ranking", "/v1/event/tw/7/challenge-total-ranking"]
+
+
+async def _collect_query(plugin, cloud, kind, args, *, raw_command=""):
+    plugin._get_cloud_client = lambda: cloud
+    return [result async for result in plugin._handle_cloud_query(
+        _Event(), "tw", "", kind, args, raw_command=raw_command,
+    )]

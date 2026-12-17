@@ -243,3 +243,86 @@ def test_format_ranking_renders_every_row() -> None:
     text = plugin_main.BdonPlugin._format_ranking("tw", "7", rows)
     assert len(text.splitlines()) == 1 + params.MAX_RANKS + 1
     assert "共" in text.splitlines()[-1]
+
+
+def test_disabled_event_ranking_explains_and_guides() -> None:
+    from datetime import datetime, timedelta, timezone
+
+    plugin = plugin_main.BdonPlugin(None, {"auto_sync": False})
+    now = datetime.now(timezone.utc)
+    fake_event = types.SimpleNamespace(
+        id=8,
+        name="普通第八期",
+        event_type=2,
+        type_label="常规活动",
+        start_at="2026/12/09 12:00:00",
+        end_at="2026/12/18 14:59:59",
+        start_dt=now - timedelta(days=2),
+        end_dt=now + timedelta(days=2),
+        banner_url="",
+        banner_fallback="",
+        timezone="Asia/Taipei",
+        ranking_score=False,
+        challenge_songs=[],
+    )
+
+    class _Manager:
+        async def get_dataset(self, region, script):
+            return types.SimpleNamespace(events=[fake_event], items_for=lambda k: [fake_event])
+
+    class _EmptyCloud:
+        async def ranking_line(self, region, event_id, ranks):
+            return {"tiers": [{"rank": 1, "missing": True}]}
+
+        async def event_ranking(self, region, event_id, ranks):
+            return {}
+
+    plugin.manager = _Manager()  # type: ignore[assignment]
+    plugin.renderer = _FailingRenderer()  # type: ignore[assignment]
+    plugin._get_cloud_client = lambda: _EmptyCloud()  # type: ignore[assignment]
+
+    res = asyncio.run(_collect(plugin._handle_cloud_query(_FakeEvent(), "tw", "", "ranking", "")))
+    assert res and res[0][0] == "plain"
+    assert "未开放" in res[0][1] and "活动 #8" in res[0][1]
+    assert "查排位" in res[0][1] and "激奏榜" in res[0][1]
+
+    fake_event.challenge_songs = [types.SimpleNamespace(id=1, song=None)]
+    res_ch = asyncio.run(_collect(plugin._handle_cloud_query(_FakeEvent(), "tw", "", "ranking", "")))
+    assert res_ch and "挑战榜 8" in res_ch[0][1]
+
+
+def test_auto_ranking_calendar_sync_runs_when_changed() -> None:
+    from datetime import datetime, timezone
+
+    plugin = plugin_main.BdonPlugin(None, {"auto_sync": False})
+    sync_calls: list[tuple[str, list]] = []
+
+    class _FakeSyncCloud:
+        async def sync_ranking_events(self, region, events):
+            sync_calls.append((region, events))
+            return {"upserted": len(events)}
+
+    fake_ev = types.SimpleNamespace(
+        id=8,
+        name="活动8",
+        event_type=2,
+        start_dt=datetime(2026, 12, 9, 4, 0, tzinfo=timezone.utc),
+        end_dt=datetime(2026, 12, 18, 6, 59, tzinfo=timezone.utc),
+        display_end_dt=None,
+        ranking_score=True,
+    )
+    plugin._get_cloud_client = lambda: _FakeSyncCloud()  # type: ignore[assignment]
+    plugin.manager.has_required_data = lambda region: region == "tw"  # type: ignore[assignment]
+
+    async def _fake_dataset(region, script):
+        return types.SimpleNamespace(events=[fake_ev])
+
+    plugin.manager.get_dataset = _fake_dataset  # type: ignore[assignment]
+
+    asyncio.run(plugin._sync_ranking_calendar_best_effort(["tw", "jp"]))
+    assert len(sync_calls) == 1 and sync_calls[0][0] == "tw"
+    assert sync_calls[0][1][0]["eventId"] == 8
+
+    # Unchanged payload is deduplicated on repeat call.
+    asyncio.run(plugin._sync_ranking_calendar_best_effort(["tw"]))
+    assert len(sync_calls) == 1

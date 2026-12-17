@@ -572,6 +572,29 @@ COMMAND_SPECS: tuple[CommandSpec, ...] = (
         icon="♫",
     ),
     CommandSpec(
+        id="challenge_ranking",
+        kind="challenge_ranking",
+        primary="挑战榜",
+        aliases=("挑战曲榜", "挑战排位", "挑战总榜", "查挑战榜", "查挑战曲榜", "challenge-ranking"),
+        category="榜线、公告与组卡",
+        label="活动挑战榜",
+        usage="{prefix}挑战榜 [活动ID | 当期/上期] [曲名 | #序号 | 总榜]",
+        description="查询挑战活动的单曲高分榜或挑战总榜（参考 MoeNotes 活动追踪器）；默认自动选取最近一期挑战活动，支持按 #序号、歌名或「总榜」切换，隐藏玩家身份。",
+        examples=("{prefix}挑战榜", "{prefix}挑战榜 7", "{prefix}挑战榜 7 总榜", "{prefix}挑战榜 1 #2"),
+        help_body=(
+            "【挑战榜】查询挑战活动的单曲高分榜或挑战总榜\n"
+            "用法：{prefix}挑战榜 [活动ID | 当期/上期] [曲名 | #序号 | 总榜]\n"
+            "不写活动默认查找最近一期有挑战曲的活动；写「总榜」或直接发「挑战总榜」可查挑战总分榜（tw/en/kr 适用）。\n"
+            "可用 #1/#2/#3 序号或歌曲名切换该期活动的不同挑战曲；默认按分数降序、隐藏玩家身份。\n"
+            + EVENT_SELECTORS_HELP + "\n"
+            "例：{prefix}挑战榜\n"
+            "例：{prefix}挑战榜 7\n"
+            "例：{prefix}挑战榜 7 总榜\n"
+            "例：{prefix}挑战榜 1 #2"
+        ),
+        icon="★",
+    ),
+    CommandSpec(
         id="arena_ranking",
         kind="arena_ranking",
         primary="查激奏舞台排行",

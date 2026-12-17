@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import json
 import math
 import os
 import random
@@ -210,6 +211,7 @@ KIND_ACCENTS = {
     "ranking_speed": "#D97706",
     "ranking_daily": "#0891B2",
     "song_ranking": "#4C9DF0",
+    "challenge_ranking": "#E05A7A",
     "arena_ranking": "#D9A441",
     "personal_ranking": "#D9A441",
 }
@@ -1505,6 +1507,7 @@ class BdonPlugin(Star):
             weakref.WeakValueDictionary()
         )
         self._startup_sync_delay_range: tuple[float, float] = (20.0, 45.0)
+        self._ranking_sync_hashes: dict[str, str] = {}
 
     def _get_http_session(self) -> aiohttp.ClientSession:
         if self._http_session is None or self._http_session.closed:
@@ -1689,6 +1692,45 @@ class BdonPlugin(Star):
         _bdon_icons.clear_cache()
         logger.info("[bdon] terminated; tasks cancelled and caches cleared")
 
+    async def _sync_ranking_calendar_best_effort(
+        self, regions: list[str] | None = None
+    ) -> None:
+        """Push MasterEvent windows to moenotes-ranking when MasterData loads or updates."""
+        cloud = self._get_cloud_client()
+        sync_fn = getattr(cloud, "sync_ranking_events", None) if cloud is not None else None
+        if not callable(sync_fn):
+            return
+        targets = [r for r in (regions or list(REGIONS)) if r in REGIONS]
+        for region in targets:
+            if not self.manager.has_required_data(region):
+                continue
+            try:
+                _, default_script = resolve_region(region)
+                dataset = await self.manager.get_dataset(region, default_script)
+                items_fn = getattr(dataset, "items_for", None)
+                events_list = items_fn("event") if callable(items_fn) else (getattr(dataset, "events", []) or [])
+                payload, _ = build_ranking_events(events_list)
+                if not payload:
+                    continue
+                digest = hashlib.sha256(
+                    json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
+                ).hexdigest()
+                if digest == self._ranking_sync_hashes.get(region):
+                    continue
+                result = await sync_fn(region, payload)
+                self._ranking_sync_hashes[region] = digest
+                upserted = result.get("upserted") if isinstance(result, dict) else None
+                logger.info(
+                    "[bdon] auto-synced ranking events for %s (%d events, upserted=%s)",
+                    region,
+                    len(payload),
+                    upserted,
+                )
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:  # noqa: BLE001 - ranking service is optional
+                logger.debug("[bdon] auto ranking sync skipped for %s: %s", region, type(exc).__name__)
+
     async def _run_change_check(self) -> dict[str, Any]:
         summary = await self.manager.check_and_sync_changes(
             list(REGIONS), force=False, parallel=True
@@ -1701,6 +1743,9 @@ class BdonPlugin(Star):
                     removed,
                     ",".join(summary["resource_changed_regions"]),
                 )
+        changed = list(summary.get("changed_regions") or [])
+        if changed:
+            await self._sync_ranking_calendar_best_effort(changed)
         return summary
 
     async def _startup_sync(self) -> None:
@@ -1716,6 +1761,7 @@ class BdonPlugin(Star):
             logger.info("[bdon] first run: syncing all servers")
         try:
             await self._run_change_check()
+            await self._sync_ranking_calendar_best_effort(list(REGIONS))
         except asyncio.CancelledError:
             raise
         except Exception:  # noqa: BLE001 - startup must not crash the bot
@@ -1922,9 +1968,9 @@ class BdonPlugin(Star):
                 yield result
             return
 
-        if kind in {"ranking", "ranking_speed", "ranking_daily", "song_ranking", "arena_ranking", "personal_ranking", "announcements", "event_deck"}:
+        if kind in {"ranking", "ranking_speed", "ranking_daily", "song_ranking", "challenge_ranking", "arena_ranking", "personal_ranking", "announcements", "event_deck"}:
             async for result in self._handle_cloud_query(
-                event, region, region_prefix, kind, args, script=script
+                event, region, region_prefix, kind, args, script=script, raw_command=parsed.raw_command
             ):
                 yield result
             return
@@ -5741,6 +5787,38 @@ class BdonPlugin(Star):
                 request.ranking_end,
                 band_id=band_id,
             )
+            auto_band_note = ""
+            if request.band_query is None and dataset is not None:
+                bands_map = getattr(dataset, "bands", {}) or {}
+                initial_rows = _parse_arena_ranking_rows(data)
+                initial_max_rank = _ranking_int(data.get("maxRank"))
+                if (not initial_rows or (initial_max_rank is not None and initial_max_rank < 50)) and bands_map:
+                    fallback_band_id = 1 if 1 in bands_map else min(bands_map)
+                    try:
+                        fallback_data = await cloud.arena_ranking(
+                            region,
+                            season_id,
+                            request.ranking_start,
+                            request.ranking_end,
+                            band_id=fallback_band_id,
+                        )
+                    except CloudError:
+                        fallback_data = None
+                    if isinstance(fallback_data, dict):
+                        fallback_rows = _parse_arena_ranking_rows(fallback_data)
+                        fallback_max = _ranking_int(fallback_data.get("maxRank")) or 0
+                        if len(fallback_rows) > len(initial_rows) or fallback_max > (initial_max_rank or 0):
+                            data = fallback_data
+                            band_id = fallback_band_id
+                            band_obj = bands_map.get(fallback_band_id)
+                            if band_obj is not None:
+                                band_name = str(getattr(band_obj, "name", "") or "").strip()
+                                band_color = str(getattr(band_obj, "color", "") or "").strip()
+                            shown_band = band_name or f"bandId={band_id}"
+                            auto_band_note = (
+                                f"未指定乐队且全局池仅 {initial_max_rank or 0} 人，已自动切换至 {shown_band} 分榜；"
+                                f"可用「{prefix}激奏榜 乐队名」筛选其他乐队。"
+                            )
             try:
                 context = self._arena_ranking_context(
                     region,
@@ -5754,6 +5832,7 @@ class BdonPlugin(Star):
                     band_name=band_name,
                     band_color=band_color,
                     season_window=season_window,
+                    auto_band_note=auto_band_note,
                 )
                 path = await self.renderer.render(
                     "arena_ranking.html",
@@ -5785,6 +5864,243 @@ class BdonPlugin(Star):
         except Exception:  # noqa: BLE001 - public ranking has no local fallback
             logger.exception("[bdon] Arena ranking query failed")
             yield event.plain_result("激奏舞台排行查询失败，请稍后重试。")
+
+    async def _handle_challenge_ranking(
+        self,
+        event: AstrMessageEvent,
+        region: str,
+        script: str,
+        region_prefix: str,
+        args: str,
+        cloud: CloudClient,
+        *,
+        raw_command: str = "",
+    ):
+        prefix = _display_prefix(region_prefix)
+        tokens = tokenize_args(args)
+        want_total = raw_command.strip() in {"挑战总榜", "挑戰總榜"}
+        filtered: list[str] = []
+        for tok in tokens:
+            norm = unicodedata.normalize("NFKC", tok).strip().lower()
+            if norm in {"总榜", "總榜", "total", "总分", "總分"}:
+                want_total = True
+                continue
+            filtered.append(tok)
+
+        try:
+            calendar_events = await self._load_event_calendar(region, script)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("[bdon] challenge ranking calendar unavailable: %s", type(exc).__name__)
+            yield event.plain_result(
+                f"{REGIONS[region].label}活动与挑战曲数据暂不可用，请稍后重试或让管理员同步数据。"
+            )
+            return
+
+        explicit_event = False
+        event_token: str | None = None
+        song_tokens: list[str] = []
+        if filtered:
+            first = filtered[0]
+            if parse_event_selector(first) is not None or parse_event_id(first) is not None:
+                event_token = first
+                explicit_event = True
+                song_tokens = filtered[1:]
+            else:
+                song_tokens = filtered
+
+        auto_event_note = ""
+        selected_event = None
+        if event_token is not None:
+            if parse_event_selector(event_token) is not None:
+                try:
+                    selected_event = resolve_event_selector(
+                        calendar_events, event_token, timezone_name=REGIONS[region].timezone
+                    )
+                except EventSelectorError as exc:
+                    yield event.plain_result(self._event_selector_hint(exc, prefix))
+                    return
+            else:
+                explicit_ev_id = parse_event_id(event_token)
+                selected_event = next(
+                    (ev for ev in calendar_events if getattr(ev, "id", None) == explicit_ev_id),
+                    None,
+                )
+                if selected_event is None:
+                    yield event.plain_result(
+                        f"{REGIONS[region].label}没有找到活动 #{explicit_ev_id}；"
+                        f"可用「{prefix}活动一览」查看活动 ID。"
+                    )
+                    return
+        else:
+            try:
+                current_ev = resolve_event_selector(
+                    calendar_events, "当期", timezone_name=REGIONS[region].timezone
+                )
+            except EventSelectorError:
+                current_ev = None
+            if current_ev is not None and getattr(current_ev, "challenge_songs", None):
+                selected_event = current_ev
+            else:
+                challenge_events = [
+                    ev for ev in calendar_events if getattr(ev, "challenge_songs", None)
+                ]
+                if challenge_events:
+                    challenge_events.sort(
+                        key=lambda ev: (
+                            getattr(ev, "start_dt", None) is not None,
+                            getattr(ev, "start_dt", None) or datetime.min.replace(tzinfo=timezone.utc),
+                            int(getattr(ev, "id", 0) or 0),
+                        )
+                    )
+                    selected_event = challenge_events[-1]
+                    if current_ev is not None:
+                        auto_event_note = (
+                            f"当期活动 #{current_ev.id}《{current_ev.name}》未设挑战曲，"
+                            f"已自动展示最近一期挑战活动 #{selected_event.id}《{selected_event.name}》。"
+                        )
+
+        if selected_event is None:
+            yield event.plain_result(f"{REGIONS[region].label}暂无带挑战曲的活动记录。")
+            return
+
+        challenge_songs = list(getattr(selected_event, "challenge_songs", []) or [])
+        if not challenge_songs and not (want_total and getattr(selected_event, "ranking_total_music", False)):
+            hint = ""
+            if not explicit_event:
+                hint = f"可改查常规歌曲榜：{prefix}查排位 <歌名>"
+            else:
+                hint = (
+                    f"可不填活动号直接发送「{prefix}挑战榜」查看最近一期挑战活动，"
+                    f"或使用「{prefix}查排位 <歌名>」查看常规歌曲榜。"
+                )
+            yield event.plain_result(
+                f"活动 #{selected_event.id}《{selected_event.name}》不是挑战活动，未开启挑战歌曲榜。\n{hint}"
+            )
+            return
+
+        selected_ch = None
+        if not want_total:
+            if not challenge_songs:
+                yield event.plain_result(f"活动 #{selected_event.id} 没有可用的挑战歌曲。")
+                return
+            song_query = " ".join(song_tokens).strip()
+            if not song_query:
+                selected_ch = challenge_songs[0]
+            else:
+                norm_q = unicodedata.normalize("NFKC", song_query).strip()
+                stripped_q = norm_q.lstrip("#＃")
+                if stripped_q.isdecimal():
+                    num = int(stripped_q)
+                    if 1 <= num <= len(challenge_songs) and (norm_q.startswith(("#", "＃")) or num <= 10):
+                        selected_ch = challenge_songs[num - 1]
+                    else:
+                        selected_ch = next(
+                            (
+                                ch
+                                for ch in challenge_songs
+                                if int(getattr(ch, "id", 0) or 0) == num
+                                or (getattr(ch, "song", None) is not None and int(ch.song.id) == num)
+                            ),
+                            None,
+                        )
+                if selected_ch is None:
+                    lowered_q = norm_q.lower()
+                    matches = [
+                        ch
+                        for ch in challenge_songs
+                        if getattr(ch, "song", None) is not None
+                        and (
+                            lowered_q in str(getattr(ch.song, "title", "") or "").lower()
+                            or any(lowered_q in str(alias).lower() for alias in (getattr(ch.song, "search_names", ()) or ()))
+                        )
+                    ]
+                    if len(matches) == 1:
+                        selected_ch = matches[0]
+                    elif len(matches) > 1:
+                        lines = [
+                            f"#{idx + 1} {ch.song.title}（musicID {ch.song.id}）"
+                            for idx, ch in enumerate(challenge_songs)
+                            if ch in matches and ch.song is not None
+                        ]
+                        yield event.plain_result("挑战曲匹配多首：\n" + "\n".join(lines))
+                        return
+                if selected_ch is None:
+                    lines = [
+                        f"#{idx + 1} {ch.song.title if ch.song is not None else f'challengeId {ch.id}'}"
+                        for idx, ch in enumerate(challenge_songs)
+                    ]
+                    yield event.plain_result(
+                        f"活动 #{selected_event.id} 没有匹配「{song_query}」的挑战曲。\n可选挑战曲：\n"
+                        + "\n".join(lines)
+                    )
+                    return
+
+        try:
+            if want_total:
+                if not getattr(selected_event, "ranking_total_music", True):
+                    yield event.plain_result(f"活动 #{selected_event.id}《{selected_event.name}》未开放挑战总榜。")
+                    return
+                if not callable(getattr(cloud, "challenge_total_ranking", None)):
+                    yield event.plain_result("当前 cloud 客户端暂不支持挑战总榜。")
+                    return
+                data = await cloud.challenge_total_ranking(region, int(selected_event.id))
+            else:
+                assert selected_ch is not None
+                if not getattr(selected_event, "ranking_music", True):
+                    yield event.plain_result(f"活动 #{selected_event.id}《{selected_event.name}》未开放挑战歌曲榜。")
+                    return
+                if not callable(getattr(cloud, "challenge_ranking", None)):
+                    yield event.plain_result("当前 cloud 客户端暂不支持挑战歌曲榜。")
+                    return
+                data = await cloud.challenge_ranking(region, int(selected_ch.id))
+
+            try:
+                context = self._challenge_ranking_context(
+                    region,
+                    script,
+                    region_prefix,
+                    selected_event,
+                    selected_ch,
+                    data,
+                    is_total=want_total,
+                    auto_event_note=auto_event_note,
+                )
+                path = await self.renderer.render(
+                    "challenge_ranking.html",
+                    context,
+                    width=LIST_WIDTH,
+                    image_type="jpeg",
+                    quality=LIST_JPEG_QUALITY,
+                    scale=LIST_SCALE,
+                )
+            except CloudError:
+                raise
+            except Exception as exc:  # noqa: BLE001 - text fallback below
+                logger.warning("[bdon] challenge ranking render failed: %s", type(exc).__name__)
+            else:
+                if isinstance(path, (str, Path)) and str(path).strip():
+                    yield event.image_result(str(path))
+                    return
+            if want_total:
+                title = f"挑战总榜 · 活动 #{selected_event.id}《{selected_event.name}》"
+            else:
+                song_title = (
+                    selected_ch.song.title
+                    if selected_ch is not None and selected_ch.song is not None
+                    else f"challengeId {getattr(selected_ch, 'id', '')}"
+                )
+                title = f"挑战曲榜 · 活动 #{selected_event.id} · {song_title}"
+            yield event.plain_result(_format_song_score_ranking(region, title, data))
+        except CloudError as exc:
+            if want_total and exc.status == 400 and region == "jp":
+                yield event.plain_result(
+                    "日服（1.0.3 协议）暂不支持挑战总榜，请改为查看挑战单曲榜，或切换繁中/国际/韩服。"
+                )
+                return
+            yield event.plain_result(self._cloud_error_text(exc))
+        except Exception:  # noqa: BLE001
+            logger.exception("[bdon] challenge ranking query failed")
+            yield event.plain_result("挑战榜查询失败，请稍后重试。")
 
     async def _handle_personal_ranking(
         self,
@@ -6030,6 +6346,7 @@ class BdonPlugin(Star):
         kind: str,
         args: str,
         script: str = "cn",
+        raw_command: str = "",
     ):
         prefix = _display_prefix(region_prefix)
         tokens = tokenize_args(args)
@@ -6105,6 +6422,18 @@ class BdonPlugin(Star):
                 ):
                     yield result
                 return
+            if kind == "challenge_ranking":
+                async for result in self._handle_challenge_ranking(
+                    event,
+                    region,
+                    script,
+                    region_prefix,
+                    args,
+                    cloud,
+                    raw_command=raw_command,
+                ):
+                    yield result
+                return
             if kind == "arena_ranking":
                 async for result in self._handle_arena_ranking(
                     event, region, script, region_prefix, args, cloud
@@ -6177,6 +6506,40 @@ class BdonPlugin(Star):
                 source, data = await _ranking_line_or_snapshot(
                     cloud, region, int(event_id_raw), format_rank_spec(ranks)
                 )
+                if source == "line":
+                    has_any_score = any(
+                        isinstance(item, dict)
+                        and not item.get("missing")
+                        and _ranking_int(item.get("score")) is not None
+                        for item in (data.get("tiers") or [])
+                    )
+                else:
+                    has_any_score = any(
+                        isinstance(item, dict)
+                        and not item.get("missing")
+                        and _ranking_int(item.get("point")) is not None
+                        for item in (data.get("ranking") or [])
+                    )
+                if (
+                    not has_any_score
+                    and event_meta is not None
+                    and getattr(event_meta, "ranking_score", True) is False
+                ):
+                    ev_title = str(getattr(event_meta, "name", "") or "").strip()
+                    ev_label = f"活动 #{event_id_raw}" + (f"《{ev_title}》" if ev_title else "")
+                    msg_lines = [
+                        f"{ev_label}（{REGIONS[region].label}）在游戏内未开放「活动积分排行榜（pt 档线）」，因此没有榜线或采样数据。"
+                    ]
+                    if getattr(event_meta, "challenge_songs", None):
+                        msg_lines.append(
+                            f"本期属于挑战活动，可用「{prefix}挑战榜 {event_id_raw}」查看挑战歌曲榜 / 挑战总榜。"
+                        )
+                    else:
+                        msg_lines.append(
+                            f"目前可改查常规歌曲榜（{prefix}查排位 <歌名>）或激奏榜（{prefix}激奏榜 MyGO）。"
+                        )
+                    yield event.plain_result("\n".join(msg_lines))
+                    return
                 history_data: dict[str, Any] | None = None
                 if source == "line" and callable(getattr(cloud, "ranking_history", None)):
                     history_ranks = _select_chart_ranks(ranks, limit=5)
@@ -6300,6 +6663,7 @@ class BdonPlugin(Star):
         band_name: str = "",
         band_color: str = "",
         season_window: tuple[int, int, int] | None = None,
+        auto_band_note: str = "",
     ) -> dict[str, Any]:
         """Build the public Arena ranking image context, keeping upstream order."""
         rows = _parse_arena_ranking_rows(data)
@@ -6357,6 +6721,115 @@ class BdonPlugin(Star):
                 "total": len(rows),
                 "max_rank": _public_rank_value(data.get("maxRank")),
                 "overflow": len(rows) > len(visible),
+                "auto_band_note": auto_band_note,
+            }
+        )
+        return context
+
+    def _challenge_ranking_context(
+        self,
+        region: str,
+        script: str,
+        region_prefix: str,
+        event_obj: Any,
+        challenge_song: Any,
+        data: dict[str, Any],
+        *,
+        is_total: bool = False,
+        auto_event_note: str = "",
+    ) -> dict[str, Any]:
+        """Build the public Challenge Live song/total ranking context without player identity."""
+        rows = _parse_song_ranking_rows(data)
+        visible = rows[:MAX_RANKS]
+        prefix = _display_prefix(region_prefix)
+        event_id = int(getattr(event_obj, "id", 0) or 0)
+        event_name = str(getattr(event_obj, "name", "") or f"活动 #{event_id}")
+        song_obj = getattr(challenge_song, "song", None) if challenge_song is not None else None
+        if is_total:
+            board_title = f"{event_name} · 挑战总榜"
+            cover_url = str(getattr(event_obj, "banner_url", "") or getattr(event_obj, "logo_url", "") or "")
+            cover_fallback = str(getattr(event_obj, "banner_fallback", "") or getattr(event_obj, "logo_fallback", "") or "")
+            cover_alt = event_name
+            band_name = ""
+            band_color = KIND_ACCENTS["challenge_ranking"]
+            music_id = 0
+            challenge_music_id = 0
+            example_cmd = f"{prefix}挑战榜 {event_id} 总榜"
+        else:
+            song_title = (
+                str(getattr(song_obj, "title", "") or "")
+                if song_obj is not None
+                else f"挑战曲 #{getattr(challenge_song, 'id', '')}"
+            )
+            board_title = song_title
+            cover_url = str(getattr(song_obj, "jacket_url", "") or "") if song_obj is not None else ""
+            cover_fallback = str(getattr(song_obj, "jacket_fallback", "") or "") if song_obj is not None else ""
+            cover_alt = song_title
+            band_name = str(getattr(song_obj, "band_name", "") or "") if song_obj is not None else ""
+            band_color = str(getattr(song_obj, "band_color", "") or "") if song_obj is not None else ""
+            band_color = band_color or KIND_ACCENTS["challenge_ranking"]
+            music_id = int(getattr(song_obj, "id", 0) or 0) if song_obj is not None else 0
+            challenge_music_id = int(getattr(challenge_song, "id", 0) or 0) if challenge_song is not None else 0
+            example_cmd = f"{prefix}挑战榜 {event_id}"
+
+        challenge_songs = list(getattr(event_obj, "challenge_songs", []) or [])
+        tabs: list[dict[str, Any]] = []
+        for idx, ch in enumerate(challenge_songs):
+            ch_song = getattr(ch, "song", None)
+            tabs.append(
+                {
+                    "ord": f"#{idx + 1}",
+                    "title": str(getattr(ch_song, "title", "") or f"challengeId {getattr(ch, 'id', '')}"),
+                    "active": (not is_total) and challenge_song is not None and int(getattr(ch, "id", 0) or 0) == challenge_music_id,
+                }
+            )
+        if getattr(event_obj, "ranking_total_music", False):
+            tabs.append(
+                {
+                    "ord": "总榜",
+                    "title": "挑战合计总榜",
+                    "active": is_total,
+                }
+            )
+
+        status_label = ""
+        status_fn = getattr(event_obj, "status_at", None)
+        if callable(status_fn):
+            st = status_fn()
+            status_label = {"upcoming": "即将开始", "ongoing": "进行中", "ended": "已结束"}.get(st, "")
+
+        context = self._base_context(
+            region,
+            script,
+            region_prefix,
+            f"挑战榜 · {board_title}",
+            band_color,
+            page_width=LIST_WIDTH,
+        )
+        context.update(
+            {
+                "event_id": event_id,
+                "event_name": event_name,
+                "board_title": board_title,
+                "is_total": is_total,
+                "cover_url": cover_url,
+                "cover_fallback": cover_fallback,
+                "cover_alt": cover_alt,
+                "band_name": band_name,
+                "band_color": band_color,
+                "event_status_label": status_label,
+                "music_id": music_id,
+                "challenge_music_id": challenge_music_id,
+                "example_cmd": example_cmd,
+                "auto_event_note": auto_event_note,
+                "tabs": tabs,
+                "switch_hint": f"{prefix}挑战榜 {event_id} #2 / {prefix}挑战榜 {event_id} 总榜",
+                "has_power": any(row.get("total_power") is not None for row in visible),
+                "rows": visible,
+                "total": len(rows),
+                "top_score_label": f"{rows[0]['score']:,}" if rows else "暂无",
+                "overflow": len(rows) > len(visible),
+                "empty_reason": "",
             }
         )
         return context

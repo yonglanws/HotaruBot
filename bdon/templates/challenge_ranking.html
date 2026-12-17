@@ -1,0 +1,111 @@
+{% extends "base.html" %}
+{% from "_macros.html" import img %}
+{% block styles %}
+{% include "_public_ranking_styles.html" %}
+<style>
+  .ch-strip{
+    display:flex;flex-wrap:wrap;gap:8px;margin:0 0 12px;
+    padding:10px 12px;border-radius:var(--radius-md);
+    background:var(--surface);border:1px solid var(--outline);box-shadow:var(--shadow-soft);
+  }
+  .ch-pill{
+    display:inline-flex;align-items:center;gap:6px;padding:5px 11px;border-radius:999px;
+    border:1px solid var(--outline);background:var(--surface-low);
+    color:var(--muted);font-size:15px;font-weight:600;max-width:340px;
+  }
+  .ch-pill .ch-ord{
+    font-weight:800;font-size:13.5px;color:var(--faint);font-variant-numeric:tabular-nums;
+  }
+  .ch-pill .ch-name{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .ch-pill.active{
+    background:color-mix(in srgb, var(--band, #E05A7A) 16%, #ffffff);
+    border-color:color-mix(in srgb, var(--band, #E05A7A) 45%, #ffffff);
+    color:var(--text);
+  }
+  .ch-pill.active .ch-ord{color:color-mix(in srgb, var(--band, #E05A7A) 85%, #17181a)}
+</style>
+{% endblock %}
+{% block content %}
+<div class="pr-page" style="--band:{{ band_color or '#E05A7A' }}">
+<div class="pr-hero">
+  <div class="pr-jacket">
+    {% if cover_url %}{{ img(cover_url, cover_fallback, cover_alt, '') }}{% else %}★{% endif %}
+  </div>
+  <div class="pr-hero-main">
+    <div class="pr-kicker">
+      <span>{{ "挑战总榜" if is_total else "挑战歌曲榜" }}</span>
+      <span class="pr-band-pill">活动 #{{ event_id }}</span>
+      {% if band_name %}<span class="pr-band-pill">{{ band_name }}</span>{% endif %}
+      {% if event_status_label %}<span class="pr-band-pill">{{ event_status_label }}</span>{% endif %}
+    </div>
+    <h1 class="pr-title">{{ board_title }}</h1>
+    <div class="pr-sub">
+      {{ region.label }} · {{ event_name }}
+      {% if challenge_music_id %} · challengeId {{ challenge_music_id }}{% endif %}
+      {% if music_id %} · musicID {{ music_id }}{% endif %}
+    </div>
+  </div>
+  <div class="pr-hero-side">
+    <div class="pr-top-k">榜首最高分</div>
+    <div class="pr-top-v">{{ top_score_label }}</div>
+    <div class="pr-top-sub">共 {{ total }} 条上榜 · <b>{{ example_cmd }}</b></div>
+  </div>
+</div>
+
+{% if auto_event_note %}
+<div class="notice info" style="margin:0 0 12px">{{ auto_event_note }}</div>
+{% endif %}
+
+{% if tabs %}
+<div class="ch-strip">
+  {% for tab in tabs %}
+  <span class="ch-pill{% if tab.active %} active{% endif %}">
+    <span class="ch-ord">{{ tab.ord }}</span>
+    <span class="ch-name">{{ tab.title }}</span>
+  </span>
+  {% endfor %}
+</div>
+{% endif %}
+
+<div class="rank-summary">
+  <div class="sum-cell"><div class="k">最高分</div><div class="v">{{ top_score_label }}</div></div>
+  <div class="sum-cell"><div class="k">上榜人数</div><div class="v">{{ total }} 人</div></div>
+  <div class="sum-cell"><div class="k">展示条数</div><div class="v">{{ rows | length }} 条</div></div>
+  <div class="sum-cell"><div class="k">玩家身份</div><div class="v">已隐藏</div></div>
+</div>
+
+{% if rows %}
+<div class="pr-table {{ 'is-song-power' if has_power else 'is-song' }}">
+  <div class="pr-head">
+    <span>名次</span>
+    <span>{{ "挑战总分" if is_total else "挑战分数" }}</span>
+    <span>距第 1 名</span>
+    {% if has_power %}<span>综合力</span>{% endif %}
+    <span>同分标记</span>
+  </div>
+  {% for row in rows %}
+  <div class="pr-row{% if row.top %} top medal-{{ row.rank }}{% endif %}">
+    <span><span class="rank-badge">#{{ row.rank }}</span></span>
+    <span class="pr-num">{{ row.score_label }}</span>
+    <span class="pr-diff">{% if row.gap_top_label %}{{ row.gap_top_label }}{% else %}<span class="pr-muted">—</span>{% endif %}</span>
+    {% if has_power %}
+    <span class="pr-diff">{% if row.total_power_label %}{{ row.total_power_label }}{% else %}<span class="pr-muted">—</span>{% endif %}</span>
+    {% endif %}
+    <span>{% if row.tied %}<span class="tie-chip">并列</span>{% else %}<span class="pr-muted">—</span>{% endif %}</span>
+  </div>
+  {% endfor %}
+</div>
+{% else %}
+<div class="empty">
+  <div class="empty-icon">★</div>
+  <div class="empty-title">暂无排位数据</div>
+  <div class="empty-text">{{ empty_reason or "当前挑战榜暂无公开上榜记录（活动已结束时实时网关可能已不再保留该榜）。" }}</div>
+</div>
+{% endif %}
+
+{% if overflow %}
+<div class="overflow-note">结果过多：共 <b>{{ total }}</b> 条，图片仅展示前 <b>{{ rows | length }}</b> 条。</div>
+{% endif %}
+<div class="pr-note"><b>说明</b>：按分数降序显示，同分共享较好名次；玩家姓名与资料 ID 不在此页展示。可用「{{ switch_hint }}」切换其他曲目或总榜。</div>
+</div>
+{% endblock %}

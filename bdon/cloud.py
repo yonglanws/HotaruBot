@@ -346,6 +346,24 @@ class CloudClient:
             raise CloudError("ournotes-cloud 返回了无法识别的歌曲排位格式", code="protocol")
         return payload
 
+    async def challenge_ranking(self, region: str, challenge_music_id: int) -> dict[str, Any]:
+        """Public score leaderboard for one event Challenge Live song."""
+        payload = await self.get_json(
+            f"/v1/challenge/{quote(region, safe='')}/{int(challenge_music_id)}/ranking"
+        )
+        if not isinstance(payload, dict):
+            raise CloudError("ournotes-cloud 返回了无法识别的挑战曲排位格式", code="protocol")
+        return payload
+
+    async def challenge_total_ranking(self, region: str, event_id: int) -> dict[str, Any]:
+        """Public total-score leaderboard across an event's Challenge Live songs."""
+        payload = await self.get_json(
+            f"/v1/event/{quote(region, safe='')}/{int(event_id)}/challenge-total-ranking"
+        )
+        if not isinstance(payload, dict):
+            raise CloudError("ournotes-cloud 返回了无法识别的挑战总榜格式", code="protocol")
+        return payload
+
     async def arena_ranking(
         self,
         region: str,
