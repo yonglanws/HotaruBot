@@ -6,6 +6,7 @@ full 17 MB variable face would bloat every render request, so this script keeps
 only the glyphs the plugin can actually display:
 
 * every literal character in the Jinja2 templates,
+* command registry text supplied to the quick and complete help pages,
 * every string that can reach a page from masterdata (titles, names, skill text),
 * the character alias table,
 * the punctuation, symbols and full-width forms the UI draws itself.
@@ -45,6 +46,11 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from bdon.help import help_groups
+
 DEFAULT_OUT_DIR = ROOT / "res"
 
 SOURCE_CANDIDATES = [
@@ -95,6 +101,8 @@ def _walk(value: object, into: set[str]) -> None:
 
 def collect_characters(regions: list[str] | None = None) -> set[str]:
     characters: set[str] = set(BASE_CHARACTERS)
+    for full in (False, True):
+        _walk(help_groups(full=full), characters)
 
     for template in TEMPLATE_DIR.glob("*.html"):
         source = template.read_text(encoding="utf-8")

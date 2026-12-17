@@ -1,0 +1,50 @@
+{% extends "base.html" %}
+{% block styles %}{% include "_public_ranking_styles.html" %}{% endblock %}
+{% block content %}
+<div class="pr-page">
+<header class="page-head">
+  <div class="head-main">
+    <div class="kicker">激奏舞台排行</div>
+    <h1 class="page-title">赛季 {{ season_id }}</h1>
+    <div class="page-sub">{{ region.label }} · 第 {{ ranking_start }}–{{ ranking_end }} 名{% if band_id is not none %} · bandId={{ band_id }}{% endif %}</div>
+  </div>
+  <div class="page-side">
+    <div class="count-block"><b>{{ total }}</b><span>条上榜</span></div>
+    <div class="page-hint"><b>{{ region_prefix }}查激奏舞台排行 {{ season_id }} {{ ranking_start }}-{{ ranking_end }}</b> 公开 Arena 榜</div>
+  </div>
+</header>
+
+<div class="rank-summary">
+  <div class="sum-cell"><div class="k">赛季</div><div class="v">{{ season_id }}</div></div>
+  <div class="sum-cell"><div class="k">名次范围</div><div class="v">第 {{ ranking_start }}–{{ ranking_end }} 名</div></div>
+  <div class="sum-cell"><div class="k">乐队筛选</div><div class="v">{{ band_label }}</div></div>
+  <div class="sum-cell"><div class="k">榜单上限</div><div class="v">{{ max_rank or '未知' }}</div></div>
+</div>
+
+{% if rows %}
+<div class="pr-table is-arena">
+  <div class="pr-head">
+    <span>名次</span>
+    <span>点数</span>
+  </div>
+  {% for row in rows %}
+  <div class="pr-row{% if row.top %} top{% endif %}">
+    <span><span class="rank-badge">#{{ row.rank }}</span></span>
+    <span class="pr-num">{{ row.point_label }}</span>
+  </div>
+  {% endfor %}
+</div>
+{% else %}
+<div class="empty">
+  <div class="empty-icon">♯</div>
+  <div class="empty-title">暂无排位数据</div>
+  <div class="empty-text">当前赛季与名次范围还没有公开的激奏舞台排行记录。</div>
+</div>
+{% endif %}
+
+{% if overflow %}
+<div class="overflow-note">结果过多：共 <b>{{ total }}</b> 条，图片仅展示前 <b>{{ rows | length }}</b> 条。</div>
+{% endif %}
+<div class="pr-note"><b>说明</b>：保留上游返回的名次与点数，不补行、不重新编号；玩家姓名与资料 ID 不在此页展示。</div>
+</div>
+{% endblock %}

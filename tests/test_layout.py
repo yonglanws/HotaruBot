@@ -303,7 +303,7 @@ def test_deck_canvas_is_not_its_configured_viewport(chromium, render_markup, vie
         assert page.locator(".best-deck .member-thumb .thumb-frame").count() == 5
         credit = page.locator(".footer .attr")
         assert credit.is_visible()
-        assert credit.inner_text() == "Team-building algorithm from Haneoka — https://haneoka.org"
+        assert credit.inner_text() == "Deck search by ournotes-deck — https://github.com/StarMoe-org/ournotes-deck"
         assert _raster(page, options).width == max(1200, viewport)
 
 

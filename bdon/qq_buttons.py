@@ -487,7 +487,7 @@ class QQButtonSender:
                 )
                 return True
             except Exception as exc:  # noqa: BLE001
-                logger.debug("[bdon] qqoffice send_rich(md+kb) failed: %s", exc)
+                logger.debug("[bdon] qqoffice send_rich(md+kb) failed: %s", type(exc).__name__)
                 if has_links and _is_permanent_rejection(exc):
                     cmd_buttons, cmd_rows = filter_link_buttons(prompt)
                     cmd_kb = build_keyboard(cmd_buttons, per_row=prompt.per_row, rows=cmd_rows)
@@ -505,7 +505,7 @@ class QQButtonSender:
                             self._caps.mark_blocked(bot_key, "link_buttons")
                             return True
                         except Exception as exc2:  # noqa: BLE001
-                            logger.debug("[bdon] qqoffice send_rich(md+cmd_kb) failed: %s", exc2)
+                            logger.debug("[bdon] qqoffice send_rich(md+cmd_kb) failed: %s", type(exc2).__name__)
                             keyboard = cmd_kb
                             active_plain = plain_text_with_links(prompt.plain_text, prompt.buttons)
                 if _is_permanent_rejection(exc):
@@ -521,7 +521,7 @@ class QQButtonSender:
             )
             return True
         except Exception as exc:  # noqa: BLE001
-            logger.debug("[bdon] qqoffice send_rich(text+kb) failed: %s", exc)
+            logger.debug("[bdon] qqoffice send_rich(text+kb) failed: %s", type(exc).__name__)
             if _is_permanent_rejection(exc):
                 self._caps.mark_blocked(bot_key, "buttons")
             return False
@@ -591,7 +591,7 @@ class QQButtonSender:
                     self._caps.mark_blocked(bot_key, mark_prev)
                 return True
             except Exception as exc:  # noqa: BLE001
-                logger.debug("[bdon] botpy %s(%s) failed: %s", scene, mode, exc)
+                logger.debug("[bdon] botpy %s(%s) failed: %s", scene, mode, type(exc).__name__)
                 if not _is_permanent_rejection(exc):
                     return False
 

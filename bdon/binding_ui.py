@@ -1,10 +1,11 @@
 """用户绑定流程与 QQ 官机引导交互文案/按钮构建器。
 
 参考 StarMoe-org/moebot-sekai 的绑定引导设计：
-- 无参数「绑定 / 绑定存档」按当前绑定状态分流：未绑定给出分步引导与「用 ID 绑定」/
-  「授权存档页」按钮；已绑定直接展示账号槽位与快捷操作按钮；
+- 私聊「绑定」/「绑定 MoeNotes」直接引导网页选档确认，这是存档进度/组卡的唯一配对入口；
+- 「绑定 资料ID」只保存公开资料书签，群聊/私聊均可使用；
+- 已绑定用户直接展示账号槽位与快捷操作按钮；
 - 绑定成功后提示槽位、主号状态、默认区服覆盖关系及下一步查询/导入按钮；
-- 「绑定列表」「切换账号」「默认区服」「解绑」及各功能未绑定/未授权提示统一附带
+- 「绑定列表」「切换账号」「默认区服」「解绑」及各功能未绑定/未配对提示统一附带
   可点击指令/跳转按钮，在非官机或未开通权限的机器人上自动回退为纯文本。
 """
 
@@ -14,9 +15,121 @@ from collections.abc import Iterable
 from typing import Any
 
 from .constants import REGIONS
+from .profile import validate_profile_id
 from .qq_buttons import QQButton, RichPrompt, escape_markdown
 
 _REGION_ORDER = ("tw", "jp", "en", "kr")
+_PAIR_HINT = "私聊发送「绑定」配对 MoeNotes 存档。"
+_PAIR_BUTTON = QQButton("绑定 MoeNotes", "command", "/绑定 MoeNotes", enter=True, style=1, button_id="bdon_pair")
+
+
+def build_binding_link_prompt(invite: str, code: str, seconds: int, *, prefix: str = "", notice: str = "") -> RichPrompt:
+    """Only the private opening prompt contains the one-time URL and separate code."""
+    duration = f"{seconds // 60} 分钟" if seconds % 60 == 0 else f"{seconds} 秒"
+    title = f"MoeNotes 存档配对（{duration}内有效）"
+    tail = f"打开链接选择存档并确认，验证码：{code}\n链接和验证码仅限本人，不要转发。{notice}"
+    return RichPrompt(
+        plain_text=f"{title}\n{invite}\n{tail}",
+        markdown_text=f"**{title}**\n{escape_markdown(invite)}\n{escape_markdown(tail)}",
+        buttons=(QQButton("打开 MoeNotes", "link", invite, style=1, button_id="bdon_pair_link"),),
+    )
+
+PAIR_UNCONFIRMED = "暂时无法确认绑定结果。请查看「绑定列表」，或稍后私聊发送「绑定」重试。"
+
+
+def format_binding_results(results: Any) -> str:
+    """Report only confirmed cloud outcomes. Never print raw fields from malformed rows."""
+    labels = {
+        "imported": "已绑定，存档已导入",
+        "bound": "已绑定，存档自动导入失败",
+        "limit": "未绑定，该区服槽位已达上限",
+        "profile_not_found": "未绑定，未找到公开资料",
+        "denied": "未绑定，授权被拒绝",
+        "error": "未绑定，处理失败",
+    }
+    if not isinstance(results, list) or not results:
+        return PAIR_UNCONFIRMED
+    lines = ["MoeNotes 绑定结果"]
+    outcomes = set()
+    for row in results:
+        if not isinstance(row, dict):
+            return PAIR_UNCONFIRMED
+        region, profile, status = row.get("region"), row.get("profileId"), row.get("status")
+        if not isinstance(status, str) or status not in labels:
+            return PAIR_UNCONFIRMED
+        valid_target = (
+            isinstance(region, str) and region in REGIONS
+            and isinstance(profile, str) and len(profile) <= 19 and profile.isascii()
+            and validate_profile_id(region, profile) == profile
+        )
+        if not valid_target:
+            # A selected save that cannot be mapped to a region is denied without
+            # echoing an unvalidated target; keep the other confirmed outcomes.
+            if status in {"denied", "error", "profile_not_found"}:
+                outcomes.add(status)
+                lines.append(labels[status])
+                continue
+            return PAIR_UNCONFIRMED
+        outcomes.add(status)
+        slot = row.get("slotOrder")
+        tag = ""
+        if status in {"imported", "bound"}:
+            if type(slot) is int and slot > 0:
+                tag += f" u{slot}"
+            if row.get("isPrimary") is True:
+                tag += "（主号）"
+        lines.append(f"{REGIONS[region].label} {profile}{tag} · {labels[status]}")
+    if "imported" in outcomes:
+        lines.append("可直接查歌曲进度或组卡。")
+    if "bound" in outcomes:
+        lines.append("确认已上传存档后，查歌曲进度或组卡会自动重试导入。")
+    if "limit" in outcomes:
+        lines.append("该区服槽位已满，请先解绑。")
+    if outcomes & {"denied", "error"}:
+        lines.append("请确认存档归属后重试。")
+    if "profile_not_found" in outcomes:
+        lines.append("请确认资料 ID 已公开；授权仍保留在 MoeNotes。")
+    return "\n".join(lines)
+
+# 绑定槽位的存档状态（仅私聊可探测）：对应 moebot-sekai 账号列表里的「已验证/未验证」标签。
+SAVE_STATE_IMPORTED = "imported"
+SAVE_STATE_AUTHORIZED = "authorized"
+SAVE_STATE_UNAUTHORIZED = "unauthorized"
+SAVE_STATE_UNAVAILABLE = "unavailable"
+SAVE_STATE_ERROR = "error"
+
+_SAVE_STATE_LABELS = {
+    SAVE_STATE_IMPORTED: "存档已导入",
+    SAVE_STATE_AUTHORIZED: "已配对·待导入",
+    SAVE_STATE_UNAUTHORIZED: "存档未配对",
+    SAVE_STATE_UNAVAILABLE: "存档核验不可用",
+    SAVE_STATE_ERROR: "存档状态未知",
+}
+
+
+def _save_state_label(state: str | None) -> str:
+    if not state:
+        return ""
+    return _SAVE_STATE_LABELS.get(state, "")
+
+
+def _save_state_hint(save_states: dict[int, str] | None, prefix: str = "") -> str:
+    """根据各槽位存档状态生成一行下一步提示；没有状态时不输出。"""
+    if not save_states:
+        return ""
+    values = set(save_states.values())
+    if SAVE_STATE_UNAVAILABLE in values:
+        return "存档核验暂不可用，请联系管理员。"
+    parts: list[str] = []
+    if SAVE_STATE_IMPORTED in values:
+        parts.append(f"可发送「{prefix}查歌曲进度」或「{prefix}组卡」")
+    if SAVE_STATE_AUTHORIZED in values:
+        parts.append("确认已上传存档后，查询进度或组卡会自动导入")
+    if SAVE_STATE_UNAUTHORIZED in values:
+        parts.append(f"私聊发送「{prefix}绑定」配对存档")
+    if SAVE_STATE_ERROR in values:
+        parts.append("部分槽位存档状态暂不可确认")
+    return "；".join(parts) + "。" if parts else ""
 
 
 def sort_region_bindings(rows: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -49,7 +162,12 @@ def _pref_label(default_region: str) -> str:
     return "未设置（默认 cn / 繁中服简体）"
 
 
-def _format_binding_lines(rows: list[dict[str, Any]], *, show_slot_hint: bool = True) -> list[str]:
+def _format_binding_lines(
+    rows: list[dict[str, Any]],
+    *,
+    show_slot_hint: bool = False,
+    save_states: dict[int, str] | None = None,
+) -> list[str]:
     grouped: dict[str, list[dict[str, Any]]] = {}
     for row in rows:
         reg = str(row.get("region") or "")
@@ -61,38 +179,26 @@ def _format_binding_lines(rows: list[dict[str, Any]], *, show_slot_hint: bool = 
         reg_rows = grouped.get(reg)
         if not reg_rows:
             continue
-        lines.append(f"[{REGIONS[reg].label} / {reg}]")
-        for idx, row in enumerate(sort_region_bindings(reg_rows), start=1):
-            mark = " [主号]" if row.get("isPrimary") else ""
-            name = str(row.get("displayName") or "").strip()
-            name_part = f"（{name}）" if name else ""
-            lines.append(f"  u{idx}{mark}  {row.get('profileId', '?')}{name_part}")
-    if show_slot_hint and lines:
-        lines.append("查询指定槽位：查资料 u2 / 组卡 u2 ...；切换主号：切换账号 u2")
-    return lines
-
-
-def _format_binding_md_lines(rows: list[dict[str, Any]]) -> list[str]:
-    grouped: dict[str, list[dict[str, Any]]] = {}
-    for row in rows:
-        reg = str(row.get("region") or "")
-        if reg in REGIONS:
-            grouped.setdefault(reg, []).append(row)
-
-    lines: list[str] = []
-    for reg in _REGION_ORDER:
-        reg_rows = grouped.get(reg)
-        if not reg_rows:
-            continue
-        lines.append(f"**{escape_markdown(REGIONS[reg].label)} ({reg})**")
         for idx, row in enumerate(sort_region_bindings(reg_rows), start=1):
             mark = " ★主号" if row.get("isPrimary") else ""
             name = str(row.get("displayName") or "").strip()
-            name_part = f"（{escape_markdown(name)}）" if name else ""
-            pid = escape_markdown(str(row.get("profileId", "?")))
-            lines.append(f"- `u{idx}`{mark} `{pid}`{name_part}")
+            name_part = f"（{name}）" if name else ""
+            bid = row.get("id")
+            state = _save_state_label(
+                save_states.get(bid) if isinstance(save_states, dict) and isinstance(bid, int) else None
+            )
+            state_part = f" · {state}" if state else ""
+            lines.append(
+                f"u{idx} [{REGIONS[reg].label}({reg})] {row.get('profileId', '?')}{name_part}{mark}{state_part}"
+            )
     return lines
 
+def _format_binding_md_lines(
+    rows: list[dict[str, Any]],
+    *,
+    save_states: dict[int, str] | None = None,
+) -> list[str]:
+    return [escape_markdown(line) for line in _format_binding_lines(rows, save_states=save_states)]
 
 def _first_switchable_slot(
     rows: list[dict[str, Any]],
@@ -125,77 +231,37 @@ def build_bind_onboarding_prompt(
     has_cloud: bool = True,
     notice: str = "",
 ) -> RichPrompt:
-    """未绑定用户发送无参数「绑定 / 绑定存档」时的分步引导提示。"""
-    cmd_hint = f"/{prefix}绑定 "
-    plain_lines = [
-        "【绑定账号引导】",
-        f"1. 用资料 ID 绑定（群聊/私聊均可）：发送「{prefix}绑定 你的资料ID」，同区支持多账号槽位，末尾加「主号」可设为主号。",
-        "   · 繁中服（tw）：2 开头 11 位数字（自动识别）",
-        "   · 国际服（en）：3 开头 11 位数字（自动识别）",
-        "   · 韩服（kr）：4 开头 11 位数字（自动识别）",
-        "   · 日服（jp）：纯数字 ID（如 jp 绑定 123456）",
-    ]
-    if has_cloud:
-        plain_lines.append(
-            "2. 使用私有存档与组卡（仅私聊）：请先用同一 StarMoe 通行证在 bdon.moe/account 授权存档（saves:read），再私聊发送「导入存档」。"
+    """未绑定用户发送无参数「绑定 / 绑定存档」时的简短引导。"""
+    if has_cloud and is_private:
+        plain = (
+            "还没有绑定游戏账号。\n"
+            f"私聊发送「{prefix}绑定」配对 MoeNotes 存档（自动绑定并导入）。\n"
+            f"只查公开资料：发送「{prefix}绑定 资料ID」。{notice}"
         )
-        if is_private and invite_url:
-            plain_lines.append(f"授权存档页：{invite_url}")
-    plain = "\n".join(plain_lines) + notice
-
-    md_lines = [
-        "**绑定 Our Notes 账号**",
-        f"发送 `{prefix}绑定 资料ID` 即可绑定公开资料书签（加 `主号` 可直接设为该区服主号）：",
-        "- **繁中服 (tw)**：`2` 开头 11 位数字（自动识别）",
-        "- **国际服 (en)**：`3` 开头 11 位数字（自动识别）",
-        "- **韩服 (kr)**：`4` 开头 11 位数字（自动识别）",
-        "- **日服 (jp)**：纯数字 ID（建议加 `jp ` 前缀，如 `jp 绑定 123456`）",
-    ]
-    if has_cloud:
-        md_lines.append(
-            "\n**使用存档进度与智能组卡（仅限私聊）**\n"
-            "请先用同一 StarMoe 通行证在授权页开启存档授权（`saves:read`），再私聊发送 `导入存档`。"
-        )
-    if notice.strip():
-        md_lines.append("\n" + escape_markdown(notice.strip()))
-
-    row1: list[QQButton] = []
-    if has_cloud and invite_url:
-        row1.append(QQButton("授权存档页", "link", invite_url, style=1, button_id="bdon_auth_link"))
-        row1.append(
-            QQButton(
-                "用 ID 绑定",
-                "command",
-                cmd_hint,
-                enter=False,
-                style=0,
-                unsupport_tips=f"请发送 {prefix}绑定 你的资料ID",
-                button_id="bdon_bind_id",
-            )
+    elif has_cloud:
+        plain = (
+            "还没有绑定游戏账号。\n"
+            f"发送「{prefix}绑定 资料ID」绑定公开资料；\n"
+            f"存档进度与组卡需私聊发送「{prefix}绑定」配对 MoeNotes。{notice}"
         )
     else:
-        row1.append(
-            QQButton(
-                "用 ID 绑定",
-                "command",
-                cmd_hint,
-                enter=False,
-                style=1,
-                unsupport_tips=f"请发送 {prefix}绑定 你的资料ID",
-                button_id="bdon_bind_id",
-            )
-        )
-    row2 = [
-        QQButton("默认区服", "command", "/默认区服", enter=True, style=0, button_id="bdon_default_region"),
-        QQButton("查看帮助", "command", "/帮助", enter=True, style=0, button_id="bdon_help"),
-    ]
+        plain = f"还没有绑定游戏账号。\n发送「{prefix}绑定 资料ID」绑定公开资料。{notice}"
+
+    id_button = QQButton(
+        "用 ID 绑定",
+        "command",
+        f"/{prefix}绑定 ",
+        enter=False,
+        style=0 if (has_cloud and is_private) else 1,
+        unsupport_tips=f"请发送 {prefix}绑定 你的资料ID",
+        button_id="bdon_bind_id",
+    )
+    buttons = (_PAIR_BUTTON, id_button) if (has_cloud and is_private) else (id_button,)
     return RichPrompt(
         plain_text=plain,
-        markdown_text="\n".join(md_lines),
-        buttons=(*row1, *row2),
-        rows=(tuple(row1), tuple(row2)),
+        markdown_text=escape_markdown(plain),
+        buttons=buttons,
     )
-
 
 def build_bind_status_prompt(
     rows: list[dict[str, Any]],
@@ -207,47 +273,41 @@ def build_bind_status_prompt(
     is_private: bool = False,
     has_cloud: bool = True,
     notice: str = "",
+    save_states: dict[int, str] | None = None,
+    save_notice: str = "",
 ) -> RichPrompt:
-    """已绑定用户发送无参数「绑定 / 绑定存档」或「绑定列表」时的账号面板。"""
+    """已绑定用户的账号列表（Haruki 风格一行一个账号）。"""
     pref = _pref_label(default_region)
     if not rows:
         plain = (
-            f"当前在{'该区服' if selected_region else '云端'}还没有绑定任何账号。\n"
-            f"个人默认区服：{pref}\n"
-            f"发送「{prefix}绑定存档 资料ID」即可绑定。{notice}"
+            f"还没有绑定账号。发送「{prefix}绑定 资料ID」绑定公开资料"
+            + ("，或私聊发送「绑定」配对 MoeNotes 存档。" if has_cloud and is_private else "。")
+            + notice
         )
-        md = (
-            f"**尚未绑定账号**\n"
-            f"个人默认区服：{escape_markdown(pref)}\n"
-            f"点击下方按钮填入 `{prefix}绑定 ` 并补上游戏资料 ID 发送即可完成绑定。"
+        id_button = QQButton(
+            "用 ID 绑定", "command", f"/{prefix}绑定 ", enter=False, style=1, button_id="bdon_bind_id"
         )
-        if notice.strip():
-            md += "\n\n" + escape_markdown(notice.strip())
-        row1 = [
-            QQButton("用 ID 绑定", "command", f"/{prefix}绑定 ", enter=False, style=1, button_id="bdon_bind_id"),
-            QQButton("默认区服", "command", "/默认区服", enter=True, style=0, button_id="bdon_default_region"),
-        ]
-        buttons: list[QQButton] = list(row1)
-        row_list: list[tuple[QQButton, ...]] = [tuple(row1)]
-        if has_cloud and is_private and invite_url:
-            row2 = (QQButton("授权存档页", "link", invite_url, style=1, button_id="bdon_auth_link"),)
-            row_list.append(row2)
-            buttons.extend(row2)
+        buttons = (_PAIR_BUTTON, id_button) if (has_cloud and is_private) else (id_button,)
         return RichPrompt(
             plain_text=plain,
-            markdown_text=md,
-            buttons=tuple(buttons),
-            rows=tuple(row_list),
+            markdown_text=escape_markdown(plain),
+            buttons=buttons,
         )
 
-    body_lines = _format_binding_lines(rows, show_slot_hint=True)
-    plain = f"当前云端绑定（默认区服：{pref}）：\n" + "\n".join(body_lines) + notice
-
-    md_lines = [f"**当前已绑定账号**（默认区服：{escape_markdown(pref)}）"]
-    md_lines.extend(_format_binding_md_lines(rows))
-    md_lines.append("\n可继续发送 `绑定 资料ID [主号]` 添加槽位，或点击下方快捷操作。")
+    lines = _format_binding_lines(rows, save_states=save_states)
+    plain_lines = [f"已绑定的游戏账号（默认区服：{pref}）：", *lines]
+    save_hint = _save_state_hint(save_states, prefix)
+    if save_hint:
+        plain_lines.append(save_hint)
+    if save_notice.strip():
+        plain_lines.append(save_notice.strip())
+    footer = f"添加账号：{prefix}绑定 资料ID"
+    if has_cloud and is_private:
+        footer += f"；配对存档：{prefix}绑定"
+    plain_lines.append(footer)
     if notice.strip():
-        md_lines.append("\n" + escape_markdown(notice.strip()))
+        plain_lines.append(notice.strip())
+    plain = "\n".join(plain_lines)
 
     row1 = [
         QQButton("查资料", "command", f"/{prefix}查资料", enter=True, style=1, button_id="bdon_profile"),
@@ -268,28 +328,33 @@ def build_bind_status_prompt(
                 button_id="bdon_switch_primary",
             )
         )
-    else:
-        row2.append(QQButton("默认区服", "command", "/默认区服", enter=True, style=0, button_id="bdon_default_region"))
-
     if has_cloud and is_private:
-        row2.append(QQButton("导入存档", "command", f"/{prefix}导入存档", enter=True, style=0, button_id="bdon_import"))
-    elif switchable is not None:
-        row2.append(QQButton("默认区服", "command", "/默认区服", enter=True, style=0, button_id="bdon_default_region"))
-
-    row_list = [tuple(row1), tuple(row2)]
+        row2.append(_PAIR_BUTTON)
+    rows_list = [tuple(row1)]
+    if row2:
+        rows_list.append(tuple(row2))
     all_buttons = [*row1, *row2]
-    if has_cloud and is_private and invite_url:
-        row3 = (QQButton("授权存档页", "link", invite_url, style=1, button_id="bdon_auth_link"),)
-        row_list.append(row3)
-        all_buttons.extend(row3)
-
+    if (
+        has_cloud
+        and is_private
+        and save_states
+        and any(
+            state in {SAVE_STATE_IMPORTED, SAVE_STATE_AUTHORIZED}
+            for state in save_states.values()
+        )
+    ):
+        row_save = (
+            QQButton("查歌曲进度", "command", f"/{prefix}查歌曲进度", enter=True, style=0, button_id="bdon_song_progress"),
+            QQButton("组卡", "command", f"/{prefix}组卡", enter=True, style=0, button_id="bdon_deck"),
+        )
+        rows_list.append(row_save)
+        all_buttons.extend(row_save)
     return RichPrompt(
         plain_text=plain,
-        markdown_text="\n".join(md_lines),
+        markdown_text=escape_markdown(plain),
         buttons=tuple(all_buttons),
-        rows=tuple(row_list),
+        rows=tuple(rows_list),
     )
-
 
 def build_bind_success_prompt(
     *,
@@ -304,103 +369,100 @@ def build_bind_success_prompt(
     is_private: bool = False,
     has_cloud: bool = True,
     notice: str = "",
+    save_state: str = "",
+    save_notice: str = "",
 ) -> RichPrompt:
-    """「绑定存档 <ID>」成功后的反馈、主号/区服提醒与下一步按钮。"""
+    """「绑定 资料ID」成功后的简短回执。"""
     label = REGIONS[region].label if region in REGIONS else region
     name_note = f"（{display_name}）" if display_name else ""
-    slot_note = f" · 槽位 u{slot_order}" if isinstance(slot_order, int) and slot_order > 0 else ""
-    if is_primary is True:
-        slot_note += "（主号）"
-
+    slot_note = ""
+    if isinstance(slot_order, int) and slot_order > 0:
+        slot_note = f" · u{slot_order}" + ("（主号）" if is_primary is True else "")
     eprefix = region_cmd_prefix(region, default_region=default_region)
-    slot_arg = f" u{slot_order}" if isinstance(slot_order, int) and slot_order > 0 and is_primary is False else ""
 
-    extra_notes: list[str] = []
+    lines = [f"已绑定 [{label}({region})] {profile_id}{name_note}{slot_note}"]
     if is_primary is False and isinstance(slot_order, int) and slot_order > 0:
         if primary_row is not None:
             pid_main = str(primary_row.get("profileId") or "").strip()
             pname_main = str(primary_row.get("displayName") or "").strip()
             main_desc = f"{pid_main}（{pname_main}）" if pname_main else pid_main
-            extra_notes.append(
-                f"当前{label}默认查询仍使用主号 {main_desc}；"
-                f"发送「{eprefix}切换账号 u{slot_order}」可改为主号，或发送「{eprefix}查资料 u{slot_order}」单独查询。"
-            )
+            lines.append(f"当前主号：{main_desc}；发送「{eprefix}切换账号 u{slot_order}」可设为主号。")
         else:
-            extra_notes.append(
-                f"当前槽位不是主号；发送「{eprefix}切换账号 u{slot_order}」可设为主号。"
-            )
-
+            lines.append(f"发送「{eprefix}切换账号 u{slot_order}」可设为主号。")
     if default_region in REGIONS and default_region != region:
         def_label = REGIONS[default_region].label
-        extra_notes.append(
-            f"提示：你的个人默认区服当前为{def_label}（{default_region}），"
-            f"不带区服前缀的指令仍会优先查{def_label}；如需默认查{label}，可发送「默认区服 {region}」。"
-        )
-
-    note = (
-        "绑定只保存公开书签，不代表已授权存档；使用存档请用同一 StarMoe 通行证"
-        "在 bdon.moe 账号页授权。"
-    )
-    if is_private and has_cloud and invite_url:
-        note += f" 平台授权页：{invite_url}"
-
-    plain_parts = [f"已绑定{label}公开资料 {profile_id}{name_note}{slot_note}。"]
-    plain_parts.extend(extra_notes)
-    plain_parts.append(note)
-    plain_text = " ".join(plain_parts[:1]) + ("\n" + "\n".join(plain_parts[1:]) if len(plain_parts) > 1 else "") + notice
-
-    md_lines = [
-        f"**✅ 已绑定 {escape_markdown(label)}公开资料**",
-        f"- 资料 ID：`{escape_markdown(profile_id)}`{escape_markdown(name_note)}",
-    ]
-    if isinstance(slot_order, int) and slot_order > 0:
-        primary_tag = " ★主号" if is_primary else "（非主号）"
-        md_lines.append(f"- 槽位：`u{slot_order}`{primary_tag}")
-    for item in extra_notes:
-        md_lines.append(f"- {escape_markdown(item)}")
-    md_lines.append(
-        "\n绑定仅保存公开资料书签；若需查询打歌进度或组卡，请先在授权页开启存档授权，并在私聊发送 `导入存档`。"
-    )
+        lines.append(f"默认区服为{def_label}；可发送「默认区服 {region}」切换。")
+    if save_state == SAVE_STATE_IMPORTED:
+        lines.append("存档已导入。")
+    elif save_state == SAVE_STATE_AUTHORIZED:
+        lines.append("已配对，存档待导入。")
+    elif save_state == SAVE_STATE_UNAUTHORIZED:
+        lines.append("仅公开资料；存档进度/组卡请私聊发送「绑定」。")
+    elif save_state == SAVE_STATE_ERROR:
+        lines.append("存档状态暂不可确认。")
+    if save_notice.strip():
+        lines.append(save_notice.strip())
     if notice.strip():
-        md_lines.append("\n" + escape_markdown(notice.strip()))
+        lines.append(notice.strip())
+    plain = "\n".join(lines)
 
+    slot_arg = (
+        f" u{slot_order}"
+        if is_primary is False and isinstance(slot_order, int) and slot_order > 0
+        else ""
+    )
     row1 = [
-        QQButton("查资料", "command", f"/{eprefix}查资料{slot_arg}", enter=True, style=1, button_id="bdon_query_profile"),
+        QQButton(
+            "查资料",
+            "command",
+            f"/{eprefix}查资料{slot_arg}",
+            enter=True,
+            style=1,
+            button_id="bdon_query_profile",
+        ),
     ]
-    if is_primary is False and isinstance(slot_order, int) and slot_order > 0:
+    if slot_arg:
         row1.append(
-            QQButton("设为主号", "command", f"/{eprefix}切换账号 u{slot_order}", enter=True, style=0, button_id="bdon_set_primary")
+            QQButton(
+                "设为主号",
+                "command",
+                f"/{eprefix}切换账号{slot_arg}",
+                enter=True,
+                style=0,
+                button_id="bdon_set_primary",
+            )
         )
-    else:
-        row1.append(QQButton("绑定列表", "command", "/绑定列表", enter=True, style=0, button_id="bdon_list_bindings"))
-
     row2: list[QQButton] = []
     if default_region in REGIONS and default_region != region:
         row2.append(
-            QQButton(f"默认切{label[:2]}", "command", f"/默认区服 {region}", enter=True, style=0, button_id="bdon_switch_default")
+            QQButton(
+                f"默认切{label[:2]}",
+                "command",
+                f"/默认区服 {region}",
+                enter=True,
+                style=0,
+                button_id="bdon_switch_default",
+            )
         )
-    if has_cloud and is_private:
-        row2.append(
-            QQButton("导入存档", "command", f"/{eprefix}导入存档{slot_arg}", enter=True, style=0, button_id="bdon_import_save")
-        )
-        if invite_url:
-            row2.append(QQButton("授权存档页", "link", invite_url, style=1, button_id="bdon_auth_link"))
-    elif not row2 and is_primary is False:
-        row2.append(QQButton("绑定列表", "command", "/绑定列表", enter=True, style=0, button_id="bdon_list_bindings"))
-
-    row_list: list[tuple[QQButton, ...]] = [tuple(row1)]
-    all_buttons = list(row1)
+    if has_cloud and is_private and save_state != SAVE_STATE_IMPORTED:
+        row2.append(_PAIR_BUTTON)
+    rows_list = [tuple(row1)]
     if row2:
-        row_list.append(tuple(row2))
-        all_buttons.extend(row2)
-
+        rows_list.append(tuple(row2))
+    all_buttons = [*row1, *row2]
+    if save_state in {SAVE_STATE_IMPORTED, SAVE_STATE_AUTHORIZED} and has_cloud and is_private:
+        row3 = (
+            QQButton("查歌曲进度", "command", f"/{eprefix}查歌曲进度{slot_arg}", enter=True, style=0, button_id="bdon_song_progress"),
+            QQButton("组卡", "command", f"/{eprefix}组卡{slot_arg}", enter=True, style=0, button_id="bdon_deck"),
+        )
+        rows_list.append(row3)
+        all_buttons.extend(row3)
     return RichPrompt(
-        plain_text=plain_text,
-        markdown_text="\n".join(md_lines),
+        plain_text=plain,
+        markdown_text=escape_markdown(plain),
         buttons=tuple(all_buttons),
-        rows=tuple(row_list),
+        rows=tuple(rows_list),
     )
-
 
 def build_default_region_prompt(
     *,
@@ -408,28 +470,8 @@ def build_default_region_prompt(
     rows: list[dict[str, Any]] | None = None,
 ) -> RichPrompt:
     """无参数「默认区服」展示当前设置与一键切换按钮。"""
-    current_text = _pref_label(current) if current in REGIONS else "未设置（使用插件全局默认 cn / 繁中服简体）"
-    extra_hint = ""
-    if not current and rows:
-        regions = []
-        for row in rows:
-            reg = str(row.get("region") or "")
-            if reg in REGIONS and reg not in regions:
-                regions.append(reg)
-        if len(regions) == 1 and regions[0] != "tw":
-            only = regions[0]
-            extra_hint = f"\n提示：你目前只绑定了{REGIONS[only].label}（{only}）账号，可点击下方按钮设为默认区服。"
-
-    plain = (
-        f"当前个人默认区服：{current_text}{extra_hint}\n"
-        "修改用法：默认区服 <tw|jp|en|kr> 或「默认区服 清除」"
-    )
-    md = (
-        f"**个人默认区服设置**\n"
-        f"当前：{escape_markdown(current_text)}"
-        f"{escape_markdown(extra_hint)}\n\n"
-        f"点击下方按钮即可切换不带区服前缀时的默认服务器："
-    )
+    current_text = _pref_label(current) if current in REGIONS else "未设置（默认繁中服）"
+    plain = f"当前默认区服：{current_text}\n发送「默认区服 <tw|jp|en|kr>」或「默认区服 清除」修改。"
     row1 = (
         QQButton("繁中服 (tw)", "command", "/默认区服 tw", enter=True, style=1 if current == "tw" else 0, button_id="bdon_reg_tw"),
         QQButton("日服 (jp)", "command", "/默认区服 jp", enter=True, style=1 if current == "jp" else 0, button_id="bdon_reg_jp"),
@@ -444,14 +486,12 @@ def build_default_region_prompt(
         row3 = (QQButton("清除默认区服", "command", "/默认区服 清除", enter=True, style=0, button_id="bdon_reg_clear"),)
         rows_tuple.append(row3)
         all_buttons.extend(row3)
-
     return RichPrompt(
         plain_text=plain,
-        markdown_text=md,
+        markdown_text=escape_markdown(plain),
         buttons=tuple(all_buttons),
         rows=tuple(rows_tuple),
     )
-
 
 def build_switch_binding_prompt(
     rows: list[dict[str, Any]],
@@ -461,19 +501,12 @@ def build_switch_binding_prompt(
 ) -> RichPrompt:
     """无参数「切换账号」展示当前槽位并附带一键设为主号按钮。"""
     if not rows:
-        plain = f"当前还没有绑定任何账号；请先发送「{prefix}绑定存档 资料ID」绑定。"
-        md = f"**尚未绑定账号**\n请先发送 `{prefix}绑定 资料ID` 绑定账号后再切换主号。"
+        plain = f"还没有绑定账号。发送「{prefix}绑定 资料ID」绑定公开资料。"
         btn = QQButton("用 ID 绑定", "command", f"/{prefix}绑定 ", enter=False, style=1, button_id="bdon_bind_id")
-        return RichPrompt(plain_text=plain, markdown_text=md, buttons=(btn,), rows=((btn,),))
+        return RichPrompt(plain_text=plain, markdown_text=escape_markdown(plain), buttons=(btn,), rows=((btn,),))
 
-    body_lines = _format_binding_lines(rows, show_slot_hint=False)
-    plain = (
-        f"用法：{prefix}切换账号 <u1..uN | 资料ID>\n"
-        + "\n".join(body_lines)
-    )
-    md_lines = ["**选择要设为主号的账号**"]
-    md_lines.extend(_format_binding_md_lines(rows))
-    md_lines.append(f"\n也可发送 `{prefix}切换账号 u2` 或资料 ID 指定。")
+    lines = _format_binding_lines(rows)
+    plain = "选择要设为主号的账号：\n" + "\n".join(lines) + f"\n发送「{prefix}切换账号 u2」指定。"
 
     grouped: dict[str, list[dict[str, Any]]] = {}
     for row in rows:
@@ -500,14 +533,55 @@ def build_switch_binding_prompt(
                 )
     if not switch_buttons:
         switch_buttons.append(QQButton("查资料", "command", f"/{prefix}查资料", enter=True, style=1, button_id="bdon_profile"))
-        switch_buttons.append(QQButton("添加账号", "command", f"/{prefix}绑定 ", enter=False, style=0, button_id="bdon_add_bind"))
     return RichPrompt(
         plain_text=plain,
-        markdown_text="\n".join(md_lines),
+        markdown_text=escape_markdown(plain),
         buttons=tuple(switch_buttons),
         per_row=2,
     )
 
+def build_unbind_prompt(
+    rows: list[dict[str, Any]],
+    *,
+    prefix: str = "",
+    default_region: str = "",
+) -> RichPrompt:
+    """无参数「解绑存档」且有多个槽位时，列出槽位与一键解绑按钮。"""
+    lines = _format_binding_lines(rows)
+    plain = (
+        "请选择要解绑的账号槽位（不撤销 MoeNotes 授权）：\n"
+        + "\n".join(lines)
+        + f"\n发送「{prefix}解绑存档 u2」或「{prefix}解绑存档 全部」。"
+    )
+    grouped: dict[str, list[dict[str, Any]]] = {}
+    for row in rows:
+        reg = str(row.get("region") or "")
+        if reg in REGIONS:
+            grouped.setdefault(reg, []).append(row)
+    buttons: list[QQButton] = []
+    for reg in _REGION_ORDER:
+        reg_rows = sort_region_bindings(grouped.get(reg, ()))
+        eprefix = region_cmd_prefix(reg, default_region=default_region)
+        reg_short = REGIONS[reg].label[:2]
+        for idx, _row in enumerate(reg_rows, start=1):
+            buttons.append(
+                QQButton(
+                    f"解绑{reg_short} u{idx}",
+                    "command",
+                    f"/{eprefix}解绑存档 u{idx}",
+                    enter=True,
+                    style=0,
+                    button_id=f"bdon_unbind_{reg}_{idx}",
+                )
+            )
+    if not buttons:
+        buttons.append(QQButton("绑定列表", "command", "/绑定列表", enter=True, style=1, button_id="bdon_list_bindings"))
+    return RichPrompt(
+        plain_text=plain,
+        markdown_text=escape_markdown(plain),
+        buttons=tuple(buttons),
+        per_row=2,
+    )
 
 def build_unbound_action_prompt(
     message: str,
@@ -517,24 +591,28 @@ def build_unbound_action_prompt(
     is_private: bool = False,
     has_cloud: bool = True,
 ) -> RichPrompt:
-    """在查资料/进度/导入/组卡提示未绑定时附带「用 ID 绑定」等按钮。"""
-    row1: list[QQButton] = [
-        QQButton("用 ID 绑定", "command", f"/{prefix}绑定 ", enter=False, style=1, button_id="bdon_bind_id"),
-        QQButton("绑定引导", "command", f"/{prefix}绑定", enter=True, style=0, button_id="bdon_bind_guide"),
-    ]
-    all_buttons = list(row1)
-    row_list: list[tuple[QQButton, ...]] = [tuple(row1)]
-    if has_cloud and is_private and invite_url:
-        row2 = (QQButton("授权存档页", "link", invite_url, style=1, button_id="bdon_auth_link"),)
-        row_list.append(row2)
-        all_buttons.extend(row2)
+    """在查资料/进度/组卡提示未绑定时附带「用 ID 绑定」等按钮。"""
+    row1: list[QQButton] = []
+    if has_cloud and is_private:
+        row1.append(_PAIR_BUTTON)
+    row1.append(
+        QQButton(
+            "用 ID 绑定",
+            "command",
+            f"/{prefix}绑定 ",
+            enter=False,
+            style=0 if (has_cloud and is_private) else 1,
+            button_id="bdon_bind_id",
+        )
+    )
+    if has_cloud:
+        message = f"{message}\n{_PAIR_HINT}"
     return RichPrompt(
         plain_text=message,
         markdown_text=escape_markdown(message),
-        buttons=tuple(all_buttons),
-        rows=tuple(row_list),
+        buttons=tuple(row1),
+        rows=(tuple(row1),),
     )
-
 
 def build_bind_error_prompt(
     message: str,
@@ -570,11 +648,12 @@ def build_save_error_prompt(
     is_private: bool = False,
 ) -> RichPrompt:
     """存档授权/限额类报错提示，按错误码附带对应修复按钮。"""
-    if code in {"proof_required", "binding_scope_required"} and is_private:
-        buttons: list[QQButton] = []
-        if invite_url:
-            buttons.append(QQButton("授权存档页", "link", invite_url, style=1, button_id="bdon_auth_link"))
-        buttons.append(QQButton("重新导入存档", "command", f"/{prefix}导入存档", enter=True, style=0, button_id="bdon_import"))
+    if code in {"proof_required", "binding_scope_required", "unauthorized"}:
+        message += "\n" + _PAIR_HINT
+        if not is_private:
+            return RichPrompt(plain_text=message)
+        buttons: list[QQButton] = [_PAIR_BUTTON]
+        buttons.append(QQButton("绑定列表", "command", "/绑定列表", enter=True, style=0, button_id="bdon_list_bindings"))
         return RichPrompt(
             plain_text=message,
             markdown_text=escape_markdown(message),

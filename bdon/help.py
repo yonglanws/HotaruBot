@@ -1,9 +1,9 @@
 """Per-command help text and structured help-page data, driven by bdon/commands.py.
 
-``帮助`` renders the full guide as an image; ``<指令> help`` answers in plain
-text so it works in any chat client and is cheap to read. Every command kind
-has an entry here — the test suite asserts that, so a new kind cannot ship
-without help.
+``帮助`` renders a short command guide; ``帮助 全部`` shows the complete registry.
+``<指令> help`` answers in plain text so it works in any chat client and is cheap
+to read. Every command kind has an entry here — the test suite asserts that,
+so a new kind cannot ship without help.
 """
 
 from __future__ import annotations
@@ -51,9 +51,70 @@ def help_text(kind: str, prefix: str = "") -> str | None:
     return body.replace("{prefix}", prefix)
 
 
-def help_groups(prefix: str = "") -> list[dict[str, Any]]:
-    """Structured help groups for rendering ``help.html``."""
-    return build_help_groups(prefix=prefix)
+def help_groups(prefix: str = "", *, full: bool = False) -> list[dict[str, Any]]:
+    """Return a quick start guide, or every registry entry when ``full`` is true."""
+    groups = build_help_groups(prefix=prefix)
+    if full:
+        return groups
+
+    by_id = {item["id"]: item for group in groups for item in group["items"]}
+
+    def short_item(
+        command_id: str, desc: str, args: str = "", *, command: str | None = None
+    ) -> dict[str, Any]:
+        item = by_id[command_id]
+        word = command or item["command"]
+        example = f"{prefix}{word}" + (f" {args}" if args else "")
+        return {
+            **item,
+            "command": word,
+            "aliases": [],
+            "desc": desc,
+            "usage": example,
+            "examples": [example],
+            "wide": False,
+        }
+
+    binding = by_id["bind_save"]
+    bind_word = "绑定" if "绑定" in binding["aliases"] else binding["command"]
+    deck_word = by_id["deck"]["command"]
+    return [
+        {
+            "title": "我的账号",
+            "sub": "先在私聊完成绑定",
+            "accent": "#0072C2",
+            "items": [
+                short_item("bind_save", "私聊配对 MoeNotes 存档。", command=bind_word),
+                short_item("profile", "查看默认账号的资料卡。"),
+                short_item("song_progress", "私聊查看歌曲通关 / FC / AP 进度。"),
+            ],
+        },
+        {
+            "title": "智能组卡",
+            "sub": "使用已绑定的默认账号",
+            "accent": "#006D38",
+            "items": [
+                short_item("deck", "为歌曲推荐队伍。", "迷星叫"),
+                short_item(
+                    "deck_challenge", "按当期挑战曲组卡。", command=f"{deck_word} 挑战"
+                ),
+                short_item(
+                    "deck_power", "组出综合力最高的队伍。", command=f"{deck_word} 综合力"
+                ),
+                short_item("deck_result", "查看最近一次组卡结果。"),
+            ],
+        },
+        {
+            "title": "常用查询",
+            "sub": "关键词即可搜索",
+            "accent": "#4F51BE",
+            "items": [
+                short_item("song", "查询歌曲详情与难度。", "迷星叫"),
+                short_item("card", "查询角色卡牌。", "高松灯"),
+                short_item("ranking", "查看当期活动榜线。"),
+            ],
+        },
+    ]
 
 
 def kinds_without_help() -> list[str]:

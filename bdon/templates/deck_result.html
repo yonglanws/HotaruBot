@@ -204,6 +204,27 @@ body{
 .footer .fine{margin-top:4px;font-size:13.5px}
 .footer .fine.warn{color:var(--warning-deep)}
 .footer .meta{text-align:right;white-space:nowrap;line-height:1.7;font-variant-numeric:tabular-nums}
+.subject-extra{margin-top:6px;font-size:14px;color:var(--muted);line-height:1.5}
+.subject-extra b{color:var(--text);font-weight:600}
+
+/* ---------- insights under the best deck ---------- */
+.insight-panel{
+  margin-top:12px;padding:14px 18px;background:var(--surface);border:1px solid var(--outline);
+  border-radius:var(--radius-lg);box-shadow:var(--shadow-soft);display:grid;gap:10px;
+}
+.insight-row{display:grid;grid-template-columns:168px minmax(0,1fr);gap:12px;align-items:start;font-size:14.5px}
+.insight-k{color:var(--faint);font-weight:600}
+.insight-v{color:var(--text);min-width:0}
+.insight-v .muted{color:var(--muted);font-size:13.5px}
+.order-list{display:grid;gap:4px;margin-top:4px}
+.order-line{display:flex;gap:10px;align-items:baseline;font-size:14px;color:var(--muted);flex-wrap:wrap}
+.order-line b{color:var(--text);font-variant-numeric:tabular-nums}
+.order-line span{color:var(--text)}
+.aggregate-table{display:grid;gap:4px;margin-top:4px}
+.aggregate-row{display:grid;grid-template-columns:minmax(0,1fr) 110px 150px;gap:10px;align-items:baseline;font-size:14px}
+.aggregate-row .song{color:var(--text);font-weight:500}
+.aggregate-row .mean{text-align:right;font-weight:600;font-variant-numeric:tabular-nums}
+.aggregate-row .range{text-align:right;color:var(--faint);font-variant-numeric:tabular-nums}
 {% include "_thumb_styles.html" %}
 </style>
 </head>
@@ -218,6 +239,7 @@ body{
       <div class="count-block"><b>{{ teamCount }}</b><span>组候选</span></div>
       <div class="page-hint">
         {{ proofBadge }}{% if not teams %} · 没有可用队伍{% endif %}{% if elapsedText %} · 耗时 <b>{{ elapsedText }}</b>{% endif %}
+        {% if boundsText %}<br>{{ boundsText }}{% if gapText %}（{{ gapText }}）{% endif %}{% endif %}
       </div>
     </div>
   </header>
@@ -250,6 +272,9 @@ body{
         <span class="chip is-warn">存档未覆盖全部持有卡</span>
         {% endif %}
       </div>
+      {% if playSummary %}<div class="subject-extra">{{ playSummary }}</div>{% endif %}
+      {% if playNote %}<div class="subject-extra">{{ playNote }}</div>{% endif %}
+      {% if rewardFormula %}<div class="subject-extra">{{ rewardFormula }}{% if rewardTie %} · {{ rewardTie }}{% endif %}</div>{% endif %}
     </div>
     <div class="subject-side">
       <span class="k">目标</span>
@@ -273,9 +298,10 @@ body{
   {% if teams %}
   <section class="best-card">
     <div class="best-lead">
-      <span class="rank-badge">{{ top.rankText }}</span>
-      <div class="metric-label">{{ metricLabel }}</div>
+      <span class="rank-badge">{{ top.rankBadge }}</span>
+      <div class="metric-label">{{ valueLabel }}</div>
       <div class="metric-value">{{ metricValue }}</div>
+      {% if top.intervalText %}<div class="metric-sub">区间 {{ top.intervalText }}</div>{% endif %}
       {% if goalSub %}<div class="metric-sub">{{ goalSub }}</div>{% endif %}
     </div>
     <div class="best-deck">
@@ -346,6 +372,44 @@ body{
       {% endfor %}
     </div>
   </section>
+  {% if top and (top.bestOrderText or top.orderRows or top.aggregateRows or top.rewardBreakdownText or top.songLabel) %}
+  <section class="insight-panel">
+    {% if top.songLabel %}
+    <div class="insight-row"><span class="insight-k">歌曲</span><span class="insight-v">{{ top.songLabel }}</span></div>
+    {% endif %}
+    {% if top.bestOrderText %}
+    <div class="insight-row"><span class="insight-k">最佳技能发动顺序</span><span class="insight-v">{{ top.bestOrderText }}</span></div>
+    {% endif %}
+    {% if top.orderRows %}
+    <div class="insight-row">
+      <span class="insight-k">技能发动顺序</span>
+      <div class="insight-v">
+        <span class="muted">{{ top.orderSummary }}</span>
+        <div class="order-list">
+          {% for row in top.orderRows %}
+          <div class="order-line"><b>{{ row.label }} {{ row.scoreText }}</b><span>{{ row.orderText }}</span></div>
+          {% endfor %}
+        </div>
+      </div>
+    </div>
+    {% endif %}
+    {% if top.aggregateRows %}
+    <div class="insight-row">
+      <span class="insight-k">多曲共用编队各曲得分</span>
+      <div class="insight-v">
+        <div class="aggregate-table">
+          {% for row in top.aggregateRows %}
+          <div class="aggregate-row"><span class="song">{{ row.title }}{% if row.difficulty %} · {{ row.difficulty }}{% endif %}</span><span class="mean">均分 {{ row.meanText }}</span><span class="range">{{ row.rangeText }} · 综合力 {{ row.powerText }}</span></div>
+          {% endfor %}
+        </div>
+      </div>
+    </div>
+    {% endif %}
+    {% if top.rewardBreakdownText %}
+    <div class="insight-row"><span class="insight-k">奖励构成</span><span class="insight-v">{{ top.rewardBreakdownText }}</span></div>
+    {% endif %}
+  </section>
+  {% endif %}
   {% else %}
   <div class="empty">
     <div class="empty-icon">✦</div>
@@ -375,6 +439,9 @@ body{
       <div class="cand-metric">
         <b>{{ team.metricText }}</b>
         {% if team.behindText %}<span class="behind">{{ team.behindText }}</span>{% endif %}
+        {% if team.songLabel %}<span class="behind">{{ team.songLabel }}</span>{% endif %}
+        {% if team.intervalText %}<span class="behind">区间 {{ team.intervalText }}</span>{% endif %}
+        {% if team.changedText %}<span class="behind">{{ team.changedText }}</span>{% endif %}
       </div>
       <div class="cand-deck">
         {% for member, snap in team.slots %}
