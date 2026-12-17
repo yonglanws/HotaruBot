@@ -77,10 +77,11 @@
   .card-mini-more{position:absolute;inset:0;display:grid;place-items:center;background:rgba(7,11,18,.62);font-size:15px;font-weight:800;color:#fff;letter-spacing:.02em}
 
   /* ---------------- right: frosted data panel ---------------- */
-  .right{position:absolute;right:0;top:0;width:720px;height:100%;z-index:3;padding:11px 16px;background:rgba(247,248,249,.90);backdrop-filter:blur(30px) saturate(1.12);border-left:1px solid rgba(255,255,255,.55);box-shadow:-24px 0 60px -30px rgba(7,11,18,.45);display:flex;flex-direction:column;gap:7px;overflow:hidden}
-  .right.fill{justify-content:space-between;gap:5px}
+  .right{position:absolute;right:0;top:0;width:720px;height:100%;z-index:3;padding:12px 16px;background:rgba(247,248,249,.90);backdrop-filter:blur(30px) saturate(1.12);border-left:1px solid rgba(255,255,255,.55);box-shadow:-24px 0 60px -30px rgba(7,11,18,.45);display:flex;flex-direction:column;gap:8px;overflow:hidden}
+  .right.has-note{padding:10px 16px;gap:6px}
 
-  .panel{background:rgba(255,255,255,.92);border:1px solid rgba(215,218,222,.9);border-radius:12px;padding:5px 11px;box-shadow:0 1px 2px rgba(20,26,38,.04);min-width:0}
+  .panel{background:rgba(255,255,255,.92);border:1px solid rgba(215,218,222,.9);border-radius:12px;padding:6px 11px;box-shadow:0 1px 2px rgba(20,26,38,.04);min-width:0}
+  .right.has-note .panel{padding:5px 11px}
   .panel-head{display:flex;align-items:center;gap:8px;margin-bottom:4px;min-width:0}
   .panel-head .kicker{font-size:11.5px;font-weight:700;letter-spacing:.10em;color:var(--primary)}
   .panel-head h2{margin:0;font-size:15.5px;font-weight:800}
@@ -104,7 +105,8 @@
   .band-thead,.band-row{display:grid;grid-template-columns:138px repeat(3,minmax(0,1fr));gap:7px;align-items:center}
   .band-thead{padding:1px 6px 3px;font-size:11.5px;font-weight:800;letter-spacing:.04em;color:var(--faint)}
   .band-thead span:not(:first-child){text-align:center}
-  .band-row{padding:2.5px 6px;border-top:1px dashed rgba(215,218,222,.9);min-height:26px;min-width:0}
+  .band-row{padding:3px 6px;border-top:1px dashed rgba(215,218,222,.9);min-height:27px;min-width:0}
+  .right.has-note .band-row{padding:2px 6px;min-height:25px}
   .band-name{display:flex;align-items:center;gap:6px;font-size:13.5px;font-weight:800;color:var(--text);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
   .band-name i{width:7px;height:7px;border-radius:2px;background:var(--band);flex:0 0 7px}
   .band-rank{display:flex;align-items:center;justify-content:center;gap:5px;min-width:0;font-variant-numeric:tabular-nums}
@@ -129,7 +131,7 @@
 
   .band-table.many{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:0 10px}
   .band-table.many .band-thead{display:none}
-  .band-table.many .band-row{grid-template-columns:92px repeat(3,minmax(0,1fr));gap:4px;min-height:27px;padding:1px 3px}
+  .band-table.many .band-row{grid-template-columns:92px repeat(3,minmax(0,1fr));gap:4px;min-height:29px;padding:2px 3px}
   .band-table.many .band-name{font-size:11.5px;gap:4px}
   .band-table.many .band-rank{gap:3px}
   .band-table.many .band-rank b{font-size:12.5px;padding:1px 4px}
@@ -144,18 +146,20 @@
   .rank-grid{display:flex;flex-direction:column;min-width:0}
   .rank-row{display:flex;align-items:center;gap:8px;padding:2px 0;min-width:0}
   .rank-row+.rank-row{border-top:1px dashed rgba(215,218,222,.9)}
-  .band-strip{width:3px;height:30px;border-radius:2px;background:var(--band);flex:0 0 3px}
+  .band-strip{width:3px;height:31px;border-radius:2px;background:var(--band);flex:0 0 3px}
   .rank-tiles{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:5px;flex:1;min-width:0}
-  .rank-tile{display:flex;align-items:center;justify-content:center;gap:6px;height:30px;padding:1px 6px;border-radius:7px;background:rgba(248,249,249,.9);border:1px solid rgba(215,218,222,.85);min-width:0}
-  .rank-tile img{width:25px;height:25px;border-radius:50%;object-fit:cover;flex:0 0 25px;background:var(--surface-2)}
+  .rank-tile{display:flex;align-items:center;justify-content:center;gap:6px;height:31px;padding:1px 6px;border-radius:7px;background:rgba(248,249,249,.9);border:1px solid rgba(215,218,222,.85);min-width:0}
+  .rank-tile img{width:26px;height:26px;border-radius:50%;object-fit:cover;flex:0 0 26px;background:var(--surface-2)}
+  .right.has-note .band-strip,.right.has-note .rank-tile{height:29px}
+  .right.has-note .rank-tile img{width:24px;height:24px;flex:0 0 24px}
   .rank-meta{display:flex;flex-direction:column;align-items:flex-start;line-height:1;min-width:0}
   .rank-num{font-size:16px;font-weight:800;letter-spacing:-.02em;color:var(--text);font-variant-numeric:tabular-nums}
   .rank-grid.many{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:0 10px}
-  .rank-grid.many .rank-row{padding:1px 0;gap:5px}
-  .rank-grid.many .band-strip{height:27px}
+  .rank-grid.many .rank-row{padding:1.5px 0;gap:5px}
+  .rank-grid.many .band-strip{height:29px}
   .rank-grid.many .rank-tiles{gap:3px}
-  .rank-grid.many .rank-tile{height:27px;padding:1px 3px;gap:3px;border-radius:6px}
-  .rank-grid.many .rank-tile img{width:22px;height:22px;flex:0 0 22px}
+  .rank-grid.many .rank-tile{height:29px;padding:1px 3px;gap:3px;border-radius:6px}
+  .rank-grid.many .rank-tile img{width:23px;height:23px;flex:0 0 23px}
   .rank-grid.many .rank-num{font-size:14px}
 
   .song-table{display:flex;flex-direction:column;gap:3px;min-width:0}
@@ -300,8 +304,7 @@
   </div>
 
   <!-- RIGHT: band progression, character ranks, song progress -->
-  {% set row_count = [bands|length, band_rows|length] | max %}
-  <div class="right{% if row_count == 5 or row_count >= 8 %} fill{% endif %}">
+  <div class="right{% if has_save and save_note %} has-note{% endif %}">
     <div class="panel">
       <div class="overview">
         <div class="ov-cell">
