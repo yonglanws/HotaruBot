@@ -761,21 +761,33 @@ def test_challenge_ranking_song_and_total_flow_and_privacy() -> None:
     class _ChallengeCloud:
         def __init__(self):
             self.calls = []
+            self.total_error = None
 
         async def challenge_ranking(self, region, challenge_music_id):
             self.calls.append(("ch_song", region, challenge_music_id))
             return {
                 "players": [
-                    {"score": 2500000, "playerData": {"name": "SecretCH1"}, "highScoreDeck": {"totalPower": 410000}},
-                    {"score": 2400000, "playerData": {"name": "SecretCH2"}, "highScoreDeck": {"totalPower": 398000}},
+                    {
+                        "score": 2500000 - i * 10000,
+                        "playerData": {"name": f"SecretCH{i}"},
+                        "highScoreDeck": {"totalPower": 410000 - i * 500},
+                    }
+                    for i in range(30)
                 ]
             }
 
         async def challenge_total_ranking(self, region, event_id):
             self.calls.append(("ch_total", region, event_id))
+            if self.total_error is not None:
+                raise self.total_error
             return {
                 "players": [
-                    {"score": 7100000, "playerData": {"name": "SecretTotal1"}, "highScoreDeck": {"totalPower": 420000}},
+                    {
+                        "score": 7100000 - i * 20000,
+                        "playerData": {"name": f"SecretTotal{i}"},
+                        "highScoreDeck": {"totalPower": 420000 - i * 500},
+                    }
+                    for i in range(30)
                 ]
             }
 
@@ -784,30 +796,51 @@ def test_challenge_ranking_song_and_total_flow_and_privacy() -> None:
     plugin.renderer = renderer
     plugin._get_cloud_client = lambda: cloud
 
-    # Empty args auto-pick latest challenge event #7 when current #8 has no challenge songs.
+    # 1. Empty args -> 4-in-1 overview image (songs + total, Top 10 each), auto-picking #7.
     res = asyncio.run(_collect_query(plugin, cloud, "challenge_ranking", "", raw_command="挑战榜"))
     assert res == [("image", "out/challenge.jpg")]
-    assert cloud.calls[-1] == ("ch_song", "tw", 19)
+    assert ("ch_song", "tw", 19) in cloud.calls and ("ch_song", "tw", 20) in cloud.calls
+    assert ("ch_total", "tw", 7) in cloud.calls
     tpl, ctx, _ = renderer.calls[-1]
-    assert tpl == "challenge_ranking.html"
-    assert ctx["event_id"] == 7 and ctx["board_title"] == "影色舞"
+    assert tpl == "challenge_ranking.html" and ctx["is_overview"] is True
+    assert len(ctx["panels"]) == 3  # 2 songs + total
+    assert len(ctx["panels"][0]["rows"]) == 10
     assert "自动展示最近一期挑战活动 #7" in ctx["auto_event_note"]
-    assert "SecretCH" not in repr(ctx)
-    html = _render_template(tpl, ctx)
-    assert "影色舞" in html and "2,500,000" in html and "-100,000" in html
-    assert "SecretCH" not in html
+    assert "SecretCH" not in repr(ctx) and "SecretTotal" not in repr(ctx)
+    html_ov = _render_template(tpl, ctx)
+    assert "影色舞" in html_ov and "迷星叫" in html_ov and "挑战合计总榜" in html_ov
+    assert "SecretCH" not in html_ov and "SecretTotal" not in html_ov
 
-    # Ordinal #2 switches to second challenge song.
+    # 2. Overview degrades gracefully if total ranking is unavailable on Open Platform yet.
+    cloud.total_error = cloud_mod.CloudError("not ready", status=502, code="upstream")
+    res_partial = asyncio.run(_collect_query(plugin, cloud, "challenge_ranking", "7", raw_command="挑战榜"))
+    assert res_partial == [("image", "out/challenge.jpg")]
+    total_panel = renderer.calls[-1][1]["panels"][-1]
+    assert total_panel["kind"] == "total" and "PR #7" in total_panel["error_text"]
+    cloud.total_error = None
+
+    # 3. Split mode emits separate images per board.
+    res_split = asyncio.run(_collect_query(plugin, cloud, "challenge_ranking", "7 分图", raw_command="挑战榜"))
+    assert res_split == [("image", "out/challenge.jpg")] * 3
+
+    # 4. Single-board defaults to Top 20; explicit limit/all expands it.
     res2 = asyncio.run(_collect_query(plugin, cloud, "challenge_ranking", "7 #2", raw_command="挑战榜"))
     assert res2 == [("image", "out/challenge.jpg")]
     assert cloud.calls[-1] == ("ch_song", "tw", 20)
     assert renderer.calls[-1][1]["board_title"] == "迷星叫"
+    assert renderer.calls[-1][1]["is_overview"] is False
+    assert len(renderer.calls[-1][1]["rows"]) == 20
 
-    # Total ranking mode via command alias "挑战总榜".
+    res2_all = asyncio.run(_collect_query(plugin, cloud, "challenge_ranking", "7 #2 all", raw_command="挑战榜"))
+    assert res2_all == [("image", "out/challenge.jpg")]
+    assert len(renderer.calls[-1][1]["rows"]) == 30
+
+    # 5. Total ranking mode via command alias "挑战总榜".
     res_total = asyncio.run(_collect_query(plugin, cloud, "challenge_ranking", "", raw_command="挑战总榜"))
     assert res_total == [("image", "out/challenge.jpg")]
     assert cloud.calls[-1] == ("ch_total", "tw", 7)
     assert renderer.calls[-1][1]["is_total"] is True
+    assert len(renderer.calls[-1][1]["rows"]) == 20
     html_total = _render_template("challenge_ranking.html", renderer.calls[-1][1])
     assert "7,100,000" in html_total and "SecretTotal" not in html_total
 

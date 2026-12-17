@@ -5879,12 +5879,25 @@ class BdonPlugin(Star):
         prefix = _display_prefix(region_prefix)
         tokens = tokenize_args(args)
         want_total = raw_command.strip() in {"挑战总榜", "挑戰總榜"}
+        want_split = False
+        explicit_limit: int | None = None
         filtered: list[str] = []
         for tok in tokens:
             norm = unicodedata.normalize("NFKC", tok).strip().lower()
             if norm in {"总榜", "總榜", "total", "总分", "總分"}:
                 want_total = True
                 continue
+            if norm in {"分图", "分圖", "分开", "分開", "split", "4图", "四图"}:
+                want_split = True
+                continue
+            if norm in {"all", "full", "全部"}:
+                explicit_limit = MAX_RANKS
+                continue
+            if norm.startswith("top") and norm[3:].isdecimal():
+                val = int(norm[3:])
+                if 1 <= val <= MAX_RANKS:
+                    explicit_limit = val
+                    continue
             filtered.append(tok)
 
         try:
@@ -5907,6 +5920,19 @@ class BdonPlugin(Star):
                 song_tokens = filtered[1:]
             else:
                 song_tokens = filtered
+
+        # Allow a trailing bare limit like "挑战榜 7 #1 50" or "挑战总榜 7 50".
+        if (
+            explicit_limit is None
+            and song_tokens
+            and (want_total or len(song_tokens) >= 2)
+        ):
+            last_norm = unicodedata.normalize("NFKC", song_tokens[-1]).strip()
+            if last_norm.isdecimal() and 1 <= int(last_norm) <= MAX_RANKS:
+                val = int(last_norm)
+                if want_total or val >= 10:
+                    explicit_limit = val
+                    song_tokens = song_tokens[:-1]
 
         auto_event_note = ""
         selected_event = None
@@ -5965,17 +5991,143 @@ class BdonPlugin(Star):
 
         challenge_songs = list(getattr(selected_event, "challenge_songs", []) or [])
         if not challenge_songs and not (want_total and getattr(selected_event, "ranking_total_music", False)):
-            hint = ""
-            if not explicit_event:
-                hint = f"可改查常规歌曲榜：{prefix}查排位 <歌名>"
-            else:
-                hint = (
+            hint = (
+                f"可改查常规歌曲榜：{prefix}查排位 <歌名>"
+                if not explicit_event
+                else (
                     f"可不填活动号直接发送「{prefix}挑战榜」查看最近一期挑战活动，"
                     f"或使用「{prefix}查排位 <歌名>」查看常规歌曲榜。"
                 )
+            )
             yield event.plain_result(
                 f"活动 #{selected_event.id}《{selected_event.name}》不是挑战活动，未开启挑战歌曲榜。\n{hint}"
             )
+            return
+
+        song_query = " ".join(song_tokens).strip()
+        is_overview = (not want_total) and (not song_query)
+
+        if is_overview:
+            song_enabled = bool(getattr(selected_event, "ranking_music", True))
+            total_enabled = bool(getattr(selected_event, "ranking_total_music", True))
+            if not song_enabled and not total_enabled:
+                yield event.plain_result(f"活动 #{selected_event.id}《{selected_event.name}》未开放挑战榜。")
+                return
+
+            async def _fetch_song_board(ch: Any) -> tuple[Any, dict[str, Any] | None, Exception | None]:
+                if not song_enabled or not callable(getattr(cloud, "challenge_ranking", None)):
+                    return ch, None, RuntimeError("unavailable")
+                try:
+                    payload = await cloud.challenge_ranking(region, int(ch.id))
+                    return ch, payload, None
+                except Exception as exc:  # noqa: BLE001
+                    return ch, None, exc
+
+            async def _fetch_total_board() -> tuple[dict[str, Any] | None, Exception | None]:
+                if not total_enabled or not callable(getattr(cloud, "challenge_total_ranking", None)):
+                    return None, RuntimeError("disabled")
+                try:
+                    payload = await cloud.challenge_total_ranking(region, int(selected_event.id))
+                    return payload, None
+                except Exception as exc:  # noqa: BLE001
+                    return None, exc
+
+            song_results, total_result = await asyncio.gather(
+                asyncio.gather(*(_fetch_song_board(ch) for ch in challenge_songs)),
+                _fetch_total_board(),
+            )
+            total_payload, total_err = total_result
+            any_song_ok = any(err is None and payload is not None for _, payload, err in song_results)
+            if not any_song_ok and total_err is not None:
+                if isinstance(total_err, CloudError):
+                    yield event.plain_result(self._cloud_error_text(total_err))
+                    return
+                first_err = next((err for _, _, err in song_results if isinstance(err, CloudError)), None)
+                if first_err is not None:
+                    yield event.plain_result(self._cloud_error_text(first_err))
+                    return
+                yield event.plain_result("挑战榜查询失败，请稍后重试。")
+                return
+
+            if want_split:
+                board_limit = explicit_limit or 20
+                rendered_any = False
+                for ch, payload, err in song_results:
+                    if err is not None or payload is None:
+                        continue
+                    try:
+                        ctx = self._challenge_ranking_context(
+                            region, script, region_prefix, selected_event, ch, payload,
+                            is_total=False, auto_event_note=auto_event_note if not rendered_any else "",
+                            display_limit=board_limit,
+                        )
+                        path = await self.renderer.render(
+                            "challenge_ranking.html", ctx,
+                            width=LIST_WIDTH, image_type="jpeg", quality=LIST_JPEG_QUALITY, scale=LIST_SCALE,
+                        )
+                    except Exception:  # noqa: BLE001
+                        path = ""
+                    if isinstance(path, (str, Path)) and str(path).strip():
+                        yield event.image_result(str(path))
+                        rendered_any = True
+                if total_err is None and total_payload is not None:
+                    try:
+                        ctx = self._challenge_ranking_context(
+                            region, script, region_prefix, selected_event, None, total_payload,
+                            is_total=True, auto_event_note="", display_limit=board_limit,
+                        )
+                        path = await self.renderer.render(
+                            "challenge_ranking.html", ctx,
+                            width=LIST_WIDTH, image_type="jpeg", quality=LIST_JPEG_QUALITY, scale=LIST_SCALE,
+                        )
+                    except Exception:  # noqa: BLE001
+                        path = ""
+                    if isinstance(path, (str, Path)) and str(path).strip():
+                        yield event.image_result(str(path))
+                        rendered_any = True
+                if rendered_any:
+                    return
+
+            overview_limit = explicit_limit or 10
+            try:
+                context = self._challenge_overview_context(
+                    region,
+                    script,
+                    region_prefix,
+                    selected_event,
+                    song_results,
+                    total_result,
+                    auto_event_note=auto_event_note,
+                    display_limit=overview_limit,
+                )
+                path = await self.renderer.render(
+                    "challenge_ranking.html",
+                    context,
+                    width=LIST_WIDTH,
+                    image_type="jpeg",
+                    quality=LIST_JPEG_QUALITY,
+                    scale=LIST_SCALE,
+                )
+            except Exception as exc:  # noqa: BLE001 - text fallback below
+                logger.warning("[bdon] challenge overview render failed: %s", type(exc).__name__)
+            else:
+                if isinstance(path, (str, Path)) and str(path).strip():
+                    yield event.image_result(str(path))
+                    return
+            # Compact plain-text fallback for overview
+            parts: list[str] = [f"活动 #{selected_event.id}《{selected_event.name}》挑战榜总览（每榜前 {overview_limit}）"]
+            for idx, (ch, payload, err) in enumerate(song_results):
+                ch_song = getattr(ch, "song", None)
+                ch_title = str(getattr(ch_song, "title", "") or f"challengeId {getattr(ch, 'id', '')}")
+                if payload is not None and err is None:
+                    rows = _parse_song_ranking_rows(payload)[:overview_limit]
+                    top_text = " / ".join(f"#{r['rank']} {r['score_label']}" for r in rows[:5]) or "暂无"
+                    parts.append(f"#{idx + 1} {ch_title}：{top_text}")
+            if total_payload is not None and total_err is None:
+                t_rows = _parse_song_ranking_rows(total_payload)[:overview_limit]
+                top_text = " / ".join(f"#{r['rank']} {r['score_label']}" for r in t_rows[:5]) or "暂无"
+                parts.append(f"总榜：{top_text}")
+            yield event.plain_result("\n".join(parts))
             return
 
         selected_ch = None
@@ -5983,58 +6135,55 @@ class BdonPlugin(Star):
             if not challenge_songs:
                 yield event.plain_result(f"活动 #{selected_event.id} 没有可用的挑战歌曲。")
                 return
-            song_query = " ".join(song_tokens).strip()
-            if not song_query:
-                selected_ch = challenge_songs[0]
-            else:
-                norm_q = unicodedata.normalize("NFKC", song_query).strip()
-                stripped_q = norm_q.lstrip("#＃")
-                if stripped_q.isdecimal():
-                    num = int(stripped_q)
-                    if 1 <= num <= len(challenge_songs) and (norm_q.startswith(("#", "＃")) or num <= 10):
-                        selected_ch = challenge_songs[num - 1]
-                    else:
-                        selected_ch = next(
-                            (
-                                ch
-                                for ch in challenge_songs
-                                if int(getattr(ch, "id", 0) or 0) == num
-                                or (getattr(ch, "song", None) is not None and int(ch.song.id) == num)
-                            ),
-                            None,
-                        )
-                if selected_ch is None:
-                    lowered_q = norm_q.lower()
-                    matches = [
-                        ch
-                        for ch in challenge_songs
-                        if getattr(ch, "song", None) is not None
-                        and (
-                            lowered_q in str(getattr(ch.song, "title", "") or "").lower()
-                            or any(lowered_q in str(alias).lower() for alias in (getattr(ch.song, "search_names", ()) or ()))
-                        )
-                    ]
-                    if len(matches) == 1:
-                        selected_ch = matches[0]
-                    elif len(matches) > 1:
-                        lines = [
-                            f"#{idx + 1} {ch.song.title}（musicID {ch.song.id}）"
-                            for idx, ch in enumerate(challenge_songs)
-                            if ch in matches and ch.song is not None
-                        ]
-                        yield event.plain_result("挑战曲匹配多首：\n" + "\n".join(lines))
-                        return
-                if selected_ch is None:
-                    lines = [
-                        f"#{idx + 1} {ch.song.title if ch.song is not None else f'challengeId {ch.id}'}"
-                        for idx, ch in enumerate(challenge_songs)
-                    ]
-                    yield event.plain_result(
-                        f"活动 #{selected_event.id} 没有匹配「{song_query}」的挑战曲。\n可选挑战曲：\n"
-                        + "\n".join(lines)
+            norm_q = unicodedata.normalize("NFKC", song_query).strip()
+            stripped_q = norm_q.lstrip("#＃")
+            if stripped_q.isdecimal():
+                num = int(stripped_q)
+                if 1 <= num <= len(challenge_songs) and (norm_q.startswith(("#", "＃")) or num <= 10):
+                    selected_ch = challenge_songs[num - 1]
+                else:
+                    selected_ch = next(
+                        (
+                            ch
+                            for ch in challenge_songs
+                            if int(getattr(ch, "id", 0) or 0) == num
+                            or (getattr(ch, "song", None) is not None and int(ch.song.id) == num)
+                        ),
+                        None,
                     )
+            if selected_ch is None:
+                lowered_q = norm_q.lower()
+                matches = [
+                    ch
+                    for ch in challenge_songs
+                    if getattr(ch, "song", None) is not None
+                    and (
+                        lowered_q in str(getattr(ch.song, "title", "") or "").lower()
+                        or any(lowered_q in str(alias).lower() for alias in (getattr(ch.song, "search_names", ()) or ()))
+                    )
+                ]
+                if len(matches) == 1:
+                    selected_ch = matches[0]
+                elif len(matches) > 1:
+                    lines = [
+                        f"#{idx + 1} {ch.song.title}（musicID {ch.song.id}）"
+                        for idx, ch in enumerate(challenge_songs)
+                        if ch in matches and ch.song is not None
+                    ]
+                    yield event.plain_result("挑战曲匹配多首：\n" + "\n".join(lines))
                     return
+            if selected_ch is None:
+                lines = [
+                    f"#{idx + 1} {ch.song.title if ch.song is not None else f'challengeId {ch.id}'}"
+                    for idx, ch in enumerate(challenge_songs)
+                ]
+                yield event.plain_result(
+                    f"活动 #{selected_event.id} 没有匹配「{song_query}」的挑战曲。\n可选挑战曲：\n"
+                    + "\n".join(lines)
+                )
+                return
 
+        detail_limit = explicit_limit or 20
         try:
             if want_total:
                 if not getattr(selected_event, "ranking_total_music", True):
@@ -6064,6 +6213,7 @@ class BdonPlugin(Star):
                     data,
                     is_total=want_total,
                     auto_event_note=auto_event_note,
+                    display_limit=detail_limit,
                 )
                 path = await self.renderer.render(
                     "challenge_ranking.html",
@@ -6737,10 +6887,12 @@ class BdonPlugin(Star):
         *,
         is_total: bool = False,
         auto_event_note: str = "",
+        display_limit: int = 20,
     ) -> dict[str, Any]:
         """Build the public Challenge Live song/total ranking context without player identity."""
+        cap = max(1, min(MAX_RANKS, int(display_limit or 20)))
         rows = _parse_song_ranking_rows(data)
-        visible = rows[:MAX_RANKS]
+        visible = rows[:cap]
         prefix = _display_prefix(region_prefix)
         event_id = int(getattr(event_obj, "id", 0) or 0)
         event_name = str(getattr(event_obj, "name", "") or f"活动 #{event_id}")
@@ -6755,6 +6907,7 @@ class BdonPlugin(Star):
             music_id = 0
             challenge_music_id = 0
             example_cmd = f"{prefix}挑战榜 {event_id} 总榜"
+            expand_cmd = f"{prefix}挑战榜 {event_id} 总榜 100"
         else:
             song_title = (
                 str(getattr(song_obj, "title", "") or "")
@@ -6771,6 +6924,11 @@ class BdonPlugin(Star):
             music_id = int(getattr(song_obj, "id", 0) or 0) if song_obj is not None else 0
             challenge_music_id = int(getattr(challenge_song, "id", 0) or 0) if challenge_song is not None else 0
             example_cmd = f"{prefix}挑战榜 {event_id}"
+            song_ord = next(
+                (i + 1 for i, c in enumerate(getattr(event_obj, "challenge_songs", []) or []) if int(getattr(c, "id", 0) or 0) == challenge_music_id),
+                1,
+            )
+            expand_cmd = f"{prefix}挑战榜 {event_id} #{song_ord} 100"
 
         challenge_songs = list(getattr(event_obj, "challenge_songs", []) or [])
         tabs: list[dict[str, Any]] = []
@@ -6808,6 +6966,7 @@ class BdonPlugin(Star):
         )
         context.update(
             {
+                "is_overview": False,
                 "event_id": event_id,
                 "event_name": event_name,
                 "board_title": board_title,
@@ -6821,14 +6980,177 @@ class BdonPlugin(Star):
                 "music_id": music_id,
                 "challenge_music_id": challenge_music_id,
                 "example_cmd": example_cmd,
+                "expand_cmd": expand_cmd,
                 "auto_event_note": auto_event_note,
                 "tabs": tabs,
                 "switch_hint": f"{prefix}挑战榜 {event_id} #2 / {prefix}挑战榜 {event_id} 总榜",
                 "has_power": any(row.get("total_power") is not None for row in visible),
                 "rows": visible,
                 "total": len(rows),
+                "display_limit": cap,
                 "top_score_label": f"{rows[0]['score']:,}" if rows else "暂无",
                 "overflow": len(rows) > len(visible),
+                "empty_reason": "",
+            }
+        )
+        return context
+
+    def _challenge_overview_context(
+        self,
+        region: str,
+        script: str,
+        region_prefix: str,
+        event_obj: Any,
+        song_results: list[tuple[Any, dict[str, Any] | None, Exception | None]],
+        total_result: tuple[dict[str, Any] | None, Exception | None],
+        *,
+        auto_event_note: str = "",
+        display_limit: int = 10,
+    ) -> dict[str, Any]:
+        """Build a 4-panel overview (challenge songs + total ranking) in one 1080px image."""
+        cap = max(1, min(MAX_RANKS, int(display_limit or 10)))
+        prefix = _display_prefix(region_prefix)
+        event_id = int(getattr(event_obj, "id", 0) or 0)
+        event_name = str(getattr(event_obj, "name", "") or f"活动 #{event_id}")
+        banner_url = str(getattr(event_obj, "banner_url", "") or getattr(event_obj, "logo_url", "") or "")
+        banner_fallback = str(getattr(event_obj, "banner_fallback", "") or getattr(event_obj, "logo_fallback", "") or "")
+
+        panels: list[dict[str, Any]] = []
+        for idx, (ch, payload, err) in enumerate(song_results):
+            ch_song = getattr(ch, "song", None)
+            title = str(getattr(ch_song, "title", "") or f"挑战曲 #{idx + 1}")
+            band_name = str(getattr(ch_song, "band_name", "") or "") if ch_song is not None else ""
+            band_color = str(getattr(ch_song, "band_color", "") or "") if ch_song is not None else ""
+            cover_url = str(getattr(ch_song, "jacket_url", "") or "") if ch_song is not None else ""
+            cover_fallback = str(getattr(ch_song, "jacket_fallback", "") or "") if ch_song is not None else ""
+            if err is not None or payload is None:
+                err_msg = "暂未开放或读取失败" if isinstance(err, CloudError) else "未开启"
+                panels.append(
+                    {
+                        "kind": "song",
+                        "ord": f"#{idx + 1}",
+                        "title": title,
+                        "band_name": band_name,
+                        "band_color": band_color or "#4C9DF0",
+                        "cover_url": cover_url,
+                        "cover_fallback": cover_fallback,
+                        "rows": [],
+                        "total": 0,
+                        "has_power": False,
+                        "top_score_label": "暂无",
+                        "error_text": err_msg,
+                        "detail_cmd": f"{prefix}挑战榜 {event_id} #{idx + 1}",
+                    }
+                )
+                continue
+            rows = _parse_song_ranking_rows(payload)
+            visible = rows[:cap]
+            panels.append(
+                {
+                    "kind": "song",
+                    "ord": f"#{idx + 1}",
+                    "title": title,
+                    "band_name": band_name,
+                    "band_color": band_color or "#4C9DF0",
+                    "cover_url": cover_url,
+                    "cover_fallback": cover_fallback,
+                    "rows": visible,
+                    "total": len(rows),
+                    "has_power": any(r.get("total_power") is not None for r in visible),
+                    "top_score_label": f"{rows[0]['score']:,}" if rows else "暂无",
+                    "error_text": "" if rows else "暂无上榜记录",
+                    "detail_cmd": f"{prefix}挑战榜 {event_id} #{idx + 1}",
+                }
+            )
+
+        total_payload, total_err = total_result
+        total_enabled = bool(getattr(event_obj, "ranking_total_music", True))
+        if total_enabled:
+            if total_err is None and total_payload is not None:
+                t_rows = _parse_song_ranking_rows(total_payload)
+                t_visible = t_rows[:cap]
+                panels.append(
+                    {
+                        "kind": "total",
+                        "ord": "总榜",
+                        "title": "挑战合计总榜",
+                        "band_name": "全曲总分",
+                        "band_color": KIND_ACCENTS["challenge_ranking"],
+                        "cover_url": "",
+                        "cover_fallback": "",
+                        "rows": t_visible,
+                        "total": len(t_rows),
+                        "has_power": any(r.get("total_power") is not None for r in t_visible),
+                        "top_score_label": f"{t_rows[0]['score']:,}" if t_rows else "暂无",
+                        "error_text": "" if t_rows else "暂无上榜记录",
+                        "detail_cmd": f"{prefix}挑战榜 {event_id} 总榜",
+                    }
+                )
+            else:
+                if region == "jp":
+                    t_err_text = "日服（1.0.3）暂不支持挑战总榜"
+                elif isinstance(total_err, CloudError) and total_err.status in {404, 502}:
+                    t_err_text = "总榜待 Open Platform PR #7 合入上线"
+                else:
+                    t_err_text = "总榜暂未返回数据"
+                panels.append(
+                    {
+                        "kind": "total",
+                        "ord": "总榜",
+                        "title": "挑战合计总榜",
+                        "band_name": "全曲总分",
+                        "band_color": KIND_ACCENTS["challenge_ranking"],
+                        "cover_url": "",
+                        "cover_fallback": "",
+                        "rows": [],
+                        "total": 0,
+                        "has_power": False,
+                        "top_score_label": "暂无",
+                        "error_text": t_err_text,
+                        "detail_cmd": f"{prefix}挑战榜 {event_id} 总榜",
+                    }
+                )
+
+        status_label = ""
+        status_fn = getattr(event_obj, "status_at", None)
+        if callable(status_fn):
+            status_label = {"upcoming": "即将开始", "ongoing": "进行中", "ended": "已结束"}.get(status_fn(), "")
+
+        context = self._base_context(
+            region,
+            script,
+            region_prefix,
+            f"挑战榜总览 · {event_name}",
+            KIND_ACCENTS["challenge_ranking"],
+            page_width=LIST_WIDTH,
+        )
+        context.update(
+            {
+                "is_overview": True,
+                "event_id": event_id,
+                "event_name": event_name,
+                "board_title": f"{event_name} · 挑战榜总览",
+                "is_total": False,
+                "cover_url": banner_url,
+                "cover_fallback": banner_fallback,
+                "cover_alt": event_name,
+                "band_name": f"{len(song_results)} 曲 + 总榜" if total_enabled else f"{len(song_results)} 首挑战曲",
+                "band_color": KIND_ACCENTS["challenge_ranking"],
+                "event_status_label": status_label,
+                "music_id": 0,
+                "challenge_music_id": 0,
+                "example_cmd": f"{prefix}挑战榜 {event_id}",
+                "expand_cmd": f"{prefix}挑战榜 {event_id} 分图",
+                "auto_event_note": auto_event_note,
+                "tabs": [],
+                "panels": panels,
+                "display_limit": cap,
+                "switch_hint": f"{prefix}挑战榜 {event_id} #1（单榜前 20）/ {prefix}挑战榜 {event_id} 分图",
+                "rows": [],
+                "total": sum(p["total"] for p in panels),
+                "has_power": False,
+                "top_score_label": "",
+                "overflow": False,
                 "empty_reason": "",
             }
         )

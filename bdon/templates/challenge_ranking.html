@@ -23,6 +23,83 @@
     color:var(--text);
   }
   .ch-pill.active .ch-ord{color:color-mix(in srgb, var(--band, #E05A7A) 85%, #17181a)}
+
+  /* 2x2 overview grid */
+  .ch-grid{
+    display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;
+  }
+  .ch-panel{
+    background:var(--surface);border:1px solid var(--outline);border-radius:var(--radius-lg);
+    overflow:hidden;box-shadow:var(--shadow-soft);display:flex;flex-direction:column;
+    min-width:0;
+  }
+  .ch-panel-head{
+    display:flex;align-items:center;gap:10px;padding:11px 14px;
+    background:linear-gradient(120deg, color-mix(in srgb, var(--pcol, #4C9DF0) 14%, #ffffff) 0%, #ffffff 72%);
+    border-bottom:1px solid var(--outline);position:relative;
+  }
+  .ch-panel-head::before{
+    content:"";position:absolute;left:0;top:0;bottom:0;width:4px;background:var(--pcol, #4C9DF0);
+  }
+  .ch-panel-cover{
+    width:46px;height:46px;flex:0 0 46px;border-radius:9px;overflow:hidden;
+    background:var(--surface-2);border:1px solid var(--outline);
+    display:grid;place-items:center;font-size:20px;color:var(--faint);margin-left:2px;
+  }
+  .ch-panel-cover img{width:100%;height:100%;object-fit:cover;display:block}
+  .ch-panel-meta{min-width:0;flex:1}
+  .ch-panel-kicker{
+    display:flex;align-items:center;gap:6px;font-size:13px;font-weight:700;color:var(--muted);
+  }
+  .ch-panel-ord{
+    display:inline-flex;align-items:center;padding:1px 7px;border-radius:999px;
+    background:color-mix(in srgb, var(--pcol, #4C9DF0) 16%, #ffffff);
+    color:color-mix(in srgb, var(--pcol, #4C9DF0) 85%, #17181a);
+    font-size:12.5px;font-weight:800;
+  }
+  .ch-panel-title{
+    font-size:18px;font-weight:800;color:var(--text);line-height:1.22;margin-top:2px;
+    white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
+  }
+  .ch-panel-stat{flex:0 0 auto;text-align:right}
+  .ch-panel-top{
+    font-size:18px;font-weight:800;color:var(--text);font-variant-numeric:tabular-nums;line-height:1.15;
+  }
+  .ch-panel-count{font-size:12.5px;color:var(--faint);margin-top:2px}
+  .ch-mini-head,.ch-mini-row{
+    display:grid;grid-template-columns:64px minmax(0,1.25fr) minmax(0,.9fr) 82px;
+    align-items:center;gap:6px;padding:6px 12px;
+  }
+  .ch-mini-head{
+    background:var(--surface-2);border-bottom:1px solid var(--outline);
+    font-size:13px;font-weight:600;color:var(--faint);
+  }
+  .ch-mini-row{
+    border-bottom:1px solid var(--outline-soft);font-size:15.5px;font-variant-numeric:tabular-nums;
+  }
+  .ch-mini-row:nth-child(even){background:var(--surface-low)}
+  .ch-mini-row:last-child{border-bottom:0}
+  .ch-mini-rank{
+    display:inline-flex;align-items:center;justify-content:center;
+    min-width:48px;padding:2px 8px;border-radius:6px;
+    background:var(--surface-3);color:var(--text);font-size:13.5px;font-weight:700;
+  }
+  .ch-mini-row.medal-1 .ch-mini-rank{background:#fef3c7;color:#b45309;box-shadow:inset 0 0 0 1px #fcd34d}
+  .ch-mini-row.medal-2 .ch-mini-rank{background:#f1f5f9;color:#475569;box-shadow:inset 0 0 0 1px #cbd5e1}
+  .ch-mini-row.medal-3 .ch-mini-rank{background:#ffedd5;color:#9a3412;box-shadow:inset 0 0 0 1px #fdba74}
+  .ch-mini-score{font-weight:700;color:var(--text);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .ch-mini-diff{font-size:13.5px;font-weight:600;color:var(--muted);white-space:nowrap}
+  .ch-mini-power{font-size:13.5px;font-weight:600;color:var(--muted);text-align:right;white-space:nowrap}
+  .ch-panel-empty{
+    flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;
+    padding:28px 16px;text-align:center;color:var(--muted);font-size:15px;line-height:1.55;
+  }
+  .ch-panel-foot{
+    margin-top:auto;padding:6px 12px;border-top:1px solid var(--outline-soft);
+    background:var(--surface-low);font-size:12.5px;color:var(--faint);
+    display:flex;justify-content:space-between;align-items:center;
+  }
+  .ch-panel-foot b{color:var(--muted);font-weight:600}
 </style>
 {% endblock %}
 {% block content %}
@@ -33,7 +110,7 @@
   </div>
   <div class="pr-hero-main">
     <div class="pr-kicker">
-      <span>{{ "挑战总榜" if is_total else "挑战歌曲榜" }}</span>
+      <span>{{ "挑战榜总览" if is_overview else ("挑战总榜" if is_total else "挑战歌曲榜") }}</span>
       <span class="pr-band-pill">活动 #{{ event_id }}</span>
       {% if band_name %}<span class="pr-band-pill">{{ band_name }}</span>{% endif %}
       {% if event_status_label %}<span class="pr-band-pill">{{ event_status_label }}</span>{% endif %}
@@ -41,20 +118,78 @@
     <h1 class="pr-title">{{ board_title }}</h1>
     <div class="pr-sub">
       {{ region.label }} · {{ event_name }}
-      {% if challenge_music_id %} · challengeId {{ challenge_music_id }}{% endif %}
-      {% if music_id %} · musicID {{ music_id }}{% endif %}
+      {% if is_overview %} · 每榜展示前 {{ display_limit }} 名 · 玩家身份已隐藏{% endif %}
+      {% if not is_overview and challenge_music_id %} · challengeId {{ challenge_music_id }}{% endif %}
+      {% if not is_overview and music_id %} · musicID {{ music_id }}{% endif %}
     </div>
   </div>
   <div class="pr-hero-side">
+    {% if is_overview %}
+    <div class="pr-top-k">多榜合览</div>
+    <div class="pr-top-v" style="font-size:26px">{{ panels | length }} 榜 · Top {{ display_limit }}</div>
+    <div class="pr-top-sub">分图查看 <b>{{ expand_cmd }}</b></div>
+    {% else %}
     <div class="pr-top-k">榜首最高分</div>
     <div class="pr-top-v">{{ top_score_label }}</div>
-    <div class="pr-top-sub">共 {{ total }} 条上榜 · <b>{{ example_cmd }}</b></div>
+    <div class="pr-top-sub">展示前 {{ rows | length }} / {{ total }} 条 · <b>{{ example_cmd }}</b></div>
+    {% endif %}
   </div>
 </div>
 
 {% if auto_event_note %}
 <div class="notice info" style="margin:0 0 12px">{{ auto_event_note }}</div>
 {% endif %}
+
+{% if is_overview %}
+<div class="ch-grid">
+  {% for panel in panels %}
+  <section class="ch-panel" style="--pcol:{{ panel.band_color or '#4C9DF0' }}">
+    <div class="ch-panel-head">
+      <div class="ch-panel-cover">
+        {% if panel.cover_url %}{{ img(panel.cover_url, panel.cover_fallback, panel.title, '') }}{% else %}★{% endif %}
+      </div>
+      <div class="ch-panel-meta">
+        <div class="ch-panel-kicker">
+          <span class="ch-panel-ord">{{ panel.ord }}</span>
+          {% if panel.band_name %}<span>{{ panel.band_name }}</span>{% endif %}
+        </div>
+        <div class="ch-panel-title">{{ panel.title }}</div>
+      </div>
+      <div class="ch-panel-stat">
+        <div class="ch-panel-top">{{ panel.top_score_label }}</div>
+        <div class="ch-panel-count">{% if panel.total %}{{ panel.total }} 人在榜{% else %}暂无{% endif %}</div>
+      </div>
+    </div>
+    {% if panel.rows %}
+    <div class="ch-mini-head">
+      <span>名次</span>
+      <span>分数</span>
+      <span>距第 1 名</span>
+      <span style="text-align:right">综合力</span>
+    </div>
+    {% for row in panel.rows %}
+    <div class="ch-mini-row{% if row.rank <= 3 %} medal-{{ row.rank }}{% endif %}">
+      <span><span class="ch-mini-rank">#{{ row.rank }}</span></span>
+      <span class="ch-mini-score">{{ row.score_label }}</span>
+      <span class="ch-mini-diff">{% if row.gap_top_label %}{{ row.gap_top_label }}{% else %}—{% endif %}</span>
+      <span class="ch-mini-power">{% if row.total_power_label %}{{ row.total_power_label }}{% else %}—{% endif %}</span>
+    </div>
+    {% endfor %}
+    <div class="ch-panel-foot">
+      <span>单榜详情：<b>{{ panel.detail_cmd }}</b></span>
+      <span>前 {{ panel.rows | length }} 名</span>
+    </div>
+    {% else %}
+    <div class="ch-panel-empty">
+      <div>{{ panel.error_text or "暂无上榜数据" }}</div>
+    </div>
+    {% endif %}
+  </section>
+  {% endfor %}
+</div>
+<div class="pr-note"><b>说明</b>：按分数降序显示，同分并列；玩家姓名与资料 ID 已隐藏。可用「{{ switch_hint }}」查看单榜前 20 / 全部或拆成独立大图。</div>
+
+{% else %}
 
 {% if tabs %}
 <div class="ch-strip">
@@ -70,7 +205,7 @@
 <div class="rank-summary">
   <div class="sum-cell"><div class="k">最高分</div><div class="v">{{ top_score_label }}</div></div>
   <div class="sum-cell"><div class="k">上榜人数</div><div class="v">{{ total }} 人</div></div>
-  <div class="sum-cell"><div class="k">展示条数</div><div class="v">{{ rows | length }} 条</div></div>
+  <div class="sum-cell"><div class="k">展示条数</div><div class="v">前 {{ rows | length }} 名</div></div>
   <div class="sum-cell"><div class="k">玩家身份</div><div class="v">已隐藏</div></div>
 </div>
 
@@ -99,13 +234,14 @@
 <div class="empty">
   <div class="empty-icon">★</div>
   <div class="empty-title">暂无排位数据</div>
-  <div class="empty-text">{{ empty_reason or "当前挑战榜暂无公开上榜记录（活动已结束时实时网关可能已不再保留该榜）。" }}</div>
+  <div class="empty-text">{{ empty_reason or "当前挑战榜暂无公开上榜记录。" }}</div>
 </div>
 {% endif %}
 
 {% if overflow %}
-<div class="overflow-note">结果过多：共 <b>{{ total }}</b> 条，图片仅展示前 <b>{{ rows | length }}</b> 条。</div>
+<div class="overflow-note">当前仅展示前 <b>{{ rows | length }}</b> 名（共 <b>{{ total }}</b> 人上榜）；可用「<b>{{ expand_cmd }}</b>」查看最多 100 名。</div>
 {% endif %}
 <div class="pr-note"><b>说明</b>：按分数降序显示，同分共享较好名次；玩家姓名与资料 ID 不在此页展示。可用「{{ switch_hint }}」切换其他曲目或总榜。</div>
+{% endif %}
 </div>
 {% endblock %}
