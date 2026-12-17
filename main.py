@@ -13,7 +13,7 @@ import unicodedata
 import uuid
 from collections import OrderedDict
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote, urlparse
@@ -207,6 +207,8 @@ KIND_ACCENTS = {
     "song_progress": "#3E53A8",
     "help": "#4C9DF0",
     "ranking": "#D9A441",
+    "ranking_speed": "#D97706",
+    "ranking_daily": "#0891B2",
     "song_ranking": "#4C9DF0",
     "arena_ranking": "#D9A441",
     "personal_ranking": "#D9A441",
@@ -373,28 +375,38 @@ def _parse_song_ranking_rows(data: dict[str, Any]) -> list[dict[str, Any]]:
         players = []
     if not isinstance(players, list):
         raise CloudError("ournotes-cloud 返回了无法识别的歌曲排位格式", code="protocol")
-    scored: list[tuple[int, int]] = []
+    scored: list[tuple[int, int, int | None]] = []
     for index, player in enumerate(players):
         if not isinstance(player, dict):
             raise CloudError("ournotes-cloud 返回了无法识别的歌曲排位记录", code="protocol")
         score = _ranking_int(player.get("score"))
-        scored.append((score if score is not None else 0, index))
+        deck = player.get("highScoreDeck")
+        total_power = _ranking_int(deck.get("totalPower")) if isinstance(deck, dict) else None
+        if total_power is not None and total_power <= 0:
+            total_power = None
+        scored.append((score if score is not None else 0, index, total_power))
     scored.sort(key=lambda item: (-item[0], item[1]))
     counts: dict[int, int] = {}
-    for score, _ in scored:
+    for score, _, _ in scored:
         counts[score] = counts.get(score, 0) + 1
+    top_score = scored[0][0] if scored else None
     rows: list[dict[str, Any]] = []
     rank = 0
     previous_score: int | None = None
-    for position, (score, _) in enumerate(scored):
+    for position, (score, _, total_power) in enumerate(scored):
         if position == 0 or score != previous_score:
             rank = position + 1
         previous_score = score
+        gap_top = (score - top_score) if top_score is not None and position > 0 else None
         rows.append(
             {
                 "rank": rank,
                 "score": score,
                 "score_label": f"{score:,}",
+                "gap_top": gap_top,
+                "gap_top_label": f"{gap_top:,}" if gap_top is not None and gap_top < 0 else "",
+                "total_power": total_power,
+                "total_power_label": f"{total_power:,}" if total_power is not None else "",
                 "tied": counts[score] > 1,
                 "top": rank <= 3,
             }
@@ -433,7 +445,9 @@ def _parse_arena_ranking_rows(data: dict[str, Any]) -> list[dict[str, Any]]:
     if not isinstance(raw_rows, list):
         raise CloudError("ournotes-cloud 返回了无法识别的激奏舞台排行格式", code="protocol")
     rows: list[dict[str, Any]] = []
-    for raw_row in raw_rows:
+    first_point: int | None = None
+    prev_point: int | None = None
+    for idx, raw_row in enumerate(raw_rows):
         if not isinstance(raw_row, dict):
             raise CloudError("ournotes-cloud 返回了无法识别的激奏舞台排行记录", code="protocol")
         rank = _public_rank_value(raw_row.get("rank"))
@@ -441,11 +455,25 @@ def _parse_arena_ranking_rows(data: dict[str, Any]) -> list[dict[str, Any]]:
             raise CloudError("ournotes-cloud 返回的激奏舞台排行缺少 rank", code="protocol")
         point = _public_rank_value(0 if raw_row.get("point") is None else raw_row.get("point"))
         rank_number = _ranking_int(rank)
+        point_num = _ranking_int(point)
+        if idx == 0:
+            first_point = point_num
+        gap_prev_label = ""
+        if idx > 0 and point_num is not None and prev_point is not None:
+            diff_prev = point_num - prev_point
+            gap_prev_label = f"{diff_prev:+,}" if diff_prev != 0 else "0"
+        gap_top_label = ""
+        if idx > 0 and point_num is not None and first_point is not None:
+            diff_top = point_num - first_point
+            gap_top_label = f"{diff_top:+,}" if diff_top != 0 else "0"
+        prev_point = point_num
         rows.append(
             {
                 "rank": rank,
                 "point": point,
                 "point_label": _format_public_int_label(point),
+                "gap_prev_label": gap_prev_label,
+                "gap_top_label": gap_top_label,
                 "top": rank_number is not None and 0 < rank_number <= 3,
             }
         )
@@ -588,12 +616,17 @@ def _parse_personal_ranking_args(tokens: list[str], region: str) -> PersonalRank
     The leading region token is handled by the caller so it can also choose the
     render script. A short bare number is a season when the target is already
     known; a number that is a valid profile id for the region is a target.
+    Omitting the ``激奏`` keyword defaults to Arena mode.
     """
     if not tokens:
-        raise ValueError("用法：查排行 [区服] 激奏 [我|uN|资料ID] [乐队名|bandId=N] [S赛季]")
+        return PersonalRankingArgs("self", None, None, None, None)
     mode = unicodedata.normalize("NFKC", tokens[0]).strip().lower()
-    if mode not in {"激奏", "激奏舞台", "arena", "gekisou"}:
+    if mode in {"激奏", "激奏舞台", "arena", "gekisou"}:
+        index = 1
+    elif mode in {"歌曲", "活动", "活動", "song", "music", "event"}:
         raise ValueError("目前支持「激奏」模式，例如：查排行 tw 激奏 我。")
+    else:
+        index = 0
     target_kind: str | None = None
     slot: int | None = None
     profile_id: str | None = None
@@ -601,7 +634,6 @@ def _parse_personal_ranking_args(tokens: list[str], region: str) -> PersonalRank
     band_query: str | None = None
     band_parts: list[str] = []
     explicit_band = False
-    index = 1
     while index < len(tokens):
         token = unicodedata.normalize("NFKC", tokens[index]).strip()
         lowered = token.lower()
@@ -737,25 +769,53 @@ def _parse_personal_ranking_response(
         rank_exp = _ranking_int(profile.get("rankExp")) or 0
         deck = raw_row.get("deck")
         deck = deck if isinstance(deck, dict) else {}
+        total_power = _ranking_int(deck.get("totalPower"))
+        total_power_label = f"{total_power:,}" if total_power is not None and total_power > 0 else ""
+        raw_cards = deck.get("cards") if isinstance(deck.get("cards"), list) else []
+        card_entries: list[tuple[int, int]] = []
+        for idx, slot_item in enumerate(raw_cards):
+            if not isinstance(slot_item, dict):
+                continue
+            member_ref = slot_item.get("memberCard")
+            if not isinstance(member_ref, dict):
+                continue
+            cid = _ranking_int(member_ref.get("cardId"))
+            if cid is not None and cid > 0:
+                slot_idx = _ranking_int(slot_item.get("slot"))
+                card_entries.append((slot_idx if slot_idx is not None else idx, cid))
+        card_entries.sort(key=lambda item: item[0])
+        card_ids = [cid for _, cid in card_entries[:5]]
         gap: int | None = None
         if previous_point is not None:
             gap = previous_point - row_point
         previous_point = row_point
+        is_self = bool(raw_row.get("isSelf")) or row_profile_id == profile_id
+        diff_self = row_point - point
+        diff_self_label = ""
+        if not is_self and diff_self != 0:
+            diff_self_label = f"{diff_self:+,}"
         rows.append(
             {
                 "rank": row_rank,
                 "rank_label": f"#{row_rank}",
+                "tied": bool(raw_row.get("tied")),
                 "point": row_point,
                 "point_label": _format_public_int_label(str(row_point)),
                 "gap": gap,
-                "gap_label": "" if gap is None else f"-{gap}",
-                "is_self": bool(raw_row.get("isSelf")) or row_profile_id == profile_id,
+                "gap_label": "" if gap is None else f"-{gap:,}",
+                "diff_self": diff_self,
+                "diff_self_label": diff_self_label,
+                "is_self": is_self,
                 "profile_id": row_profile_id,
                 "name": name,
                 "rank_exp": rank_exp,
                 "player_rank": None,
                 "favorite_card_id": favorite_id,
                 "deck_name": str(deck.get("name") or "").strip(),
+                "total_power": total_power,
+                "total_power_label": total_power_label,
+                "deck_card_ids": card_ids,
+                "deck_cards": [],
                 "top": 0 < row_rank <= 3,
             }
         )
@@ -894,6 +954,42 @@ def _nice_ceil(value: float) -> float:
     return 10.0 * base
 
 
+def _nice_floor(value: float) -> float:
+    if value <= 0 or not math.isfinite(value):
+        return 0.0
+    exp = math.floor(math.log10(value))
+    base = 10.0 ** exp
+    frac = value / base
+    for mult in (10.0, 8.0, 6.0, 5.0, 4.0, 3.0, 2.5, 2.0, 1.5, 1.2, 1.0):
+        if frac >= mult - 1e-9:
+            return mult * base
+    return 0.0
+
+
+def _compute_night_bands(lo_t: float, hi_t: float, tz_name: str) -> list[tuple[float, float]]:
+    """Return clipped local 00:00-06:00 Unix intervals for day/night chart shading."""
+    span = hi_t - lo_t
+    if span <= 0 or span > 14 * 86400:
+        return []
+    try:
+        tz = ZoneInfo(tz_name)
+    except Exception:  # noqa: BLE001
+        return []
+    start_dt = datetime.fromtimestamp(lo_t, tz=timezone.utc).astimezone(tz)
+    day_cursor = datetime(start_dt.year, start_dt.month, start_dt.day, 0, 0, 0, tzinfo=tz) - timedelta(days=1)
+    bands: list[tuple[float, float]] = []
+    for _ in range(16):
+        n0 = day_cursor.timestamp()
+        n1 = (day_cursor + timedelta(hours=6)).timestamp()
+        if n0 >= hi_t:
+            break
+        c0, c1 = max(lo_t, n0), min(hi_t, n1)
+        if c1 > c0:
+            bands.append((c0, c1))
+        day_cursor += timedelta(days=1)
+    return bands
+
+
 def _monotone_cubic_svg_path(pts: list[tuple[float, float]]) -> str:
     """Build a Fritsch-Carlson monotone cubic Bezier SVG path (zero overshoot)."""
     n = len(pts)
@@ -994,8 +1090,13 @@ def _render_smooth_svg_chart(
     v_min = min(all_vals)
     v_max = max(all_vals)
     if v_min >= 0:
-        y_min = 0.0
-        y_max = _nice_ceil(max(v_max * 1.08, 10.0))
+        if v_min > 0 and v_max > v_min and (v_max - v_min) < v_max * 0.45:
+            pad_span = max((v_max - v_min) * 0.14, v_max * 0.02)
+            y_min = _nice_floor(max(0.0, v_min - pad_span))
+            y_max = _nice_ceil(v_max + pad_span)
+        else:
+            y_min = 0.0
+            y_max = _nice_ceil(max(v_max * 1.08, 10.0))
     else:
         y_min = -_nice_ceil(max(abs(v_min) * 1.08, 10.0))
         y_max = _nice_ceil(max(v_max * 1.08, 10.0)) if v_max > 0 else 0.0
@@ -1030,6 +1131,12 @@ def _render_smooth_svg_chart(
                 "label": _format_axis_time(tv, tz_name, include_date=multi_day or i in (0, 4)),
             }
         )
+
+    night_rects = []
+    for n0, n1 in _compute_night_bands(lo_t, hi_t, tz_name):
+        x0, x1 = to_x(n0), to_x(n1)
+        if x1 - x0 >= 3.0:
+            night_rects.append({"x": round(x0, 1), "w": round(x1 - x0, 1)})
 
     gap_rects = []
     for g0, g1 in gaps:
@@ -1092,6 +1199,7 @@ def _render_smooth_svg_chart(
         "pad_r": pad_r,
         "pad_t": pad_t,
         "plot_h": plot_h,
+        "night_bands": night_rects,
         "gaps": gap_rects,
         "y_ticks": y_ticks,
         "x_ticks": x_ticks,
@@ -1145,21 +1253,31 @@ def _build_ranking_history_view(
     score_series: list[tuple[int, str, list[tuple[float, int]]]] = []
     speed_series: list[tuple[int, str, list[tuple[float, int]]]] = []
     summary_rows: list[dict[str, Any]] = []
+    summary_by_rank: dict[int, dict[str, Any]] = {}
 
     for rank, pts in parsed_by_rank[:LIST_ITEM_LIMIT]:
         color = color_map.get(rank, "")
-        spd_pts = [
-            (t1, round((s1 - s0) * 3600 / (t1 - t0)))
-            for (t0, s0), (t1, s1) in zip(pts, pts[1:])
-            if t1 > t0
-        ]
+        intervals = sorted(t1 - t0 for (t0, _), (t1, _) in zip(pts, pts[1:]) if t1 > t0)
+        med_dt = intervals[len(intervals) // 2] if len(intervals) >= 3 else 0.0
+        split_threshold = max(med_dt * 3.5, 7200.0) if med_dt > 0 else 0.0
+        spd_pts: list[tuple[float, int]] = []
+        for (t0, s0), (t1, s1) in zip(pts, pts[1:]):
+            if t1 <= t0:
+                continue
+            crosses_gap = any(g0 < t1 and g1 > t0 and (g1 - g0) > max(med_dt * 1.5, 3600.0) for g0, g1 in gaps)
+            too_wide = split_threshold > 0 and (t1 - t0) > split_threshold
+            if crosses_gap or too_wide:
+                continue
+            spd_pts.append((t1, round((s1 - s0) * 3600 / (t1 - t0))))
         if rank in color_map:
             score_series.append((rank, color, pts))
             if spd_pts:
                 speed_series.append((rank, color, spd_pts))
 
         if not pts:
-            summary_rows.append({"rank": rank, "color": color, "missing": True, "point_count": 0})
+            row_info = {"rank": rank, "color": color, "missing": True, "point_count": 0}
+            summary_rows.append(row_info)
+            summary_by_rank[rank] = row_info
             continue
         start_score = pts[0][1]
         end_score = pts[-1][1]
@@ -1167,22 +1285,22 @@ def _build_ranking_history_view(
         total_dt = pts[-1][0] - pts[0][0]
         avg_speed = round(change * 3600 / total_dt) if total_dt > 0 else None
         latest_speed = spd_pts[-1][1] if spd_pts else None
-        summary_rows.append(
-            {
-                "rank": rank,
-                "color": color,
-                "missing": False,
-                "point_count": len(pts),
-                "start_score": start_score,
-                "end_score": end_score,
-                "change": change,
-                "change_label": f"{change:+,}",
-                "avg_speed": avg_speed,
-                "avg_speed_label": f"{avg_speed:+,}/h" if avg_speed is not None else "",
-                "latest_speed": latest_speed,
-                "latest_speed_label": f"{latest_speed:+,}/h" if latest_speed is not None else "",
-            }
-        )
+        row_info = {
+            "rank": rank,
+            "color": color,
+            "missing": False,
+            "point_count": len(pts),
+            "start_score": start_score,
+            "end_score": end_score,
+            "change": change,
+            "change_label": f"{'+' if change > 0 else ''}{_format_compact_metric(float(change))}",
+            "avg_speed": avg_speed,
+            "avg_speed_label": f"{_format_compact_metric(float(avg_speed))}/h" if avg_speed is not None else "",
+            "latest_speed": latest_speed,
+            "latest_speed_label": f"{_format_compact_metric(float(latest_speed))}/h" if latest_speed is not None else "",
+        }
+        summary_rows.append(row_info)
+        summary_by_rank[rank] = row_info
 
     step_label = _HISTORY_STEP_LABELS.get(step, step)
     score_chart = _render_smooth_svg_chart(
@@ -1203,11 +1321,17 @@ def _build_ranking_history_view(
         t_min,
         t_max,
         title="时速 / 增量走势",
-        subtitle="按间隔折算每小时增量 (pt/h)",
+        subtitle="每小时增量 (pt/h)",
         empty_text="需要至少 2 个采样点才可计算时速变化曲线",
         height=speed_height,
         unit_suffix="/h",
     )
+    for chart in (score_chart, speed_chart):
+        is_speed_chart = chart is speed_chart
+        for curve in chart.get("curves", []):
+            info = summary_by_rank.get(curve["rank"], {})
+            curve["change_label"] = "" if is_speed_chart else info.get("change_label", "")
+            curve["avg_speed_label"] = info.get("avg_speed_label", "")
 
     span_label = ""
     if t_min > 0 and t_max > 0:
@@ -1798,7 +1922,7 @@ class BdonPlugin(Star):
                 yield result
             return
 
-        if kind in {"ranking", "song_ranking", "arena_ranking", "personal_ranking", "announcements", "event_deck"}:
+        if kind in {"ranking", "ranking_speed", "ranking_daily", "song_ranking", "arena_ranking", "personal_ranking", "announcements", "event_deck"}:
             async for result in self._handle_cloud_query(
                 event, region, region_prefix, kind, args, script=script
             ):
@@ -5394,17 +5518,37 @@ class BdonPlugin(Star):
         self, region: str, script: str, token: str, prefix: str
     ) -> tuple[str, str | None]:
         """Return a positive ID or a useful error, without loading data for IDs."""
+        event_id_raw, error, _ = await self._resolve_event_arg_with_meta(
+            region, script, token, prefix
+        )
+        return event_id_raw, error
+
+    async def _resolve_event_arg_with_meta(
+        self, region: str, script: str, token: str, prefix: str
+    ) -> tuple[str, str | None, Any]:
+        """Return ``(event_id_str, error, event_meta)`` with at most one calendar load."""
         if parse_event_selector(token) is None:
             event_id = parse_event_id(token)
             if event_id is None:
-                return "", "活动 ID 必须是正整数，也可用当期/上期/下期。"
-            return str(event_id), None
+                return "", "活动 ID 必须是正整数，也可用当期/上期/下期。", None
+            cached_ds = None
+            datasets = getattr(self.manager, "_datasets", None)
+            if isinstance(datasets, dict):
+                entry = datasets.get((region, script))
+                cached_ds = entry[0] if isinstance(entry, tuple) and entry else entry
+            event_meta = None
+            if cached_ds is not None:
+                event_meta = next(
+                    (item for item in getattr(cached_ds, "events", []) if getattr(item, "id", None) == event_id),
+                    None,
+                )
+            return str(event_id), None, event_meta
         try:
             calendar = await self._load_event_calendar(region, script)
             selected = resolve_event_selector(calendar, token, timezone_name=REGIONS[region].timezone)
         except EventSelectorError as exc:
-            return "", self._event_selector_hint(exc, prefix)
-        return str(selected.id), None
+            return "", self._event_selector_hint(exc, prefix), None
+        return str(selected.id), None, selected
 
     async def _handle_song_ranking(
         self,
@@ -5476,7 +5620,7 @@ class BdonPlugin(Star):
             data = await cloud.music_ranking(region, numeric_id)
             try:
                 context = self._song_ranking_context(
-                    region, script, region_prefix, song_title, numeric_id, data
+                    region, script, region_prefix, song_title, numeric_id, data, song=song
                 )
                 path = await self.renderer.render(
                     "song_ranking.html",
@@ -5562,6 +5706,34 @@ class BdonPlugin(Star):
                 return
 
         try:
+            band_name = ""
+            band_color = ""
+            season_window = None
+            if hasattr(self.manager, "has_required_data") and self.manager.has_required_data(region):
+                try:
+                    if dataset is None:
+                        dataset = await self.manager.get_dataset(region, script)
+                    if band_id is not None and band_id > 0:
+                        band_obj = getattr(dataset, "bands", {}).get(band_id)
+                        if band_obj is not None:
+                            band_name = str(getattr(band_obj, "name", "") or "").strip()
+                            band_color = str(getattr(band_obj, "color", "") or "").strip()
+                except Exception:  # noqa: BLE001 - optional visual enrichment
+                    pass
+                try:
+                    if hasattr(self.manager, "read_table"):
+                        seasons = await asyncio.to_thread(
+                            self.manager.read_table, region, "MasterArenaSeason"
+                        )
+                        for item in seasons:
+                            if isinstance(item, dict) and parse_event_id(str(item.get("_id") or "")) == season_id:
+                                season_window = event_unix_seconds(
+                                    {"startAt": item.get("_startAt"), "endAt": item.get("_endAt")},
+                                    timezone_name=REGIONS[region].timezone,
+                                )
+                                break
+                except Exception:  # noqa: BLE001 - optional season window
+                    season_window = None
             data = await cloud.arena_ranking(
                 region,
                 season_id,
@@ -5579,6 +5751,9 @@ class BdonPlugin(Star):
                     request.ranking_end,
                     band_id,
                     data,
+                    band_name=band_name,
+                    band_color=band_color,
+                    season_window=season_window,
                 )
                 path = await self.renderer.render(
                     "arena_ranking.html",
@@ -5786,6 +5961,19 @@ class BdonPlugin(Star):
                     row["band_color"] = band_color
                 if row["rank_exp"] > 0 and player_rank_rows:
                     row["player_rank"] = rank_for_exp(player_rank_rows, row["rank_exp"])
+                deck_cards: list[dict[str, str]] = []
+                for cid in row.get("deck_card_ids", []):
+                    dcard = cards_by_id.get(cid)
+                    if dcard is not None:
+                        dthumb = str(getattr(dcard, "thumb_url", "") or getattr(dcard, "face_url", "") or "")
+                        dfallback = str(getattr(dcard, "thumb_fallback", "") or "")
+                        if dthumb:
+                            deck_cards.append({
+                                "thumb": dthumb,
+                                "fallback": dfallback,
+                                "title": str(getattr(dcard, "title", "") or ""),
+                            })
+                row["deck_cards"] = deck_cards
                 row["initial"] = (row["name"] or "?")[:1]
             try:
                 context = self._personal_ranking_context(
@@ -5929,46 +6117,63 @@ class BdonPlugin(Star):
                 ):
                     yield result
                 return
-            if kind == "ranking":
-                if not tokens:
-                    yield event.plain_result(
-                        f"用法：{prefix}查榜 <活动ID|当期/上期/下期> [名次，如 1,10,100 / 1-10 / 1k] [5m|1h|1d]\n"
-                        f"不填名次时显示常用档位（{len(DEFAULT_RANKS)} 档，最多 {MAX_RANKS} 个），"
-                        f"曲线默认 1h 粒度。"
+            if kind in {"ranking", "ranking_speed", "ranking_daily"}:
+                default_step = "1d" if kind == "ranking_daily" else "1h"
+                step = default_step
+                explicit_tokens: list[str] = []
+                for tok in tokens:
+                    lowered = unicodedata.normalize("NFKC", tok).strip().lower()
+                    if lowered in {"5m", "1h", "1d"}:
+                        step = lowered
+                        continue
+                    if lowered in {"full", "all", "全部"}:
+                        continue
+                    explicit_tokens.append(tok)
+
+                if not explicit_tokens:
+                    event_token = "当期"
+                    rest = []
+                else:
+                    event_token = explicit_tokens[0]
+                    rest = list(explicit_tokens[1:])
+                    normalized_first = unicodedata.normalize("NFKC", event_token).strip()
+                    stripped_first = normalized_first.lstrip("#＃")
+                    if (
+                        not stripped_first.isdigit()
+                        and parse_event_selector(event_token) is None
+                        and (
+                            "-" in event_token
+                            or "," in event_token
+                            or event_token.lower().endswith(("k", "w", "万"))
+                        )
+                    ):
+                        try:
+                            parse_rank_spec(event_token)
+                        except RankSpecError:
+                            pass
+                        else:
+                            event_token = "当期"
+                            rest = list(explicit_tokens)
+
+                if "_resolve_event_arg" in vars(self) or type(self)._resolve_event_arg is not BdonPlugin._resolve_event_arg:
+                    event_id_raw, error = await self._resolve_event_arg(
+                        region, script, event_token, prefix
                     )
-                    return
-                event_token = tokens[0]
-                rest = list(tokens[1:])
-                stripped_first = event_token.lstrip("#＃")
-                if (
-                    not stripped_first.isdigit()
-                    and parse_event_selector(event_token) is None
-                    and (
-                        "-" in event_token
-                        or "," in event_token
-                        or event_token.lower().endswith(("k", "w"))
+                    event_meta = None
+                else:
+                    event_id_raw, error, event_meta = await self._resolve_event_arg_with_meta(
+                        region, script, event_token, prefix
                     )
-                ):
-                    try:
-                        parse_rank_spec(event_token)
-                    except RankSpecError:
-                        pass
-                    else:
-                        event_token = "当期"
-                        rest = list(tokens)
-                event_id_raw, error = await self._resolve_event_arg(region, script, event_token, prefix)
                 if error:
                     yield event.plain_result(error)
                     return
-                step = "1h"
-                if rest and rest[-1].lower() in {"5m", "1h", "1d"}:
-                    step = rest.pop().lower()
                 # Accepts space-separated ranks ("/榜线 100 1000") as well as "1-10,20,1k".
                 try:
                     ranks = parse_rank_spec(" ".join(rest) if rest else None)
                 except RankSpecError as exc:
                     yield event.plain_result(f"名次参数有误：{exc}")
                     return
+
                 source, data = await _ranking_line_or_snapshot(
                     cloud, region, int(event_id_raw), format_rank_spec(ranks)
                 )
@@ -5989,7 +6194,16 @@ class BdonPlugin(Star):
                 # the data the cloud already returned.
                 try:
                     context = self._ranking_context(
-                        region, script, region_prefix, event_id_raw, data, source, history_data
+                        region,
+                        script,
+                        region_prefix,
+                        event_id_raw,
+                        data,
+                        source,
+                        history_data,
+                        ranking_kind=kind,
+                        event_meta=event_meta,
+                        requested_step=step,
                     )
                     path = await self.renderer.render(
                         "ranking.html",
@@ -6034,23 +6248,36 @@ class BdonPlugin(Star):
         song_title: str,
         music_id: int,
         data: dict[str, Any],
+        *,
+        song: Any = None,
     ) -> dict[str, Any]:
         """Build the public song-score ranking image context without player identity."""
         rows = _parse_song_ranking_rows(data)
         visible = rows[:MAX_RANKS]
         title = song_title.strip()[:128] or f"歌曲 {music_id}"
+        band_color = str(getattr(song, "band_color", "") or "").strip() if song is not None else ""
+        band_name = str(getattr(song, "band_name", "") or "").strip() if song is not None else ""
+        song_jacket = str(getattr(song, "jacket_url", "") or "").strip() if song is not None else ""
+        song_jacket_fallback = str(getattr(song, "jacket_fallback", "") or "").strip() if song is not None else ""
+        song_type_label = str(getattr(song, "type_label", "") or "").strip() if song is not None else ""
         context = self._base_context(
             region,
             script,
             region_prefix,
             f"查排位 · {title}",
-            KIND_ACCENTS["song_ranking"],
+            band_color or KIND_ACCENTS["song_ranking"],
             page_width=LIST_WIDTH,
         )
         context.update(
             {
                 "song_title": title,
                 "music_id": music_id,
+                "song_jacket": song_jacket,
+                "song_jacket_fallback": song_jacket_fallback,
+                "band_name": band_name,
+                "band_color": band_color or KIND_ACCENTS["song_ranking"],
+                "song_type_label": song_type_label,
+                "has_power": any(row.get("total_power") is not None for row in visible),
                 "rows": visible,
                 "total": len(rows),
                 "top_score_label": f"{rows[0]['score']:,}" if rows else "暂无",
@@ -6069,16 +6296,49 @@ class BdonPlugin(Star):
         ranking_end: int,
         band_id: int | None,
         data: dict[str, Any],
+        *,
+        band_name: str = "",
+        band_color: str = "",
+        season_window: tuple[int, int, int] | None = None,
     ) -> dict[str, Any]:
         """Build the public Arena ranking image context, keeping upstream order."""
         rows = _parse_arena_ranking_rows(data)
         visible = rows[:MAX_RANKS]
+        accent = band_color or KIND_ACCENTS["arena_ranking"]
+        if band_id is None:
+            band_label = "全部乐队"
+        elif band_name:
+            band_label = f"{band_name} (bandId={band_id})"
+        else:
+            band_label = f"bandId={band_id}"
+        remaining_label = ""
+        window_label = ""
+        if season_window is not None:
+            start_ts, end_ts, _ = season_window
+            tz = REGIONS[region].timezone
+            try:
+                window_label = f"{format_timestamp(start_ts, tz)} ~ {format_timestamp(end_ts, tz)}"
+            except (OSError, OverflowError, ValueError):
+                window_label = ""
+            remaining = end_ts - int(time.time())
+            if remaining > 0:
+                days, rem = divmod(remaining, 86400)
+                hours, rem = divmod(rem, 3600)
+                minutes = rem // 60
+                if days:
+                    remaining_label = f"{days} 天 {hours} 小时"
+                elif hours:
+                    remaining_label = f"{hours} 小时 {minutes} 分"
+                else:
+                    remaining_label = f"{max(1, minutes)} 分钟"
+            else:
+                remaining_label = "已结束"
         context = self._base_context(
             region,
             script,
             region_prefix,
             f"激奏舞台排行 · 赛季 {season_id}",
-            KIND_ACCENTS["arena_ranking"],
+            accent,
             page_width=LIST_WIDTH,
         )
         context.update(
@@ -6087,7 +6347,12 @@ class BdonPlugin(Star):
                 "ranking_start": ranking_start,
                 "ranking_end": ranking_end,
                 "band_id": band_id,
-                "band_label": f"bandId={band_id}" if band_id is not None else "全部乐队",
+                "band_name": band_name,
+                "band_color": accent,
+                "band_label": band_label,
+                "remaining_label": remaining_label,
+                "window_label": window_label,
+                "top_point_label": visible[0]["point_label"] if visible else "暂无",
                 "rows": visible,
                 "total": len(rows),
                 "max_rank": _public_rank_value(data.get("maxRank")),
@@ -6177,14 +6442,19 @@ class BdonPlugin(Star):
         data: dict[str, Any],
         source: str,
         history_data: dict[str, Any] | None = None,
+        *,
+        ranking_kind: str = "ranking",
+        event_meta: Any = None,
+        requested_step: str = "1h",
     ) -> dict[str, Any]:
         """Build the bounded, identity-free-by-default ranking image context."""
+        accent = KIND_ACCENTS.get(ranking_kind, KIND_ACCENTS["ranking"])
         context = self._base_context(
             region,
             script,
             region_prefix,
             f"查榜 · 活动 {event_id}",
-            KIND_ACCENTS["ranking"],
+            accent,
             page_width=LIST_WIDTH,
         )
         line = source == "line"
@@ -6194,6 +6464,7 @@ class BdonPlugin(Star):
         tiers: list[dict[str, Any]] = []
         previous: int | None = None
         previous_sample = False
+        milestones = {10, 20, 30, 50, 100, 200, 300, 500, 1000, 2000, 3000, 5000, 10000, 20000, 50000, 100000}
 
         def time_label(value: Any) -> str:
             seconds = _ranking_int(value)
@@ -6223,6 +6494,8 @@ class BdonPlugin(Star):
                 "missing": score is None,
                 "sampled_label": time_label(row.get("sampledAt")) if sampled else time_label(data.get("snapshotObservedAt")),
                 "snapshot": not sampled,
+                "medal": rank if 1 <= rank <= 3 else 0,
+                "milestone": rank in milestones,
             }
             if show_names and score is not None and isinstance(row.get("profile"), dict):
                 name = row["profile"].get("name")
@@ -6232,34 +6505,112 @@ class BdonPlugin(Star):
 
         # Bound formatted labels as well as rows; escaped user text contributes
         # to both the HTML and the serialized render request (A1).
-        event_name = data.get("eventName")
-        window_start = time_label(data.get("startAt"))
-        window_end = time_label(data.get("endAt"))
+        raw_event_name = data.get("eventName")
+        event_name = raw_event_name.strip()[:128] if isinstance(raw_event_name, str) and raw_event_name.strip() else ""
+        if not event_name and event_meta is not None:
+            meta_name = getattr(event_meta, "name", "")
+            if isinstance(meta_name, str):
+                event_name = meta_name.strip()[:128]
+        banner_url = str(getattr(event_meta, "banner_url", "") or "").strip() if event_meta is not None else ""
+        banner_fallback = str(getattr(event_meta, "banner_fallback", "") or "").strip() if event_meta is not None else ""
+        event_type_label = str(getattr(event_meta, "type_label", "") or "").strip() if event_meta is not None else ""
+
+        start_ts = _ranking_int(data.get("startAt")) or 0
+        end_ts = _ranking_int(data.get("endAt")) or 0
+        if (start_ts <= 0 or end_ts <= start_ts) and event_meta is not None:
+            win = event_unix_seconds(event_meta, timezone_name=tz)
+            if win is not None:
+                start_ts, end_ts, _ = win
+        window_start = time_label(start_ts)
+        window_end = time_label(end_ts)
+
+        now_ts = int(time.time())
+        progress_pct: int | None = None
+        event_status = ""
+        event_status_label = ""
+        remaining_label = ""
+        if start_ts > 0 and end_ts > start_ts:
+            if now_ts < start_ts:
+                event_status = "upcoming"
+                event_status_label = "即将开始"
+                progress_pct = 0
+                rem_sec = start_ts - now_ts
+                d, rem = divmod(rem_sec, 86400)
+                h, rem = divmod(rem, 3600)
+                m = rem // 60
+                remaining_label = f"距开始 {d}天{h}小时" if d else (f"距开始 {h}小时{m}分" if h else f"距开始 {max(1, m)}分")
+            elif now_ts <= end_ts:
+                event_status = "ongoing"
+                event_status_label = "进行中"
+                progress_pct = max(0, min(100, round((now_ts - start_ts) * 100 / (end_ts - start_ts))))
+                rem_sec = end_ts - now_ts
+                d, rem = divmod(rem_sec, 86400)
+                h, rem = divmod(rem, 3600)
+                m = rem // 60
+                remaining_label = f"距结束 {d}天{h}小时" if d else (f"距结束 {h}小时{m}分" if h else f"距结束 {max(1, m)}分")
+            else:
+                event_status = "ended"
+                event_status_label = "已结束"
+                progress_pct = 100
+                remaining_label = "已结束"
+
         history_charts: list[dict[str, Any]] = []
+        coverage_label = ""
+        history_span_label = ""
         if isinstance(history_data, dict) and history_data.get("series"):
             history_view = _build_ranking_history_view(
                 history_data,
                 tz,
-                str(history_data.get("step") or "1h"),
+                str(history_data.get("step") or requested_step or "1h"),
                 max_curves=5,
                 score_height=220,
-                speed_height=200,
+                speed_height=205,
             )
+            history_span_label = history_view.get("span_label") or ""
             if history_view["score_chart"]["curves"] or history_view["speed_chart"]["curves"]:
-                history_charts = [history_view["score_chart"], history_view["speed_chart"]]
+                if ranking_kind == "ranking_speed":
+                    history_charts = [history_view["speed_chart"], history_view["score_chart"]]
+                else:
+                    history_charts = [history_view["score_chart"], history_view["speed_chart"]]
+            cov = history_data.get("coverage")
+            if isinstance(cov, (int, float)) and not isinstance(cov, bool) and math.isfinite(cov):
+                coverage_label = f"{max(0.0, min(100.0, float(cov) * 100.0)):.0f}%"
+
+        lead_tier = next((t for t in tiers if not t["missing"]), None)
+        if ranking_kind == "ranking_speed":
+            mode_label = "时速视角" if line else "实时快照"
+        elif ranking_kind == "ranking_daily":
+            mode_label = "日速视角" if line else "实时快照"
+        else:
+            mode_label = "当前线" if line else "实时快照"
+
         context.update(
             {
                 "event_id": event_id,
-                "event_name": event_name.strip()[:128] if isinstance(event_name, str) else "",
+                "event_name": event_name,
+                "banner_url": banner_url,
+                "banner_fallback": banner_fallback,
+                "event_type_label": event_type_label,
+                "ranking_kind": ranking_kind,
+                "is_speed_mode": ranking_kind == "ranking_speed",
+                "is_daily_mode": ranking_kind == "ranking_daily",
+                "requested_step": requested_step,
                 "mode": source,
-                "mode_label": "当前线" if line else "实时快照",
+                "mode_label": mode_label,
                 "tiers": tiers,
                 "tier_total": len(rows),
+                "lead_tier": lead_tier,
                 "sampled_label": time_label(data.get("sampledAt") if line else data.get("snapshotObservedAt")),
                 "supplemented": line and bool(data.get("snapshotObservedAt")),
                 "stale": bool(data.get("stale")),
                 "stale_seconds": max(0, _ranking_int(data.get("staleSeconds")) or 0),
                 "window_label": f"{window_start} ~ {window_end}" if window_start and window_end else "",
+                "progress_pct": progress_pct,
+                "event_status": event_status,
+                "event_status_label": event_status_label,
+                "remaining_label": remaining_label,
+                "coverage_label": coverage_label,
+                "history_span_label": history_span_label,
                 "show_names": show_names,
                 "history_charts": history_charts,
             }

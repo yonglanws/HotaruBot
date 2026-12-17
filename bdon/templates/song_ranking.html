@@ -1,18 +1,27 @@
 {% extends "base.html" %}
+{% from "_macros.html" import img %}
 {% block styles %}{% include "_public_ranking_styles.html" %}{% endblock %}
 {% block content %}
 <div class="pr-page">
-<header class="page-head">
-  <div class="head-main">
-    <div class="kicker">歌曲排位</div>
-    <h1 class="page-title">{{ song_title }}</h1>
-    <div class="page-sub">{{ region.label }} · musicID {{ music_id }}</div>
+<div class="pr-hero" style="--band:{{ band_color or '#4C9DF0' }}">
+  <div class="pr-jacket">
+    {% if song_jacket %}{{ img(song_jacket, song_jacket_fallback, song_title, '') }}{% else %}♫{% endif %}
   </div>
-  <div class="page-side">
-    <div class="count-block"><b>{{ total }}</b><span>条上榜</span></div>
-    <div class="page-hint"><b>{{ region_prefix }}查排位 {{ music_id }}</b> 按分数降序 · 同分并列</div>
+  <div class="pr-hero-main">
+    <div class="pr-kicker">
+      <span>歌曲排位</span>
+      {% if band_name %}<span class="pr-band-pill">{{ band_name }}</span>{% endif %}
+      {% if song_type_label %}<span class="pr-band-pill">{{ song_type_label }}</span>{% endif %}
+    </div>
+    <h1 class="pr-title">{{ song_title }}</h1>
+    <div class="pr-sub">{{ region.label }} · musicID {{ music_id }} · 按分数降序（同分并列）</div>
   </div>
-</header>
+  <div class="pr-hero-side">
+    <div class="pr-top-k">榜首最高分</div>
+    <div class="pr-top-v">{{ top_score_label }}</div>
+    <div class="pr-top-sub">共 {{ total }} 条上榜 · <b>{{ region_prefix }}查排位 {{ music_id }}</b></div>
+  </div>
+</div>
 
 <div class="rank-summary">
   <div class="sum-cell"><div class="k">最高分</div><div class="v">{{ top_score_label }}</div></div>
@@ -22,16 +31,22 @@
 </div>
 
 {% if rows %}
-<div class="pr-table is-song">
+<div class="pr-table {{ 'is-song-power' if has_power else 'is-song' }}">
   <div class="pr-head">
     <span>名次</span>
     <span>分数</span>
+    <span>距第 1 名</span>
+    {% if has_power %}<span>综合力</span>{% endif %}
     <span>同分标记</span>
   </div>
   {% for row in rows %}
-  <div class="pr-row{% if row.top %} top{% endif %}">
+  <div class="pr-row{% if row.top %} top medal-{{ row.rank }}{% endif %}">
     <span><span class="rank-badge">#{{ row.rank }}</span></span>
     <span class="pr-num">{{ row.score_label }}</span>
+    <span class="pr-diff">{% if row.gap_top_label %}{{ row.gap_top_label }}{% else %}<span class="pr-muted">—</span>{% endif %}</span>
+    {% if has_power %}
+    <span class="pr-diff">{% if row.total_power_label %}{{ row.total_power_label }}{% else %}<span class="pr-muted">—</span>{% endif %}</span>
+    {% endif %}
     <span>{% if row.tied %}<span class="tie-chip">并列</span>{% else %}<span class="pr-muted">—</span>{% endif %}</span>
   </div>
   {% endfor %}

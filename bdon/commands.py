@@ -489,34 +489,77 @@ COMMAND_SPECS: tuple[CommandSpec, ...] = (
         kind="ranking",
         primary="查榜",
         aliases=(
-            "榜线", "榜線", "查线", "查線", "sk线", "sk線", "ranking",
+            "榜线", "榜線", "查线", "查線", "sk线", "sk線", "skline", "ranking",
+            "分数线", "分數線", "查分数线", "查分數線",
             "榜线历史", "榜線歷史", "查线历史", "查線歷史", "ranking-history",
         ),
         category="榜线、公告与组卡",
         label="活动榜线",
-        usage="{prefix}查榜 <活动ID | 当期/上期/下期> [名次] [5m|1h|1d]",
-        examples=("{prefix}查榜 当期 1-10", "{prefix}查榜 4 1-10,20,1k", "{prefix}查榜 当期 100 5m"),
+        usage="{prefix}查榜 [活动ID | 当期/上期/下期] [名次] [5m|1h|1d]",
+        examples=("{prefix}查榜", "{prefix}查榜 1-10", "{prefix}查榜 4 1-10,20,1k", "{prefix}查榜 100 5m"),
         help_body=(
             "【查榜】活动榜线与时间轴曲线\n"
-            "用法：{prefix}查榜 <活动ID | 当期/上期/下期> [名次] [5m|1h|1d]\n"
-            "名次写法：1,10,100 / 1-10 / 1k / 1w / #1，可混用；最多 100 个，不填显示常用档位。\n"
-            "图片最多展示 40 档当前线，并在表下附带点数与时速平滑时间轴曲线（默认 1h 粒度，末尾可加 5m / 1h / 1d 切换）。\n"
+            "用法：{prefix}查榜 [活动ID | 当期/上期/下期] [名次] [5m|1h|1d]\n"
+            "不填参数默认查询当期活动常用档位（{default_ranks} 档，最多 {max_ranks} 个）；也可直接接 #名次、1-10、1k、1w 或 5m/1h/1d。\n"
+            "图片最多展示 40 档当前线，并在表下附带点数与时速平滑时间轴曲线（默认 1h 粒度，可写 5m / 1h / 1d 切换）。\n"
             "图片默认隐藏玩家名；渲染失败改发文本，最多 100 档。\n" + EVENT_SELECTORS_HELP + "\n"
-            "例：{prefix}查榜 当期 1-10\n"
+            "例：{prefix}查榜\n"
+            "例：{prefix}查榜 1-10\n"
             "例：{prefix}查榜 4 1-10,20,1k\n"
-            "例：{prefix}查榜 当期 100 5m"
-        ),
+            "例：{prefix}查榜 #100 5m"
+        ).replace("{default_ranks}", "34").replace("{max_ranks}", "100"),
         icon="♯",
+    ),
+    CommandSpec(
+        id="ranking_speed",
+        kind="ranking_speed",
+        primary="时速",
+        aliases=("時速", "sk时速", "sk時速", "查时速", "查時速"),
+        category="榜线、公告与组卡",
+        label="活动时速",
+        usage="{prefix}时速 [活动ID | 当期/上期/下期] [名次] [5m|1h|1d]",
+        description="查询当期或指定活动各档位近 1 小时增量与每小时时速，并优先展示时速变化曲线；不填参数默认查询当期常用档位。",
+        examples=("{prefix}时速", "{prefix}时速 1-10", "{prefix}时速 #100 5m"),
+        help_body=(
+            "【时速】活动各档位时速与增量曲线\n"
+            "用法：{prefix}时速 [活动ID | 当期/上期/下期] [名次] [5m|1h|1d]\n"
+            "不填参数默认查询当期活动常用档位；也可直接写 1-10、#100、1k 或 5m/1h/1d。\n"
+            "图表中会将时速变化曲线置顶展示，方便对比不同档位冲刺节奏。\n" + EVENT_SELECTORS_HELP + "\n"
+            "例：{prefix}时速\n"
+            "例：{prefix}时速 1-10\n"
+            "例：{prefix}时速 #100 5m"
+        ),
+        icon="↑",
+    ),
+    CommandSpec(
+        id="ranking_daily",
+        kind="ranking_daily",
+        primary="日速",
+        aliases=("sk日速", "查日速"),
+        category="榜线、公告与组卡",
+        label="活动日速",
+        usage="{prefix}日速 [活动ID | 当期/上期/下期] [名次]",
+        description="以每日（1d）趋势粒度查询当期或指定活动各档位走势与近期增速；不填参数默认查询当期常用档位。",
+        examples=("{prefix}日速", "{prefix}日速 1-10", "{prefix}日速 上期"),
+        help_body=(
+            "【日速】活动每日趋势与各档位增量\n"
+            "用法：{prefix}日速 [活动ID | 当期/上期/下期] [名次]\n"
+            "不填参数默认查询当期活动常用档位，默认使用 1d 曲线粒度。\n" + EVENT_SELECTORS_HELP + "\n"
+            "例：{prefix}日速\n"
+            "例：{prefix}日速 1-10\n"
+            "例：{prefix}日速 上期"
+        ),
+        icon="◉",
     ),
     CommandSpec(
         id="song_ranking",
         kind="song_ranking",
         primary="查排位",
-        aliases=("歌曲排位", "查歌曲排位", "music-ranking"),
+        aliases=("歌曲排位", "查歌曲排位", "music-ranking", "歌榜", "曲榜", "歌曲榜"),
         category="榜线、公告与组卡",
         label="歌曲排位",
         usage="{prefix}查排位 <歌曲名 | musicID>",
-        description="公开歌曲分数榜单，歌曲名由本地 MasterData 选择；数字 musicID 可直接查询。按分数降序显示，同分并列，图片最多展示 100 条（渲染失败回退文本），不展示玩家身份。",
+        description="公开歌曲分数榜单，歌曲名由本地 MasterData 选择；数字 musicID 可直接查询。按分数降序显示，同分并列并计算距第 1 名分差，图片最多展示 100 条（渲染失败回退文本），不展示玩家身份。",
         examples=("{prefix}查排位 迷星叫", "{prefix}查排位 100001"),
         help_body=(
             "【查排位】查询指定歌曲的公开分数榜单\n"
@@ -532,7 +575,7 @@ COMMAND_SPECS: tuple[CommandSpec, ...] = (
         id="arena_ranking",
         kind="arena_ranking",
         primary="查激奏舞台排行",
-        aliases=("激奏舞台排行", "查激奏排行", "arena-ranking"),
+        aliases=("激奏舞台排行", "查激奏排行", "arena-ranking", "激奏榜", "查激奏榜", "激奏总榜"),
         category="榜线、公告与组卡",
         label="激奏舞台排行",
         usage="{prefix}查激奏舞台排行 [seasonID] [rankingStart-rankingEnd] [乐队名 | bandId=N]",
@@ -554,24 +597,27 @@ COMMAND_SPECS: tuple[CommandSpec, ...] = (
         id="personal_ranking",
         kind="personal_ranking",
         primary="查排行",
-        aliases=("个人排行", "查我的排行", "my-ranking", "player-ranking"),
+        aliases=("个人排行", "查我的排行", "my-ranking", "player-ranking", "个人激奏", "個人激奏", "我的激奏", "激奏个人排行"),
         category="榜线、公告与组卡",
         label="个人激奏排行",
-        usage="{prefix}查排行 [区服] 激奏 [我|uN|资料ID] [乐队名|bandId=N] [S赛季]",
-        description="查询激奏舞台个人排名及附近名次。默认用当前区服主号；可在指令后写区服（如 tw）、uN 槽位、资料 ID、乐队名/bandId 和赛季（如 S2）。图片展示附近 11 名、头像、玩家等级、积分与距前一名分差；渲染失败回退文本。",
+        usage="{prefix}查排行 [区服] [激奏] [我|uN|资料ID] [乐队名|bandId=N] [S赛季]",
+        description="查询激奏舞台个人排名及附近名次（可省略「激奏」直接写「查排行 我」或「个人排行」）。默认用当前区服主号；支持 uN 槽位、资料 ID、乐队名/bandId 和 S赛季。图片展示附近 11 名、头像、玩家等级、积分、分差与队伍信息。",
         examples=(
+            "{prefix}查排行",
             "{prefix}查排行 tw 激奏 我",
-            "{prefix}查排行 激奏 我 MyGO",
+            "{prefix}查排行 MyGO",
             "{prefix}查排行 tw 激奏 23209520068 bandId=1 S2",
         ),
         help_body=(
             "【查排行】查询激奏舞台个人排行与附近名次\n"
-            "用法：{prefix}查排行 [区服] 激奏 [我|uN|资料ID] [乐队名|bandId=N] [S赛季]\n"
+            "用法：{prefix}查排行 [区服] [激奏] [我|uN|资料ID] [乐队名|bandId=N] [S赛季]\n"
+            "可省略「激奏」，直接发送「{prefix}查排行」「{prefix}查排行 我」或「{prefix}查排行 MyGO」。\n"
             "区服可写在指令后（tw/hk/cn/jp/kr/en）；不写时用指令前缀或默认区服。\n"
             "目标支持：我（当前绑定主号）、u1..uN（绑定槽位）、或直接填写资料 ID。\n"
             "乐队可写名称或 bandId=N；省略时优先按资料收藏成员所在乐队，无法确定时用 bandId=1。\n"
             "赛季可写 S2 / season=2；省略时按 MasterArenaSeason 选择当前赛季。\n"
-            "仅使用 ournotes-cloud；展示个人名次、附近 11 名、头像、玩家 Rank、积分和分差。\n"
+            "仅使用 ournotes-cloud；展示个人名次、附近 11 名、头像、玩家 Rank、积分、分差与编队。\n"
+            "例：{prefix}查排行\n"
             "例：{prefix}查排行 tw 激奏 我\n"
             "例：{prefix}查排行 激奏 我 MyGO\n"
             "例：{prefix}查排行 tw 激奏 23209520068 bandId=1 S2"

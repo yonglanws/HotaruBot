@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% from "_macros.html" import img %}
 {% block styles %}
   /* Personal Arena ranking: 11-row window around the requester. */
   .ap-page .ap-hero{
@@ -77,12 +78,16 @@
     display:inline-flex;align-items:center;height:24px;padding:0 8px;border-radius:6px;
     background:var(--band, #D9A441);color:#fff;font-size:14.5px;font-weight:800;flex:0 0 auto;
   }
+  .ap-page .ap-tie{
+    display:inline-flex;align-items:center;height:22px;padding:0 7px;border-radius:6px;
+    background:var(--primary-soft);color:var(--primary-deep);font-size:13.5px;font-weight:700;flex:0 0 auto;
+  }
   .ap-page .ap-level{
     display:inline-flex;align-items:center;height:24px;padding:0 8px;border-radius:6px;
     background:var(--surface-2);color:var(--muted);font-size:14.5px;font-weight:700;
     font-variant-numeric:tabular-nums;white-space:nowrap;flex:0 0 auto;
   }
-  .ap-page .ap-meta-line{display:flex;align-items:center;gap:8px;margin-top:3px;min-width:0}
+  .ap-page .ap-meta-line{display:flex;align-items:center;gap:7px;margin-top:3px;min-width:0}
   .ap-page .ap-band-tag{
     display:inline-flex;align-items:center;height:23px;padding:0 8px;border-radius:5px;
     font-size:14px;font-weight:700;white-space:nowrap;flex:0 0 auto;
@@ -90,10 +95,26 @@
     background:color-mix(in srgb, var(--band, #D9A441) 10%, #ffffff);
     border:1px solid color-mix(in srgb, var(--band, #D9A441) 26%, #ffffff);
   }
+  .ap-page .ap-power{
+    display:inline-flex;align-items:center;height:23px;padding:0 8px;border-radius:5px;
+    background:var(--surface-2);color:var(--text);font-size:13.5px;font-weight:700;
+    font-variant-numeric:tabular-nums;white-space:nowrap;flex:0 0 auto;
+  }
   .ap-page .ap-title-text{font-size:15px;color:var(--faint);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .ap-page .ap-deck-strip{
+    display:flex;align-items:center;gap:4px;flex:0 0 auto;
+  }
+  .ap-page .ap-deck-card{
+    width:36px;height:36px;border-radius:7px;overflow:hidden;
+    background:var(--surface-2);border:1px solid var(--outline);
+  }
+  .ap-page .ap-deck-card img{width:100%;height:100%;object-fit:cover;display:block}
   .ap-page .ap-point-cell{text-align:right;min-width:0}
   .ap-page .ap-point-v{font-size:23px;font-weight:800;color:var(--text);font-variant-numeric:tabular-nums;line-height:1.1}
   .ap-page .ap-gap{font-size:14.5px;color:var(--faint);margin-top:3px;font-variant-numeric:tabular-nums;white-space:nowrap}
+  .ap-page .ap-self-diff{font-size:13.5px;color:var(--muted);margin-top:1px;font-variant-numeric:tabular-nums;white-space:nowrap}
+  .ap-page .ap-self-diff.is-ahead{color:var(--warning-deep)}
+  .ap-page .ap-self-diff.is-behind{color:var(--success-deep)}
   .ap-page .ap-note{
     margin-top:12px;padding:11px 15px;border-radius:var(--radius-md);
     background:var(--surface-low);border:1px solid var(--outline);
@@ -127,7 +148,7 @@
 <div class="ap-table">
   <div class="ap-head">
     <span>名次</span>
-    <span>玩家</span>
+    <span>玩家与编队</span>
     <span>积分</span>
   </div>
   {% for row in rows %}
@@ -143,21 +164,33 @@
         <div class="ap-name-line">
           <span class="ap-name">{{ row.name }}</span>
           {% if row.is_self %}<span class="ap-me">我</span>{% endif %}
+          {% if row.tied %}<span class="ap-tie">并列</span>{% endif %}
           {% if row.player_rank %}<span class="ap-level">Rank {{ row.player_rank }}</span>{% endif %}
         </div>
         <div class="ap-meta-line">
           {% if row.band_name %}<span class="ap-band-tag" style="--band:{{ row.band_color or band_hex }}">{{ row.band_name }}</span>{% endif %}
+          {% if row.total_power_label %}<span class="ap-power">综合力 {{ row.total_power_label }}</span>{% endif %}
           {% if row.favorite_title %}<span class="ap-title-text">{{ row.favorite_title }}</span>{% endif %}
         </div>
       </div>
+      {% if row.deck_cards %}
+      <div class="ap-deck-strip">
+        {% for dc in row.deck_cards %}
+        <div class="ap-deck-card" title="{{ dc.title }}">{{ img(dc.thumb, dc.fallback, dc.title, '') }}</div>
+        {% endfor %}
+      </div>
+      {% endif %}
     </div>
     <div class="ap-point-cell">
       <div class="ap-point-v">{{ row.point_label }}</div>
       {% if row.gap_label %}<div class="ap-gap">距前一名 {{ row.gap_label }}</div>{% endif %}
+      {% if row.diff_self_label %}
+      <div class="ap-self-diff {{ 'is-ahead' if row.diff_self > 0 else 'is-behind' }}">较我 {{ row.diff_self_label }}</div>
+      {% endif %}
     </div>
   </div>
   {% endfor %}
 </div>
 
-<div class="ap-note"><b>说明</b>：展示所选乐队的激奏舞台公开榜单与本人附近名次；积分与名次按上游快照保留，分差为与窗口内前一名的积分差。玩家头像来自收藏成员卡，Rank 由 MasterPlayerRank 换算。</div>
+<div class="ap-note"><b>说明</b>：展示所选乐队的激奏舞台公开榜单与本人附近名次；积分与名次按上游快照保留，分差为与窗口内前一名及本人的积分差。</div>
 {% endblock %}

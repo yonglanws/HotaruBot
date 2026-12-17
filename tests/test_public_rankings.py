@@ -491,8 +491,14 @@ def test_personal_ranking_parser_accepts_haruki_style_targets() -> None:
     )
     args = parser(["激奏", "我", "2"], "tw")
     assert args.season_id == 2 and args.band_query is None
+    args = parser([], "tw")
+    assert (args.target_kind, args.slot, args.profile_id, args.season_id, args.band_query) == (
+        "self", None, None, None, None,
+    )
+    args = parser(["MyGO"], "tw")
+    assert (args.target_kind, args.band_query) == ("self", "MyGO")
     for tokens in (
-        [], ["歌曲", "我"], ["激奏", "我", "u2"], ["激奏", "我", "bandId="],
+        ["歌曲", "我"], ["激奏", "我", "u2"], ["激奏", "我", "bandId="],
         ["激奏", "我", "bandId=-1"], ["激奏", "我", "S0"], ["激奏", "我", "S2", "S3"],
     ):
         with pytest.raises(ValueError):
@@ -591,6 +597,54 @@ def test_personal_ranking_command_registry_cloud_path_and_usage() -> None:
     assert match.group("args").strip() == "tw 激奏 我"
     body = help_mod.help_text("personal_ranking")
     assert "用法" in body and "查排行 tw 激奏 我" in body
+
+
+def test_song_ranking_enriches_artwork_and_gap_without_leaking_identity() -> None:
+    plugin = plugin_main.BdonPlugin(None, {"auto_sync": False})
+    cloud = _Cloud()
+    cloud.music_data = {"players": [
+        {
+            "score": 1000,
+            "playerData": {"id": "secret-p1", "name": "SecretPlayer1"},
+            "highScoreDeck": {"totalPower": 412345},
+        },
+        {
+            "score": 850,
+            "playerData": {"id": "secret-p2", "name": "SecretPlayer2"},
+            "highScoreDeck": {"totalPower": 390000},
+        },
+    ]}
+    song = types.SimpleNamespace(
+        id=100001,
+        display_id=1,
+        title="迷星叫",
+        search_names=("迷星叫",),
+        jacket_url="https://assets.invalid/jacket.webp",
+        jacket_fallback="",
+        band_name="MyGO!!!!!",
+        band_color="#3388BB",
+        type_label="原创",
+    )
+
+    async def get_dataset(*args):
+        return types.SimpleNamespace(songs=[song])
+
+    plugin.manager.has_required_data = lambda *args: True
+    plugin.manager.get_dataset = get_dataset
+    renderer = _FakeRenderer("out/song-ranking.jpg")
+    plugin.renderer = renderer
+    result = _run_query(plugin, cloud, "song_ranking", "100001")
+    assert result == [("image", "out/song-ranking.jpg")]
+    template, context, _ = renderer.calls[0]
+    assert context["song_jacket"] == "https://assets.invalid/jacket.webp"
+    assert context["band_name"] == "MyGO!!!!!"
+    assert context["has_power"] is True
+    assert context["rows"][1]["gap_top_label"] == "-150"
+    assert context["rows"][0]["total_power_label"] == "412,345"
+    assert "SecretPlayer" not in repr(context) and "secret-p" not in repr(context)
+    html = _render_template(template, context)
+    assert "412,345" in html and "-150" in html and "MyGO!!!!!" in html
+    assert "SecretPlayer" not in html and "secret-p" not in html
 
     client = cloud_mod.CloudClient("https://cloud.invalid")
     calls = []

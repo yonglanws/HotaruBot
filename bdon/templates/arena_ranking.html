@@ -2,20 +2,29 @@
 {% block styles %}{% include "_public_ranking_styles.html" %}{% endblock %}
 {% block content %}
 <div class="pr-page">
-<header class="page-head">
-  <div class="head-main">
-    <div class="kicker">激奏舞台排行</div>
-    <h1 class="page-title">赛季 {{ season_id }}</h1>
-    <div class="page-sub">{{ region.label }} · 第 {{ ranking_start }}–{{ ranking_end }} 名{% if band_id is not none %} · bandId={{ band_id }}{% endif %}</div>
+<div class="pr-hero" style="--band:{{ band_color or '#D9A441' }}">
+  <div class="pr-hero-main">
+    <div class="pr-kicker">
+      <span>激奏舞台 · 公开排行</span>
+      <span class="pr-band-pill">{{ band_label }}</span>
+      {% if remaining_label %}<span class="pr-band-pill">距结束 {{ remaining_label }}</span>{% endif %}
+    </div>
+    <h1 class="pr-title">赛季 {{ season_id }}{% if band_name %} · {{ band_name }}{% endif %}</h1>
+    <div class="pr-sub">
+      {{ region.label }} · 第 {{ ranking_start }}–{{ ranking_end }} 名
+      {% if band_id is not none %} · bandId={{ band_id }}{% endif %}
+      {% if window_label %} · {{ window_label }}{% endif %}
+    </div>
   </div>
-  <div class="page-side">
-    <div class="count-block"><b>{{ total }}</b><span>条上榜</span></div>
-    <div class="page-hint"><b>{{ region_prefix }}查激奏舞台排行 {{ season_id }} {{ ranking_start }}-{{ ranking_end }}</b> 公开 Arena 榜</div>
+  <div class="pr-hero-side">
+    <div class="pr-top-k">区间最高分</div>
+    <div class="pr-top-v">{{ top_point_label }}</div>
+    <div class="pr-top-sub">共 {{ total }} 条 · <b>{{ region_prefix }}查激奏舞台排行 {{ season_id }} {{ ranking_start }}-{{ ranking_end }}</b></div>
   </div>
-</header>
+</div>
 
 <div class="rank-summary">
-  <div class="sum-cell"><div class="k">赛季</div><div class="v">{{ season_id }}</div></div>
+  <div class="sum-cell"><div class="k">赛季</div><div class="v">S{{ season_id }}</div></div>
   <div class="sum-cell"><div class="k">名次范围</div><div class="v">第 {{ ranking_start }}–{{ ranking_end }} 名</div></div>
   <div class="sum-cell"><div class="k">乐队筛选</div><div class="v">{{ band_label }}</div></div>
   <div class="sum-cell"><div class="k">榜单上限</div><div class="v">{{ max_rank or '未知' }}</div></div>
@@ -25,12 +34,16 @@
 <div class="pr-table is-arena">
   <div class="pr-head">
     <span>名次</span>
-    <span>点数</span>
+    <span>竞技场积分</span>
+    <span>距前一档</span>
+    <span>距区间首行</span>
   </div>
   {% for row in rows %}
-  <div class="pr-row{% if row.top %} top{% endif %}">
+  <div class="pr-row{% if row.top %} top medal-{{ row.rank }}{% endif %}">
     <span><span class="rank-badge">#{{ row.rank }}</span></span>
     <span class="pr-num">{{ row.point_label }}</span>
+    <span class="pr-diff">{% if row.gap_prev_label %}{{ row.gap_prev_label }}{% else %}<span class="pr-muted">—</span>{% endif %}</span>
+    <span class="pr-diff">{% if row.gap_top_label %}{{ row.gap_top_label }}{% else %}<span class="pr-muted">—</span>{% endif %}</span>
   </div>
   {% endfor %}
 </div>

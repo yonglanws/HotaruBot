@@ -1,10 +1,38 @@
   /* Public song / Arena ranking pages. */
-  .pr-page .page-head{margin-bottom:14px}
-  .pr-page .page-title{font-size:38px;line-height:1.2}
-  .pr-page .page-sub{font-size:17px}
-  .pr-page .count-block b{font-size:26px}
-  .pr-page .count-block span{font-size:15px}
-  .pr-page .page-hint{font-size:15.5px}
+  .pr-page .pr-hero{
+    display:flex;align-items:center;justify-content:space-between;gap:18px;
+    margin:0 0 12px;padding:15px 18px;border-radius:var(--radius-lg);
+    background:linear-gradient(120deg, color-mix(in srgb, var(--band, #4C9DF0) 18%, #ffffff) 0%, #ffffff 60%);
+    border:1px solid color-mix(in srgb, var(--band, #4C9DF0) 28%, #ffffff);
+    box-shadow:var(--shadow-soft);position:relative;overflow:hidden;
+  }
+  .pr-page .pr-hero::before{
+    content:"";position:absolute;left:0;top:0;bottom:0;width:6px;
+    background:linear-gradient(to bottom, var(--band, #4C9DF0) 0 68%, color-mix(in srgb, var(--band, #4C9DF0) 60%, #ffffff) 68% 100%);
+  }
+  .pr-page .pr-jacket{
+    width:86px;height:86px;flex:0 0 86px;border-radius:12px;overflow:hidden;
+    background:var(--surface-2);border:1px solid var(--outline);box-shadow:var(--shadow-soft);
+    display:grid;place-items:center;font-size:32px;color:var(--faint);margin-left:4px;
+  }
+  .pr-page .pr-jacket img{width:100%;height:100%;object-fit:cover;display:block}
+  .pr-page .pr-hero-main{min-width:0;flex:1;padding-left:4px}
+  .pr-page .pr-kicker{display:flex;flex-wrap:wrap;align-items:center;gap:7px;font-size:15px;font-weight:700;color:var(--muted)}
+  .pr-page .pr-band-pill{
+    display:inline-flex;align-items:center;padding:2px 9px;border-radius:999px;
+    background:color-mix(in srgb, var(--band, #4C9DF0) 14%, #ffffff);
+    color:color-mix(in srgb, var(--band, #4C9DF0) 80%, #17181a);
+    font-size:14.5px;font-weight:700;white-space:nowrap;
+  }
+  .pr-page .pr-title{
+    font-size:34px;line-height:1.18;font-weight:800;margin:4px 0 0;color:var(--text);
+    white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
+  }
+  .pr-page .pr-sub{font-size:16.5px;color:var(--muted);margin-top:4px;font-variant-numeric:tabular-nums}
+  .pr-page .pr-hero-side{flex:0 0 auto;text-align:right}
+  .pr-page .pr-top-k{font-size:14.5px;font-weight:600;color:var(--faint)}
+  .pr-page .pr-top-v{font-size:32px;line-height:1.1;font-weight:800;color:var(--text);font-variant-numeric:tabular-nums;margin-top:2px}
+  .pr-page .pr-top-sub{font-size:14.5px;color:var(--muted);margin-top:3px}
   .pr-page .rank-summary{
     display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;
     margin:0 0 12px;
@@ -14,9 +42,9 @@
     border-radius:var(--radius-md);padding:9px 13px;box-shadow:var(--shadow-soft);
     min-width:0;
   }
-  .pr-page .sum-cell .k{font-size:15px;font-weight:600;color:var(--faint);letter-spacing:0}
+  .pr-page .sum-cell .k{font-size:14.5px;font-weight:600;color:var(--faint);letter-spacing:0}
   .pr-page .sum-cell .v{
-    font-size:22px;font-weight:700;color:var(--text);line-height:1.25;margin-top:2px;
+    font-size:21px;font-weight:700;color:var(--text);line-height:1.25;margin-top:2px;
     font-variant-numeric:tabular-nums;white-space:nowrap;
     overflow:hidden;text-overflow:ellipsis;
   }
@@ -29,14 +57,16 @@
     display:grid;align-items:center;gap:12px;padding:9px 16px;
   }
   .pr-page .pr-table.is-song .pr-head,
-  .pr-page .pr-table.is-song .pr-row{grid-template-columns:140px minmax(0,1fr) 140px}
+  .pr-page .pr-table.is-song .pr-row{grid-template-columns:116px minmax(0,1.2fr) minmax(0,1fr) 120px}
+  .pr-page .pr-table.is-song-power .pr-head,
+  .pr-page .pr-table.is-song-power .pr-row{grid-template-columns:112px minmax(0,1.15fr) minmax(0,.95fr) 150px 108px}
   .pr-page .pr-table.is-arena .pr-head,
-  .pr-page .pr-table.is-arena .pr-row{grid-template-columns:160px minmax(0,1fr)}
+  .pr-page .pr-table.is-arena .pr-row{grid-template-columns:120px minmax(0,1.2fr) minmax(0,.95fr) minmax(0,.95fr)}
   .pr-page .pr-head{
     background:var(--surface-2);border-bottom:1px solid var(--outline);
     font-size:15.5px;font-weight:600;color:var(--faint);letter-spacing:0;
   }
-  .pr-page .pr-row{border-bottom:1px solid var(--outline-soft);font-size:22px}
+  .pr-page .pr-row{border-bottom:1px solid var(--outline-soft);font-size:21.5px}
   .pr-page .pr-row:last-child{border-bottom:0}
   .pr-page .pr-row:nth-child(even){background:var(--surface-low)}
   .pr-page .rank-badge{
@@ -45,11 +75,16 @@
     background:var(--surface-3);color:var(--text);
     font-weight:700;font-size:18px;font-variant-numeric:tabular-nums;
   }
-  .pr-page .pr-row.top .rank-badge{
-    background:var(--primary-soft);color:var(--primary-deep);
-  }
+  .pr-page .pr-row.top .rank-badge{background:var(--primary-soft);color:var(--primary-deep)}
+  .pr-page .pr-row.medal-1 .rank-badge{background:#fef3c7;color:#b45309;box-shadow:inset 0 0 0 1px #fcd34d}
+  .pr-page .pr-row.medal-2 .rank-badge{background:#f1f5f9;color:#475569;box-shadow:inset 0 0 0 1px #cbd5e1}
+  .pr-page .pr-row.medal-3 .rank-badge{background:#ffedd5;color:#9a3412;box-shadow:inset 0 0 0 1px #fdba74}
   .pr-page .pr-num{
     font-variant-numeric:tabular-nums;font-weight:700;color:var(--text);
+    white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
+  }
+  .pr-page .pr-diff{
+    font-variant-numeric:tabular-nums;font-weight:600;font-size:18px;color:var(--muted);
     white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
   }
   .pr-page .pr-muted{color:var(--faint)}

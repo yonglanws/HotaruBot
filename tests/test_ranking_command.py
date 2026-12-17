@@ -170,14 +170,65 @@ def test_ranking_requires_positive_event_id() -> None:
 
 
 def test_ranking_usage_mentions_default_and_limit() -> None:
-    plugin = plugin_main.BdonPlugin(None, {"auto_sync": False})
-    cloud = _FakeCloud()
-    results = _run_ranking(plugin, cloud, "")
-    text = results[0][1]
+    help_mod = importlib.import_module("astrbot_plugin_bdon.bdon.help")
+    text = help_mod.help_text("ranking") or ""
     assert "用法" in text
     assert str(len(params.DEFAULT_RANKS)) in text
     assert str(params.MAX_RANKS) in text
-    assert cloud.calls == []
+
+
+def test_ranking_empty_and_speed_daily_commands_default_to_current_event() -> None:
+    from datetime import datetime, timedelta, timezone
+
+    plugin = plugin_main.BdonPlugin(None, {"auto_sync": False})
+    now = datetime.now(timezone.utc)
+    fake_event = types.SimpleNamespace(
+        id=77,
+        name="当期示例",
+        event_type=1,
+        type_label="常规活动",
+        status="ongoing",
+        start_dt=now - timedelta(days=1),
+        end_dt=now + timedelta(days=3),
+        display_end_dt=None,
+        banner_url="https://assets.invalid/banner.png",
+        banner_fallback="",
+        timezone="Asia/Taipei",
+    )
+
+    class _Manager:
+        async def get_dataset(self, region, script):
+            return types.SimpleNamespace(events=[fake_event], items_for=lambda k: [fake_event])
+
+    class _HistoryCloud(_FakeCloud):
+        def __init__(self):
+            super().__init__()
+            self.history_calls = []
+
+        async def ranking_history(self, region, event_id, ranks, step):
+            self.history_calls.append((region, event_id, ranks, step))
+            return {"series": []}
+
+    plugin.manager = _Manager()  # type: ignore[assignment]
+    plugin.renderer = _FailingRenderer()  # type: ignore[assignment]
+    cloud = _HistoryCloud()
+    plugin._get_cloud_client = lambda: cloud  # type: ignore[assignment]
+
+    res = asyncio.run(_collect(plugin._handle_cloud_query(_FakeEvent(), "tw", "", "ranking", "")))
+    assert res and res[0][0] == "plain" and "活动 77" in res[0][1]
+    assert cloud.calls == [("tw", 77, params.DEFAULT_RANK_SPEC)]
+
+    res_5m = asyncio.run(_collect(plugin._handle_cloud_query(_FakeEvent(), "tw", "", "ranking", "5m")))
+    assert res_5m and "活动 77" in res_5m[0][1]
+    assert cloud.history_calls[-1][3] == "5m"
+
+    res_speed = asyncio.run(_collect(plugin._handle_cloud_query(_FakeEvent(), "tw", "", "ranking_speed", "1-10")))
+    assert res_speed and "活动 77" in res_speed[0][1]
+    assert cloud.calls[-1] == ("tw", 77, "1,2,3,4,5,6,7,8,9,10")
+
+    res_daily = asyncio.run(_collect(plugin._handle_cloud_query(_FakeEvent(), "tw", "", "ranking_daily", "")))
+    assert res_daily and "活动 77" in res_daily[0][1]
+    assert cloud.history_calls[-1][3] == "1d"
 
 
 def test_format_ranking_renders_every_row() -> None:
