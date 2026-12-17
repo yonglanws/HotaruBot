@@ -1,0 +1,52 @@
+{% extends "base.html" %}
+{% block styles %}{% include "_public_ranking_styles.html" %}{% endblock %}
+{% block content %}
+<div class="pr-page">
+<header class="page-head">
+  <div class="head-main">
+    <div class="kicker">歌曲排位</div>
+    <h1 class="page-title">{{ song_title }}</h1>
+    <div class="page-sub">{{ region.label }} · musicID {{ music_id }}</div>
+  </div>
+  <div class="page-side">
+    <div class="count-block"><b>{{ total }}</b><span>条上榜</span></div>
+    <div class="page-hint"><b>{{ region_prefix }}查排位 {{ music_id }}</b> 按分数降序 · 同分并列</div>
+  </div>
+</header>
+
+<div class="rank-summary">
+  <div class="sum-cell"><div class="k">最高分</div><div class="v">{{ top_score_label }}</div></div>
+  <div class="sum-cell"><div class="k">上榜人数</div><div class="v">{{ total }} 人</div></div>
+  <div class="sum-cell"><div class="k">展示条数</div><div class="v">{{ rows | length }} 条</div></div>
+  <div class="sum-cell"><div class="k">玩家身份</div><div class="v">已隐藏</div></div>
+</div>
+
+{% if rows %}
+<div class="pr-table is-song">
+  <div class="pr-head">
+    <span>名次</span>
+    <span>分数</span>
+    <span>同分标记</span>
+  </div>
+  {% for row in rows %}
+  <div class="pr-row{% if row.top %} top{% endif %}">
+    <span><span class="rank-badge">#{{ row.rank }}</span></span>
+    <span class="pr-num">{{ row.score_label }}</span>
+    <span>{% if row.tied %}<span class="tie-chip">并列</span>{% else %}<span class="pr-muted">—</span>{% endif %}</span>
+  </div>
+  {% endfor %}
+</div>
+{% else %}
+<div class="empty">
+  <div class="empty-icon">♫</div>
+  <div class="empty-title">暂无排位数据</div>
+  <div class="empty-text">当前歌曲还没有公开的上榜记录。</div>
+</div>
+{% endif %}
+
+{% if overflow %}
+<div class="overflow-note">结果过多：共 <b>{{ total }}</b> 条，图片仅展示前 <b>{{ rows | length }}</b> 条。</div>
+{% endif %}
+<div class="pr-note"><b>说明</b>：按分数降序显示，同分共享较好名次；玩家姓名与资料 ID 不在此页展示。</div>
+</div>
+{% endblock %}

@@ -337,6 +337,54 @@ class CloudClient:
         )
         return payload if isinstance(payload, dict) else {}
 
+    async def music_ranking(self, region: str, music_id: int) -> dict[str, Any]:
+        """Public score leaderboard for one song."""
+        payload = await self.get_json(
+            f"/v1/music/{quote(region, safe='')}/{int(music_id)}/ranking"
+        )
+        if not isinstance(payload, dict):
+            raise CloudError("ournotes-cloud 返回了无法识别的歌曲排位格式", code="protocol")
+        return payload
+
+    async def arena_ranking(
+        self,
+        region: str,
+        season_id: int,
+        ranking_start: int,
+        ranking_end: int,
+        *,
+        band_id: int | None = None,
+    ) -> dict[str, Any]:
+        """Public Arena leaderboard; an explicit ``band_id=0`` remains a query parameter."""
+        params = {"bandId": str(int(band_id))} if band_id is not None else None
+        payload = await self.get_json(
+            f"/v1/arena/{quote(region, safe='')}/{int(season_id)}/ranking/"
+            f"{int(ranking_start)}/{int(ranking_end)}",
+            params=params,
+        )
+        if not isinstance(payload, dict):
+            raise CloudError("ournotes-cloud 返回了无法识别的激奏舞台排行格式", code="protocol")
+        return payload
+
+    async def arena_player(
+        self,
+        region: str,
+        season_id: int,
+        band_id: int,
+        profile_id: str,
+        *,
+        window: int = 5,
+    ) -> dict[str, Any]:
+        """Personal Arena row and surrounding rank window for one profile id."""
+        payload = await self.get_json(
+            f"/v1/arena/{quote(region, safe='')}/{int(season_id)}/player/"
+            f"{quote(str(profile_id), safe='')}",
+            params={"bandId": str(int(band_id)), "window": str(int(window))},
+        )
+        if not isinstance(payload, dict):
+            raise CloudError("ournotes-cloud 返回了无法识别的个人激奏排行格式", code="protocol")
+        return payload
+
     async def ranking_line(self, region: str, event_id: int, ranks: str = "1,10,100") -> dict[str, Any]:
         """Current line from the optional ranking history service."""
         payload = await self.get_json(

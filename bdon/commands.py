@@ -511,6 +511,76 @@ COMMAND_SPECS: tuple[CommandSpec, ...] = (
         icon="♯",
     ),
     CommandSpec(
+        id="song_ranking",
+        kind="song_ranking",
+        primary="查排位",
+        aliases=("歌曲排位", "查歌曲排位", "music-ranking"),
+        category="榜线、公告与组卡",
+        label="歌曲排位",
+        usage="{prefix}查排位 <歌曲名 | musicID>",
+        description="公开歌曲分数榜单，歌曲名由本地 MasterData 选择；数字 musicID 可直接查询。按分数降序显示，同分并列，图片最多展示 100 条（渲染失败回退文本），不展示玩家身份。",
+        examples=("{prefix}查排位 迷星叫", "{prefix}查排位 100001"),
+        help_body=(
+            "【查排位】查询指定歌曲的公开分数榜单\n"
+            "用法：{prefix}查排位 <歌曲名 | musicID>\n"
+            "按歌曲名搜索本地 MasterData；musicID 可直接查询，名称匹配多首时会列出候选 ID。\n"
+            "仅使用 ournotes-cloud；按分数降序显示，同分并列，图片优先、失败回退纯文本，最多 100 条，不展示玩家姓名。\n"
+            "例：{prefix}查排位 迷星叫\n"
+            "例：{prefix}查排位 100001"
+        ),
+        icon="♫",
+    ),
+    CommandSpec(
+        id="arena_ranking",
+        kind="arena_ranking",
+        primary="查激奏舞台排行",
+        aliases=("激奏舞台排行", "查激奏排行", "arena-ranking"),
+        category="榜线、公告与组卡",
+        label="激奏舞台排行",
+        usage="{prefix}查激奏舞台排行 [seasonID] [rankingStart-rankingEnd] [乐队名 | bandId=N]",
+        description="默认查询 MasterData 当前赛季前 10 名；可指定赛季、连续名次范围（最多 100 名）及乐队。缺少当期数据时请直接填写 seasonID；未选乐队时不传 bandId，显式 0 会保留。仅走 cloud，图片优先、渲染失败回退纯文本，默认隐藏玩家名；个人名次请用「查排行」。",
+        examples=("{prefix}查激奏舞台排行", "{prefix}查激奏舞台排行 2 1-20", "{prefix}查激奏舞台排行 2 1-10 bandId=0"),
+        help_body=(
+            "【查激奏舞台排行】查询公开 Arena 榜单\n"
+            "用法：{prefix}查激奏舞台排行 [seasonID] [rankingStart-rankingEnd] [乐队名 | bandId=N]\n"
+            "默认按 MasterData 选择当前赛季并查询前 10 名；没有可用赛季时可直接指定 seasonID。\n"
+            "名次范围最多 100 条；可按乐队名称或 bandId 筛选。省略乐队筛选与 bandId=0 含义不同。\n"
+            "仅使用 ournotes-cloud，保留上游名次和点数；图片优先、失败回退纯文本，隐藏玩家名；个人名次请用「查排行」。\n"
+            "例：{prefix}查激奏舞台排行\n"
+            "例：{prefix}查激奏舞台排行 2 1-20\n"
+            "例：{prefix}查激奏舞台排行 2 1-10 bandId=0"
+        ),
+        icon="♯",
+    ),
+    CommandSpec(
+        id="personal_ranking",
+        kind="personal_ranking",
+        primary="查排行",
+        aliases=("个人排行", "查我的排行", "my-ranking", "player-ranking"),
+        category="榜线、公告与组卡",
+        label="个人激奏排行",
+        usage="{prefix}查排行 [区服] 激奏 [我|uN|资料ID] [乐队名|bandId=N] [S赛季]",
+        description="查询激奏舞台个人排名及附近名次。默认用当前区服主号；可在指令后写区服（如 tw）、uN 槽位、资料 ID、乐队名/bandId 和赛季（如 S2）。图片展示附近 11 名、头像、玩家等级、积分与距前一名分差；渲染失败回退文本。",
+        examples=(
+            "{prefix}查排行 tw 激奏 我",
+            "{prefix}查排行 激奏 我 MyGO",
+            "{prefix}查排行 tw 激奏 21111111111 bandId=1 S2",
+        ),
+        help_body=(
+            "【查排行】查询激奏舞台个人排行与附近名次\n"
+            "用法：{prefix}查排行 [区服] 激奏 [我|uN|资料ID] [乐队名|bandId=N] [S赛季]\n"
+            "区服可写在指令后（tw/hk/cn/jp/kr/en）；不写时用指令前缀或默认区服。\n"
+            "目标支持：我（当前绑定主号）、u1..uN（绑定槽位）、或直接填写资料 ID。\n"
+            "乐队可写名称或 bandId=N；省略时优先按资料收藏成员所在乐队，无法确定时用 bandId=1。\n"
+            "赛季可写 S2 / season=2；省略时按 MasterArenaSeason 选择当前赛季。\n"
+            "仅使用 ournotes-cloud；展示个人名次、附近 11 名、头像、玩家 Rank、积分和分差。\n"
+            "例：{prefix}查排行 tw 激奏 我\n"
+            "例：{prefix}查排行 激奏 我 MyGO\n"
+            "例：{prefix}查排行 tw 激奏 21111111111 bandId=1 S2"
+        ),
+        icon="♯",
+    ),
+    CommandSpec(
         id="announcements",
         kind="announcements",
         primary="公告",

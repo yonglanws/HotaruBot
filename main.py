@@ -61,6 +61,8 @@ from .bdon.chartsheet import build_sheet, song_chart_metrics
 from .bdon.calendar import (
     EventSelectorError,
     build_ranking_events,
+    current_arena_season,
+    event_unix_seconds,
     parse_event_id,
     parse_event_selector,
     resolve_event_selector,
@@ -180,6 +182,7 @@ from .bdon.save import (
     SaveError,
     SaveSummary,
     parse_rank_rows,
+    rank_for_exp,
     summarize_songs,
     summary_from_progression,
 )
@@ -205,6 +208,9 @@ KIND_ACCENTS = {
     "song_progress": "#3E53A8",
     "help": "#4C9DF0",
     "ranking": "#D9A441",
+    "song_ranking": "#4C9DF0",
+    "arena_ranking": "#D9A441",
+    "personal_ranking": "#D9A441",
 }
 
 CATALOG_SUBKINDS = {
@@ -352,6 +358,449 @@ def _ranking_int(value: Any) -> int | None:
     except (ValueError, OverflowError):
         return None
     return number if -(2**63) <= number < 2**63 else None
+
+
+def _public_rank_value(value: Any) -> str:
+    """Bound a value for chat output while preserving its upstream representation."""
+    if value is None or isinstance(value, (bool, list, dict)):
+        return ""
+    return str(value).replace("\r", " ").replace("\n", " ").strip()[:64]
+
+
+def _parse_song_ranking_rows(data: dict[str, Any]) -> list[dict[str, Any]]:
+    """Sort song rows by score and attach competition ranks plus tie flags."""
+    players = data.get("players")
+    if players is None:
+        players = []
+    if not isinstance(players, list):
+        raise CloudError("ournotes-cloud 返回了无法识别的歌曲排位格式", code="protocol")
+    scored: list[tuple[int, int]] = []
+    for index, player in enumerate(players):
+        if not isinstance(player, dict):
+            raise CloudError("ournotes-cloud 返回了无法识别的歌曲排位记录", code="protocol")
+        score = _ranking_int(player.get("score"))
+        scored.append((score if score is not None else 0, index))
+    scored.sort(key=lambda item: (-item[0], item[1]))
+    counts: dict[int, int] = {}
+    for score, _ in scored:
+        counts[score] = counts.get(score, 0) + 1
+    rows: list[dict[str, Any]] = []
+    rank = 0
+    previous_score: int | None = None
+    for position, (score, _) in enumerate(scored):
+        if position == 0 or score != previous_score:
+            rank = position + 1
+        previous_score = score
+        rows.append(
+            {
+                "rank": rank,
+                "score": score,
+                "score_label": f"{score:,}",
+                "tied": counts[score] > 1,
+                "top": rank <= 3,
+            }
+        )
+    return rows
+
+
+def _format_song_score_ranking(
+    region: str, title: str, data: dict[str, Any]
+) -> str:
+    """Sort the public song board by score; tied scores share the better rank."""
+    rows = _parse_song_ranking_rows(data)
+    label = REGIONS[region].label if region in REGIONS else region
+    if not rows:
+        return f"{title} · {label}暂无排位数据。"
+
+    lines = [f"{title} · {label}（按分数排序，同分并列；隐藏玩家姓名）"]
+    for row in rows[:MAX_RANKS]:
+        lines.append(f"#{row['rank']}  {row['score']}")
+    if len(rows) > MAX_RANKS:
+        lines.append(f"结果过多：共 {len(rows)} 条，显示前 {MAX_RANKS} 条。")
+    return "\n".join(lines)
+
+
+def _format_public_int_label(value: str) -> str:
+    if re.fullmatch(r"-?\d+", value):
+        return f"{int(value):,}"
+    return value
+
+
+def _parse_arena_ranking_rows(data: dict[str, Any]) -> list[dict[str, Any]]:
+    """Keep Arena rows in upstream order and preserve rank/point as returned."""
+    raw_rows = data.get("ranking")
+    if raw_rows is None:
+        raw_rows = []
+    if not isinstance(raw_rows, list):
+        raise CloudError("ournotes-cloud 返回了无法识别的激奏舞台排行格式", code="protocol")
+    rows: list[dict[str, Any]] = []
+    for raw_row in raw_rows:
+        if not isinstance(raw_row, dict):
+            raise CloudError("ournotes-cloud 返回了无法识别的激奏舞台排行记录", code="protocol")
+        rank = _public_rank_value(raw_row.get("rank"))
+        if not rank:
+            raise CloudError("ournotes-cloud 返回的激奏舞台排行缺少 rank", code="protocol")
+        point = _public_rank_value(0 if raw_row.get("point") is None else raw_row.get("point"))
+        rank_number = _ranking_int(rank)
+        rows.append(
+            {
+                "rank": rank,
+                "point": point,
+                "point_label": _format_public_int_label(point),
+                "top": rank_number is not None and 0 < rank_number <= 3,
+            }
+        )
+    return rows
+
+
+def _format_arena_ranking(
+    region: str, title: str, data: dict[str, Any]
+) -> str:
+    """Format Arena data in upstream order, without recalculating rank or point."""
+    rows = _parse_arena_ranking_rows(data)
+    label = REGIONS[region].label if region in REGIONS else region
+    if not rows:
+        return f"{title} · {label}暂无排位数据。"
+    lines = [f"{title} · {label}（隐藏玩家姓名）"]
+    max_rank = _public_rank_value(data.get("maxRank"))
+    if max_rank:
+        lines.append(f"榜单上限：{max_rank}")
+    for row in rows[:MAX_RANKS]:
+        lines.append(f"#{row['rank']}  {row['point']}")
+    if len(rows) > MAX_RANKS:
+        lines.append(f"结果过多：共 {len(rows)} 条，显示前 {MAX_RANKS} 条。")
+    return "\n".join(lines)
+
+
+@dataclass(frozen=True)
+class ArenaRankingArgs:
+    season_id: int | None
+    ranking_start: int
+    ranking_end: int
+    band_query: str | None
+
+
+def _parse_arena_ranking_args(tokens: list[str]) -> ArenaRankingArgs:
+    season_id: int | None = None
+    ranking_window: tuple[int, int] | None = None
+    extra_numbers: list[int] = []
+    band_parts: list[str] = []
+    explicit_band = False
+    index = 0
+    while index < len(tokens):
+        token = unicodedata.normalize("NFKC", tokens[index]).strip()
+        lowered = token.lower()
+        band_match = re.fullmatch(r"(?:band(?:id)?|乐队)\s*[:=]\s*(.*)", token, re.IGNORECASE)
+        if band_match:
+            if explicit_band or band_parts:
+                raise ValueError("乐队筛选只能指定一次，请使用 bandId=<ID> 或乐队名称。")
+            band_query = unicodedata.normalize("NFKC", band_match.group(1)).strip()
+            if not band_query:
+                raise ValueError("bandId 不能为空。")
+            if re.fullmatch(r"-\d+", band_query):
+                raise ValueError("bandId 必须是非负整数或有效乐队名称。")
+            explicit_band = True
+            band_parts = [band_query]
+            index += 1
+            continue
+        if lowered in {"band", "bandid", "乐队"}:
+            if explicit_band or band_parts or index + 1 >= len(tokens):
+                raise ValueError("用法：bandId=<乐队ID>，例如 bandId=0。")
+            explicit_band = True
+            index += 1
+            band_parts = [unicodedata.normalize("NFKC", tokens[index]).strip()]
+            if not band_parts[0] or re.fullmatch(r"-\d+", band_parts[0]):
+                raise ValueError("bandId 必须是非负整数或有效乐队名称。")
+            index += 1
+            continue
+        range_match = re.fullmatch(r"#?(\d+)\s*[-~～–—－至到]\s*#?(\d+)", token)
+        if range_match:
+            if ranking_window is not None or extra_numbers:
+                raise ValueError("名次范围只能指定一次。")
+            ranking_window = (int(range_match.group(1)), int(range_match.group(2)))
+            index += 1
+            continue
+        if re.fullmatch(r"-\d+", token):
+            raise ValueError("seasonID 必须是正整数，bandId 必须是非负整数。")
+        normalized_id = token.lstrip("#＃")
+        if normalized_id.isdecimal():
+            number = int(normalized_id)
+            if season_id is None:
+                if number <= 0 or number > 2**63 - 1:
+                    raise ValueError("seasonID 必须是正整数。")
+                season_id = number
+            else:
+                extra_numbers.append(number)
+            index += 1
+            continue
+        band_parts.append(token)
+        index += 1
+
+    if explicit_band and len(band_parts) != 1:
+        raise ValueError("一次只能指定一个乐队筛选条件。")
+    if ranking_window is not None and extra_numbers:
+        raise ValueError("名次范围请使用 start-end 写法。")
+    if extra_numbers:
+        if len(extra_numbers) != 2:
+            raise ValueError("名次范围请同时提供起止名次，或使用 start-end 写法。")
+        ranking_window = (extra_numbers[0], extra_numbers[1])
+    start, end = ranking_window or (1, 10)
+    if start <= 0 or end < start:
+        raise ValueError("名次范围必须是正整数，且结束名次不能小于起始名次。")
+    if end > 10_000_000 or end - start + 1 > MAX_RANKS:
+        raise ValueError(f"名次最多查询 {MAX_RANKS} 条，且不能超过 10000000。")
+    band_query = " ".join(part for part in band_parts if part).strip() or None
+    return ArenaRankingArgs(season_id, start, end, band_query)
+
+
+def _resolve_arena_band_id(query: str, dataset: Any | None) -> int:
+    normalized = unicodedata.normalize("NFKC", query).strip()
+    if normalized.isdecimal():
+        band_id = int(normalized)
+        if band_id <= 2**63 - 1:
+            return band_id
+        raise ValueError("bandId 超出有效范围。")
+    if dataset is None:
+        raise ValueError("乐队名称暂不可用，请改用 bandId=<乐队ID>。")
+    needle = normalized.casefold()
+    matches = [
+        band for band in dataset.bands.values()
+        if needle == str(band.id)
+        or needle == str(band.name).casefold()
+        or needle in str(getattr(band, "search_names", "")).casefold().split()
+    ]
+    if len(matches) != 1:
+        raise ValueError("无法唯一识别乐队，请使用 bandId=<乐队ID> 指定。")
+    return int(matches[0].id)
+
+
+@dataclass(frozen=True)
+class PersonalRankingArgs:
+    target_kind: str  # self | slot | profile
+    slot: int | None = None
+    profile_id: str | None = None
+    season_id: int | None = None
+    band_query: str | None = None
+
+
+def _parse_personal_ranking_args(tokens: list[str], region: str) -> PersonalRankingArgs:
+    """Parse ``[激奏] [我|uN|资料ID] [乐队|bandId=N] [S赛季]``.
+
+    The leading region token is handled by the caller so it can also choose the
+    render script. A short bare number is a season when the target is already
+    known; a number that is a valid profile id for the region is a target.
+    """
+    if not tokens:
+        raise ValueError("用法：查排行 [区服] 激奏 [我|uN|资料ID] [乐队名|bandId=N] [S赛季]")
+    mode = unicodedata.normalize("NFKC", tokens[0]).strip().lower()
+    if mode not in {"激奏", "激奏舞台", "arena", "gekisou"}:
+        raise ValueError("目前支持「激奏」模式，例如：查排行 tw 激奏 我。")
+    target_kind: str | None = None
+    slot: int | None = None
+    profile_id: str | None = None
+    season_id: int | None = None
+    band_query: str | None = None
+    band_parts: list[str] = []
+    explicit_band = False
+    index = 1
+    while index < len(tokens):
+        token = unicodedata.normalize("NFKC", tokens[index]).strip()
+        lowered = token.lower()
+        if not token:
+            index += 1
+            continue
+        if lowered in {"我", "自己", "本人", "me", "self"}:
+            if target_kind is not None:
+                raise ValueError("查询目标只能指定一次。")
+            target_kind = "self"
+            index += 1
+            continue
+        slot_match = re.fullmatch(r"u([1-9]\d?)", lowered)
+        if slot_match:
+            if target_kind is not None:
+                raise ValueError("查询目标只能指定一次。")
+            target_kind = "slot"
+            slot = int(slot_match.group(1))
+            index += 1
+            continue
+        season_match = re.fullmatch(r"(?:season|赛季|賽季)\s*[:=]?\s*([1-9]\d*)", token, re.IGNORECASE)
+        if season_match is None:
+            season_match = re.fullmatch(r"[sS]([1-9]\d*)", token)
+        if season_match:
+            if season_id is not None:
+                raise ValueError("赛季只能指定一次。")
+            season_id = int(season_match.group(1))
+            index += 1
+            continue
+        if re.fullmatch(r"[sS]\d+", token):
+            raise ValueError("赛季必须是正整数，例如 S2。")
+        if lowered in {"season", "赛季", "賽季"}:
+            if season_id is not None or index + 1 >= len(tokens):
+                raise ValueError("赛季请写成 S2 或 season=2。")
+            raw = unicodedata.normalize("NFKC", tokens[index + 1]).strip()
+            if not raw.isdecimal() or int(raw) <= 0:
+                raise ValueError("赛季必须是正整数。")
+            season_id = int(raw)
+            index += 2
+            continue
+        band_match = re.fullmatch(r"(?:band(?:id)?|乐队|樂隊)\s*[:=]\s*(.*)", token, re.IGNORECASE)
+        if band_match:
+            if explicit_band or band_parts:
+                raise ValueError("乐队只能指定一次，请使用 bandId=<ID> 或乐队名称。")
+            band_query = unicodedata.normalize("NFKC", band_match.group(1)).strip()
+            if not band_query:
+                raise ValueError("bandId 不能为空。")
+            if re.fullmatch(r"-\d+", band_query):
+                raise ValueError("bandId 必须是正整数或有效乐队名称。")
+            explicit_band = True
+            index += 1
+            continue
+        if lowered in {"band", "bandid", "乐队", "樂隊"}:
+            if explicit_band or band_parts or index + 1 >= len(tokens):
+                raise ValueError("用法：bandId=<乐队ID>，例如 bandId=1。")
+            explicit_band = True
+            index += 1
+            band_query = unicodedata.normalize("NFKC", tokens[index]).strip()
+            if not band_query or re.fullmatch(r"-\d+", band_query):
+                raise ValueError("bandId 必须是正整数或有效乐队名称。")
+            index += 1
+            continue
+        normalized = token.lstrip("#＃")
+        if normalized.isdecimal():
+            number = int(normalized)
+            if target_kind is None and validate_profile_id(region, normalized):
+                target_kind = "profile"
+                profile_id = normalized
+            elif season_id is None:
+                if number <= 0 or number > 2**63 - 1:
+                    raise ValueError("赛季必须是正整数。")
+                season_id = number
+            else:
+                raise ValueError("无法识别的数字参数；请用 S2 指定赛季，或直接填写资料 ID。")
+            index += 1
+            continue
+        if explicit_band and band_query:
+            raise ValueError("乐队只能指定一次，请使用 bandId=<ID> 或乐队名称。")
+        band_parts.append(token)
+        index += 1
+    if explicit_band and band_parts:
+        raise ValueError("乐队只能指定一次，请使用 bandId=<ID> 或乐队名称。")
+    if band_parts:
+        band_query = " ".join(band_parts).strip()
+    if target_kind is None:
+        target_kind = "self"
+    return PersonalRankingArgs(target_kind, slot, profile_id, season_id, band_query)
+
+
+def _parse_personal_ranking_response(
+    data: dict[str, Any],
+    region: str,
+    season_id: int,
+    band_id: int,
+    profile_id: str,
+) -> dict[str, Any]:
+    if not isinstance(data, dict):
+        raise CloudError("ournotes-cloud 返回了无法识别的个人激奏排行格式", code="protocol")
+    raw_rows = data.get("ranking")
+    if not isinstance(raw_rows, list):
+        raise CloudError("ournotes-cloud 返回了无法识别的个人激奏排行格式", code="protocol")
+
+    def positive(value: Any, field: str, *, allow_zero: bool = False) -> int:
+        number = _ranking_int(value)
+        if number is None or (number < 0 if allow_zero else number <= 0):
+            raise CloudError(f"ournotes-cloud 返回的个人激奏排行缺少有效的 {field}", code="protocol")
+        return number
+
+    rank = positive(data.get("rank"), "rank")
+    point = positive(data.get("point"), "point", allow_zero=True)
+    max_rank = positive(data.get("maxRank"), "maxRank")
+    window_start = positive(data.get("windowStart"), "windowStart")
+    window_end = positive(data.get("windowEnd"), "windowEnd")
+    if window_end < window_start:
+        raise CloudError("ournotes-cloud 返回的个人激奏排行窗口无效", code="protocol")
+    if str(data.get("profileId") or profile_id) != profile_id:
+        raise CloudError("ournotes-cloud 返回了其他玩家的个人激奏排行", code="protocol")
+    rows: list[dict[str, Any]] = []
+    previous_point: int | None = None
+    for raw_row in raw_rows:
+        if not isinstance(raw_row, dict):
+            raise CloudError("ournotes-cloud 返回了无法识别的个人激奏排行记录", code="protocol")
+        row_rank = positive(raw_row.get("rank"), "rank")
+        row_point = positive(raw_row.get("point"), "point", allow_zero=True)
+        profile = raw_row.get("profile")
+        if not isinstance(profile, dict):
+            raise CloudError("ournotes-cloud 返回的个人激奏排行缺少玩家资料", code="protocol")
+        name = str(profile.get("name") or "").strip() or "未知玩家"
+        row_profile_id = str(profile.get("profileId") or "").strip()
+        favorite = profile.get("favoriteMemberCard")
+        favorite = favorite if isinstance(favorite, dict) else {}
+        favorite_id = _ranking_int(favorite.get("cardId")) or 0
+        rank_exp = _ranking_int(profile.get("rankExp")) or 0
+        deck = raw_row.get("deck")
+        deck = deck if isinstance(deck, dict) else {}
+        gap: int | None = None
+        if previous_point is not None:
+            gap = previous_point - row_point
+        previous_point = row_point
+        rows.append(
+            {
+                "rank": row_rank,
+                "rank_label": f"#{row_rank}",
+                "point": row_point,
+                "point_label": _format_public_int_label(str(row_point)),
+                "gap": gap,
+                "gap_label": "" if gap is None else f"-{gap}",
+                "is_self": bool(raw_row.get("isSelf")) or row_profile_id == profile_id,
+                "profile_id": row_profile_id,
+                "name": name,
+                "rank_exp": rank_exp,
+                "player_rank": None,
+                "favorite_card_id": favorite_id,
+                "deck_name": str(deck.get("name") or "").strip(),
+                "top": 0 < row_rank <= 3,
+            }
+        )
+    if not any(row["is_self"] for row in rows):
+        raise CloudError("ournotes-cloud 返回的个人激奏排行未包含本人", code="protocol")
+    return {
+        "region": region,
+        "season_id": season_id,
+        "band_id": band_id,
+        "profile_id": profile_id,
+        "rank": rank,
+        "point": point,
+        "point_label": _format_public_int_label(str(point)),
+        "max_rank": max_rank,
+        "max_rank_label": _format_public_int_label(str(max_rank)),
+        "window_start": window_start,
+        "window_end": window_end,
+        "observed_at": _ranking_int(data.get("observedAt")) or 0,
+        "rows": rows,
+    }
+
+
+def _format_personal_ranking(
+    region: str,
+    band_label: str,
+    season_id: int,
+    parsed: dict[str, Any],
+) -> str:
+    label = REGIONS[region].label if region in REGIONS else region
+    lines = [
+        f"激奏舞台 · 个人排行 · {label} · 赛季 {season_id} · {band_label}",
+        f"第 {parsed['window_start']}–{parsed['window_end']} 名 · 榜单末名 {parsed['max_rank_label']} · 竞技场积分 {parsed['point_label']}",
+    ]
+    for row in parsed["rows"]:
+        marker = " ▶" if row["is_self"] else ""
+        rank_text = f"Rank {row['player_rank']}" if row["player_rank"] else ""
+        gap_text = f" · 距前 {row['gap_label']}" if row["gap_label"] else ""
+        details = " · ".join(part for part in (rank_text, row.get("band_name", "")) if part)
+        detail_text = f"（{details}）" if details else ""
+        lines.append(
+            f"#{row['rank']}{marker} {row['name']}{detail_text}  "
+            f"{row['point_label']}{gap_text}"
+        )
+    return "\n".join(lines)
 
 
 def _ordered_ranking_rows(raw: Any) -> list[tuple[int, dict[str, Any]]]:
@@ -1307,6 +1756,10 @@ class BdonPlugin(Star):
             yield event.plain_result(help_text("deck", _display_prefix(region_prefix)))
             return
 
+        if kind == "deck" and not args:
+            yield event.plain_result(help_text("deck", _display_prefix(region_prefix)))
+            return
+
         region, script = await self._resolve_effective_region(event, region_prefix)
 
         if kind == "default_region":
@@ -1346,7 +1799,7 @@ class BdonPlugin(Star):
                 yield result
             return
 
-        if kind in {"ranking", "announcements", "event_deck"}:
+        if kind in {"ranking", "song_ranking", "arena_ranking", "personal_ranking", "announcements", "event_deck"}:
             async for result in self._handle_cloud_query(
                 event, region, region_prefix, kind, args, script=script
             ):
@@ -5110,6 +5563,434 @@ class BdonPlugin(Star):
             return "", self._event_selector_hint(exc, prefix)
         return str(selected.id), None
 
+    async def _handle_song_ranking(
+        self,
+        event: AstrMessageEvent,
+        region: str,
+        script: str,
+        region_prefix: str,
+        args: str,
+        cloud: CloudClient,
+    ):
+        prefix = _display_prefix(region_prefix)
+        query = " ".join(tokenize_args(args))
+        if not query:
+            yield event.plain_result(f"用法：{prefix}查排位 <歌曲名 | musicID>\n例：{prefix}查排位 迷星叫")
+            return
+        normalized_query = unicodedata.normalize("NFKC", query).strip()
+        explicit_music_id = normalized_query.lstrip("#＃")
+        numeric_id: int | None = None
+        if explicit_music_id.isdecimal():
+            numeric_id = int(explicit_music_id)
+            if numeric_id <= 0 or numeric_id > 2**63 - 1:
+                yield event.plain_result("musicID 必须是有效的正整数。")
+                return
+
+        song = None
+        dataset = None
+        if numeric_id is not None:
+            # Numeric IDs are a cloud API selector themselves; local MasterData
+            # is only best-effort for a friendly title, never a prerequisite.
+            if self.manager.has_required_data(region):
+                try:
+                    dataset = await self.manager.get_dataset(region, script)
+                    song = next(
+                        (item for item in dataset.songs if item.id == numeric_id or item.display_id == numeric_id),
+                        None,
+                    )
+                    if song is not None:
+                        numeric_id = int(song.id)
+                except Exception as exc:  # noqa: BLE001 - cloud ranking still works
+                    logger.debug("[bdon] song title lookup unavailable: %s", type(exc).__name__)
+        else:
+            try:
+                dataset = await self.manager.get_dataset(region, script)
+            except Exception as exc:  # noqa: BLE001 - names require local MasterData
+                logger.warning("[bdon] song ranking selector unavailable: %s", type(exc).__name__)
+                yield event.plain_result(
+                    f"{REGIONS[region].label}歌曲数据暂不可用，无法按名称选择歌曲；请稍后重试或让管理员同步数据。"
+                )
+                return
+            songs = unique_by_id(dataset.songs)
+            resolved = resolve(songs, query, kind="song", public=True)
+            if resolved.mode != "detail" or resolved.item is None:
+                if not resolved.total:
+                    yield event.plain_result(
+                        f"没有找到匹配「{resolved.query}」的歌曲。可输入歌曲名或 musicID 查询。"
+                    )
+                    return
+                matches = resolved.items[:10]
+                lines = [f"{item.title}（musicID {item.id}）" for item in matches]
+                more = f"\n共匹配 {resolved.total} 首，请用名称或 musicID 缩小范围。" if resolved.total > len(matches) else "\n请用名称或 musicID 指定歌曲。"
+                yield event.plain_result("歌曲名称匹配多首：\n" + "\n".join(lines) + more)
+                return
+            song = resolved.item
+            numeric_id = int(song.id)
+
+        assert numeric_id is not None
+        song_title = str(getattr(song, "title", "") or f"歌曲 musicID {numeric_id}")
+        try:
+            data = await cloud.music_ranking(region, numeric_id)
+            try:
+                context = self._song_ranking_context(
+                    region, script, region_prefix, song_title, numeric_id, data
+                )
+                path = await self.renderer.render(
+                    "song_ranking.html",
+                    context,
+                    width=LIST_WIDTH,
+                    image_type="jpeg",
+                    quality=LIST_JPEG_QUALITY,
+                    scale=LIST_SCALE,
+                )
+            except CloudError:
+                raise
+            except Exception as exc:  # noqa: BLE001 - text fallback below
+                logger.warning("[bdon] song ranking render failed: %s", type(exc).__name__)
+            else:
+                if isinstance(path, (str, Path)) and str(path).strip():
+                    yield event.image_result(str(path))
+                    return
+            yield event.plain_result(
+                _format_song_score_ranking(
+                    region,
+                    f"歌曲排位：{song_title}（musicID {numeric_id}）",
+                    data,
+                )
+            )
+        except CloudError as exc:
+            yield event.plain_result(self._cloud_error_text(exc))
+        except Exception:  # noqa: BLE001 - public ranking has no local fallback
+            logger.exception("[bdon] song ranking query failed")
+            yield event.plain_result("歌曲排位查询失败，请稍后重试。")
+
+    async def _handle_arena_ranking(
+        self,
+        event: AstrMessageEvent,
+        region: str,
+        script: str,
+        region_prefix: str,
+        args: str,
+        cloud: CloudClient,
+    ):
+        prefix = _display_prefix(region_prefix)
+        try:
+            request = _parse_arena_ranking_args(tokenize_args(args))
+        except (ValueError, OverflowError) as exc:
+            yield event.plain_result(f"排行参数有误：{exc}\n用法：{prefix}查激奏舞台排行 [seasonID] [rankingStart-rankingEnd] [bandId=N]")
+            return
+
+        season_id = request.season_id
+        dataset = None
+        if season_id is None:
+            try:
+                table_path = self.manager.table_path(region, "MasterArenaSeason")
+                if not table_path.is_file():
+                    await self.manager.sync_region(region, force=False)
+                seasons = await asyncio.to_thread(
+                    self.manager.read_table, region, "MasterArenaSeason"
+                )
+                season_id = current_arena_season(
+                    seasons, timezone_name=REGIONS[region].timezone
+                )
+            except Exception as exc:  # noqa: BLE001 - explicit season ID remains a fallback
+                logger.warning("[bdon] ArenaSeason unavailable: %s", type(exc).__name__)
+                season_id = None
+            if season_id is None:
+                yield event.plain_result(
+                    f"{REGIONS[region].label}没有可用的当前激奏赛季；请检查 MasterArenaSeason 数据，"
+                    f"或直接指定 seasonID：{prefix}查激奏舞台排行 <seasonID>。"
+                )
+                return
+
+        band_id = None
+        if request.band_query is not None:
+            try:
+                band_query = unicodedata.normalize("NFKC", request.band_query).strip()
+                if not band_query.isdecimal():
+                    dataset = await self.manager.get_dataset(region, script)
+                band_id = _resolve_arena_band_id(band_query, dataset)
+            except ValueError as exc:
+                yield event.plain_result(f"乐队筛选参数有误：{exc}")
+                return
+            except Exception as exc:  # noqa: BLE001 - numeric bandId needs no MasterData
+                logger.warning("[bdon] Arena band selector unavailable: %s", type(exc).__name__)
+                yield event.plain_result("乐队数据暂不可用，请改用 bandId=<乐队ID> 指定。")
+                return
+
+        try:
+            data = await cloud.arena_ranking(
+                region,
+                season_id,
+                request.ranking_start,
+                request.ranking_end,
+                band_id=band_id,
+            )
+            try:
+                context = self._arena_ranking_context(
+                    region,
+                    script,
+                    region_prefix,
+                    season_id,
+                    request.ranking_start,
+                    request.ranking_end,
+                    band_id,
+                    data,
+                )
+                path = await self.renderer.render(
+                    "arena_ranking.html",
+                    context,
+                    width=LIST_WIDTH,
+                    image_type="jpeg",
+                    quality=LIST_JPEG_QUALITY,
+                    scale=LIST_SCALE,
+                )
+            except CloudError:
+                raise
+            except Exception as exc:  # noqa: BLE001 - text fallback below
+                logger.warning("[bdon] Arena ranking render failed: %s", type(exc).__name__)
+            else:
+                if isinstance(path, (str, Path)) and str(path).strip():
+                    yield event.image_result(str(path))
+                    return
+            title = (
+                f"激奏舞台排行 · 赛季 {season_id} · "
+                f"第 {request.ranking_start}–{request.ranking_end} 名"
+            )
+            if band_id is not None:
+                title += f" · bandId={band_id}"
+            yield event.plain_result(
+                _format_arena_ranking(region, title, data)
+            )
+        except CloudError as exc:
+            yield event.plain_result(self._cloud_error_text(exc))
+        except Exception:  # noqa: BLE001 - public ranking has no local fallback
+            logger.exception("[bdon] Arena ranking query failed")
+            yield event.plain_result("激奏舞台排行查询失败，请稍后重试。")
+
+    async def _handle_personal_ranking(
+        self,
+        event: AstrMessageEvent,
+        region: str,
+        script: str,
+        region_prefix: str,
+        args: str,
+        cloud: CloudClient,
+    ):
+        prefix = _display_prefix(region_prefix)
+        tokens = tokenize_args(args)
+        if tokens:
+            normalized_region = unicodedata.normalize("NFKC", tokens[0]).strip().lower()
+            if normalized_region in REGION_ALIASES:
+                tokens = tokens[1:]
+                arg_region, arg_script = resolve_region(normalized_region)
+                if region_prefix:
+                    prefix_region, _ = resolve_region(region_prefix)
+                    if arg_region != prefix_region:
+                        yield event.plain_result("指令前缀与参数区服不一致，请使用同一区服。")
+                        return
+                else:
+                    region, script = arg_region, arg_script
+        try:
+            request = _parse_personal_ranking_args(tokens, region)
+        except ValueError as exc:
+            yield event.plain_result(
+                f"排行参数有误：{exc}\n"
+                f"用法：{prefix}查排行 [区服] 激奏 [我|uN|资料ID] [乐队名|bandId=N] [S赛季]"
+            )
+            return
+
+        dataset = None
+        try:
+            if not hasattr(self.manager, "has_required_data") or self.manager.has_required_data(region):
+                dataset = await self.manager.get_dataset(region, script)
+        except Exception as exc:  # noqa: BLE001 - numeric bandId and profile still work
+            logger.warning("[bdon] personal ranking dataset unavailable: %s", type(exc).__name__)
+            dataset = None
+
+        if request.target_kind in {"self", "slot"}:
+            try:
+                actor = actor_from_event(event)
+                preferred_default = self._user_default_regions.get(actor.storage_key, "") if actor else ""
+                row = await self._resolve_cloud_binding_slot(
+                    event, cloud, region, slot=request.slot,
+                    preferred_default_region=preferred_default or None,
+                )
+            except BindingSlotError as exc:
+                yield event.plain_result(str(exc))
+                return
+            if row is None:
+                yield event.plain_result(
+                    f"尚未绑定{REGIONS[region].label}账号。请先私聊发送「{prefix}绑定」配对存档，"
+                    f"或直接查询资料 ID：{prefix}查排行 {region} 激奏 资料ID。"
+                )
+                return
+            profile_id = validate_profile_id(region, str(row.get("profileId") or ""))
+            if not profile_id:
+                yield event.plain_result(
+                    f"绑定资料 ID 格式无效：{self._profile_id_format_text(region, action='查排行')}"
+                )
+                return
+        else:
+            profile_id = validate_profile_id(region, str(request.profile_id or ""))
+            if not profile_id:
+                yield event.plain_result(
+                    f"排行参数有误：{self._profile_id_format_text(region, action='查排行')}"
+                )
+                return
+
+        seasons: list[dict[str, Any]] = []
+        try:
+            manager = self.manager
+            if hasattr(manager, "table_path") and hasattr(manager, "read_table"):
+                table_path = manager.table_path(region, "MasterArenaSeason")
+                if request.season_id is None and not table_path.is_file() and hasattr(manager, "sync_region"):
+                    await manager.sync_region(region, force=False)
+                seasons = await asyncio.to_thread(manager.read_table, region, "MasterArenaSeason")
+        except Exception as exc:  # noqa: BLE001 - explicit season ID remains a fallback
+            logger.warning("[bdon] ArenaSeason unavailable: %s", type(exc).__name__)
+            seasons = []
+        season_id = request.season_id
+        if season_id is None:
+            season_id = current_arena_season(
+                seasons, timezone_name=REGIONS[region].timezone
+            )
+            if season_id is None:
+                yield event.plain_result(
+                    f"{REGIONS[region].label}没有可用的当前激奏赛季；请检查 MasterArenaSeason 数据，"
+                    f"或直接指定 S2：{prefix}查排行 {region} 激奏 我 S2。"
+                )
+                return
+        season_window = None
+        for item in seasons:
+            if not isinstance(item, dict):
+                continue
+            if parse_event_id(str(item.get("_id") or "")) != season_id:
+                continue
+            season_window = event_unix_seconds(
+                {"startAt": item.get("_startAt"), "endAt": item.get("_endAt")},
+                timezone_name=REGIONS[region].timezone,
+            )
+            break
+
+        band_id = 0
+        if request.band_query is not None:
+            try:
+                band_id = _resolve_arena_band_id(request.band_query, dataset)
+            except ValueError as exc:
+                yield event.plain_result(f"乐队参数有误：{exc}")
+                return
+            if band_id <= 0:
+                yield event.plain_result("乐队参数有误：bandId 必须是正整数。")
+                return
+        else:
+            if dataset is not None:
+                profile_fn = getattr(cloud, "profile", None)
+                if callable(profile_fn):
+                    try:
+                        profile = await profile_fn(region, profile_id)
+                        favorite_id = _ranking_int(getattr(profile, "favorite_card_id", 0)) or 0
+                        if favorite_id:
+                            card = next(
+                                (item for item in dataset.cards if item.id == favorite_id), None
+                            )
+                            if card is not None and int(getattr(card, "band_id", 0) or 0) > 0:
+                                band_id = int(card.band_id)
+                    except Exception as exc:  # noqa: BLE001 - default band fallback
+                        logger.debug("[bdon] favorite band unavailable: %s", type(exc).__name__)
+            if band_id <= 0:
+                bands = getattr(dataset, "bands", {}) if dataset is not None else {}
+                band_id = 1 if not bands or 1 in bands else min(bands)
+        band = getattr(dataset, "bands", {}).get(band_id) if dataset is not None else None
+        band_name = str(getattr(band, "name", "") or "").strip() or f"bandId={band_id}"
+        band_color = str(getattr(band, "color", "") or "").strip() or KIND_ACCENTS["personal_ranking"]
+
+        try:
+            data = await cloud.arena_player(region, season_id, band_id, profile_id, window=5)
+            parsed = _parse_personal_ranking_response(
+                data, region, season_id, band_id, profile_id
+            )
+            cards_by_id: dict[int, Any] = {}
+            if dataset is not None:
+                cards_by_id = {
+                    int(item.id): item
+                    for item in getattr(dataset, "cards", [])
+                    if isinstance(getattr(item, "id", None), int)
+                }
+            player_rank_rows: list[tuple[int, int]] = []
+            if hasattr(self.manager, "read_table"):
+                try:
+                    player_rank_rows = parse_rank_rows(
+                        await asyncio.to_thread(
+                            self.manager.read_table, region, "MasterPlayerRank"
+                        )
+                    )
+                except Exception as exc:  # noqa: BLE001 - player rank is optional
+                    logger.debug("[bdon] MasterPlayerRank unavailable: %s", type(exc).__name__)
+            for row in parsed["rows"]:
+                card = cards_by_id.get(row["favorite_card_id"])
+                if card is not None:
+                    row["avatar"] = str(getattr(card, "thumb_url", "") or getattr(card, "face_url", "") or "")
+                    row["avatar_fallback"] = str(getattr(card, "thumb_fallback", "") or "")
+                    row["favorite_title"] = str(getattr(card, "title", "") or "")
+                    row["band_name"] = str(getattr(card, "band_name", "") or band_name)
+                    row["band_color"] = str(getattr(card, "band_color", "") or band_color)
+                else:
+                    row["avatar"] = ""
+                    row["avatar_fallback"] = ""
+                    row["favorite_title"] = ""
+                    row["band_name"] = band_name
+                    row["band_color"] = band_color
+                if row["rank_exp"] > 0 and player_rank_rows:
+                    row["player_rank"] = rank_for_exp(player_rank_rows, row["rank_exp"])
+                row["initial"] = (row["name"] or "?")[:1]
+            try:
+                context = self._personal_ranking_context(
+                    region,
+                    script,
+                    region_prefix,
+                    season_id,
+                    band_id,
+                    band_name,
+                    band_color,
+                    parsed,
+                    season_window,
+                )
+                path = await self.renderer.render(
+                    "arena_player.html",
+                    context,
+                    width=LIST_WIDTH,
+                    image_type="jpeg",
+                    quality=LIST_JPEG_QUALITY,
+                    scale=LIST_SCALE,
+                )
+            except CloudError:
+                raise
+            except Exception as exc:  # noqa: BLE001 - text fallback below
+                logger.warning("[bdon] personal ranking render failed: %s", type(exc).__name__)
+            else:
+                if isinstance(path, (str, Path)) and str(path).strip():
+                    yield event.image_result(str(path))
+                    return
+            yield event.plain_result(
+                _format_personal_ranking(region, band_name, season_id, parsed)
+            )
+        except CloudError as exc:
+            if exc.code == "arena_player_not_found":
+                yield event.plain_result(
+                    f"该玩家在赛季 {season_id} · {band_name} 的激奏舞台榜单未上榜。"
+                    f"{self._format_request_ref(exc)}"
+                )
+            elif exc.code == "arena_lookup_disabled":
+                yield event.plain_result(
+                    "个人激奏排行查询暂未启用，请管理员检查 ournotes-cloud 的 ARENA_LOOKUP_BASE 配置。"
+                )
+            else:
+                yield event.plain_result(self._cloud_error_text(exc))
+        except Exception:  # noqa: BLE001 - public ranking has no local fallback
+            logger.exception("[bdon] personal ranking query failed")
+            yield event.plain_result("个人激奏排行查询失败，请稍后重试。")
+
     async def _handle_cloud_query(
         self,
         event: AstrMessageEvent,
@@ -5187,6 +6068,24 @@ class BdonPlugin(Star):
             return
 
         try:
+            if kind == "song_ranking":
+                async for result in self._handle_song_ranking(
+                    event, region, script, region_prefix, args, cloud
+                ):
+                    yield result
+                return
+            if kind == "arena_ranking":
+                async for result in self._handle_arena_ranking(
+                    event, region, script, region_prefix, args, cloud
+                ):
+                    yield result
+                return
+            if kind == "personal_ranking":
+                async for result in self._handle_personal_ranking(
+                    event, region, script, region_prefix, args, cloud
+                ):
+                    yield result
+                return
             if kind == "ranking":
                 if not tokens:
                     yield event.plain_result(
@@ -5283,6 +6182,148 @@ class BdonPlugin(Star):
         except Exception:  # noqa: BLE001
             logger.exception("[bdon] cloud query %s failed", kind)
             yield event.plain_result("查询失败，请稍后重试。")
+
+    def _song_ranking_context(
+        self,
+        region: str,
+        script: str,
+        region_prefix: str,
+        song_title: str,
+        music_id: int,
+        data: dict[str, Any],
+    ) -> dict[str, Any]:
+        """Build the public song-score ranking image context without player identity."""
+        rows = _parse_song_ranking_rows(data)
+        visible = rows[:MAX_RANKS]
+        title = song_title.strip()[:128] or f"歌曲 {music_id}"
+        context = self._base_context(
+            region,
+            script,
+            region_prefix,
+            f"查排位 · {title}",
+            KIND_ACCENTS["song_ranking"],
+            page_width=LIST_WIDTH,
+        )
+        context.update(
+            {
+                "song_title": title,
+                "music_id": music_id,
+                "rows": visible,
+                "total": len(rows),
+                "top_score_label": f"{rows[0]['score']:,}" if rows else "暂无",
+                "overflow": len(rows) > len(visible),
+            }
+        )
+        return context
+
+    def _arena_ranking_context(
+        self,
+        region: str,
+        script: str,
+        region_prefix: str,
+        season_id: int,
+        ranking_start: int,
+        ranking_end: int,
+        band_id: int | None,
+        data: dict[str, Any],
+    ) -> dict[str, Any]:
+        """Build the public Arena ranking image context, keeping upstream order."""
+        rows = _parse_arena_ranking_rows(data)
+        visible = rows[:MAX_RANKS]
+        context = self._base_context(
+            region,
+            script,
+            region_prefix,
+            f"激奏舞台排行 · 赛季 {season_id}",
+            KIND_ACCENTS["arena_ranking"],
+            page_width=LIST_WIDTH,
+        )
+        context.update(
+            {
+                "season_id": season_id,
+                "ranking_start": ranking_start,
+                "ranking_end": ranking_end,
+                "band_id": band_id,
+                "band_label": f"bandId={band_id}" if band_id is not None else "全部乐队",
+                "rows": visible,
+                "total": len(rows),
+                "max_rank": _public_rank_value(data.get("maxRank")),
+                "overflow": len(rows) > len(visible),
+            }
+        )
+        return context
+
+    def _personal_ranking_context(
+        self,
+        region: str,
+        script: str,
+        region_prefix: str,
+        season_id: int,
+        band_id: int,
+        band_name: str,
+        band_color: str,
+        parsed: dict[str, Any],
+        season_window: tuple[int, int, int] | None,
+    ) -> dict[str, Any]:
+        """Build the personal Arena page context (11-row window around self)."""
+        remaining_label = ""
+        if season_window is not None:
+            _, end_ts, _ = season_window
+            remaining = end_ts - int(time.time())
+            if remaining > 0:
+                days, rem = divmod(remaining, 86400)
+                hours, rem = divmod(rem, 3600)
+                minutes = rem // 60
+                if days:
+                    remaining_label = f"{days} 天 {hours} 小时"
+                elif hours:
+                    remaining_label = f"{hours} 小时 {minutes} 分"
+                else:
+                    remaining_label = f"{max(1, minutes)} 分钟"
+            else:
+                remaining_label = "已结束"
+        observed_label = ""
+        if parsed["observed_at"]:
+            try:
+                tz = ZoneInfo(REGIONS[region].timezone)
+                observed_label = datetime.fromtimestamp(
+                    parsed["observed_at"], tz
+                ).strftime("%m-%d %H:%M")
+            except Exception:  # noqa: BLE001 - optional timestamp label
+                observed_label = ""
+        context = self._base_context(
+            region,
+            script,
+            region_prefix,
+            f"查排行 · {band_name}",
+            band_color,
+            page_width=LIST_WIDTH,
+        )
+        context.update(
+            {
+                "season_id": season_id,
+                "band_id": band_id,
+                "band_name": band_name,
+                "band_color": band_color,
+                "remaining_label": remaining_label,
+                "observed_at_label": observed_label,
+                "rank": parsed["rank"],
+                "rank_label": f"{parsed['rank']:,}",
+                "point": parsed["point"],
+                "point_label": parsed["point_label"],
+                "max_rank": parsed["max_rank"],
+                "max_rank_label": parsed["max_rank_label"],
+                "window_start": parsed["window_start"],
+                "window_end": parsed["window_end"],
+                "profile_id": parsed["profile_id"],
+                "rows": parsed["rows"],
+                "self_row": next(
+                    (row for row in parsed["rows"] if row["is_self"]), None
+                ),
+                "total": len(parsed["rows"]),
+            }
+        )
+        return context
 
     def _ranking_context(
         self,
