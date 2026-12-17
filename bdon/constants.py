@@ -283,6 +283,8 @@ OPTIONAL_TABLES: tuple[str, ...] = (
     # Character rank thresholds: read on demand by the profile command, not by
     # the dataset builder.
     "MasterCharacterRank",
+    # Player rank thresholds: read on demand by the personal Arena page.
+    "MasterPlayerRank",
     "MasterLiveMusicCategory",
     "MasterLeaderSkill",
     "MasterLiveSkill",
@@ -355,6 +357,8 @@ OPTIONAL_TABLES: tuple[str, ...] = (
     "MasterLiveTotalHighScoreRating",
     "MasterArenaRank",
     "MasterMissionLiveStage",
+    # Current season selector for the public Gekisou leaderboard.
+    "MasterArenaSeason",
 )
 
 ALL_TABLES: tuple[str, ...] = REQUIRED_TABLES + OPTIONAL_TABLES

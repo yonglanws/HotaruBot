@@ -57,7 +57,7 @@ astrbot_plugin_bdon/
 │   ├── deck.py                 # 组卡参数、视图、文本兜底
 │   ├── qq_buttons.py           # QQ 官机 Markdown + Keyboard 发送与多级降级
 │   ├── binding_ui.py           # 绑定引导、槽位面板、默认区服与报错交互按钮构建
-│   └── templates/              # 4 个共享模板 + 20 个页面模板
+│   └── templates/              # 5 个共享模板 + 22 个页面模板
 └── tests/                      # pytest 单测 + 渲染/字重脚本
 ```
 
@@ -95,11 +95,11 @@ astrbot_plugin_bdon/
 
 ### 3.2 别名表
 
-`COMMAND_ALIASES` 有 194 个触发词、30 个 kind；`ART_COMMANDS` 4 个、`SYNC_COMMANDS` 2 个，
-合计 200 个触发词（`bdon/constants.py` 的 `COMMAND_ALIASES` / `SYNC_COMMANDS`）。第一列是
+`COMMAND_ALIASES` 有 227 个触发词、34 个 kind；`ART_COMMANDS` 4 个、`SYNC_COMMANDS` 2 个，
+合计 233 个触发词（`bdon/constants.py` 的 `COMMAND_ALIASES` / `SYNC_COMMANDS`）。第一列是
 UI/帮助里的规范名（`KIND_COMMANDS`；模拟抽卡/重置/绑定等没有独立条目时用别名表首项）。
 新增 kind 必须同时补 `KIND_LABELS`、`KIND_COMMANDS` 与 `bdon/help.py` 的 `HELP_TEXT`
-（`tests/test_help.py` 会断言 30 个 kind 全覆盖）。
+（`tests/test_help.py` 会断言所有 kind 全覆盖）。
 
 | 规范名 | kind | 别名 |
 |---|---|---|
@@ -121,6 +121,9 @@ UI/帮助里的规范名（`KIND_COMMANDS`；模拟抽卡/重置/绑定等没有
 | 绑定存档 | `bind_save` | 綁定存檔、绑定、綁定、bind |
 | 解绑存档 | `unbind_save` | 解綁存檔、解绑、解綁 |
 | 查歌曲进度 | `song_progress` | 查歌曲進度、歌曲进度、歌曲進度、打歌进度、打歌進度、打歌信息、progress |
+| 查排位 | `song_ranking` | 歌曲排位、查歌曲排位、music-ranking |
+| 查激奏舞台排行 | `arena_ranking` | 激奏舞台排行、查激奏排行、arena-ranking |
+| 查排行 | `personal_ranking` | 个人排行、查我的排行、my-ranking |
 | 查榜 | `ranking` | 榜线、榜線、查线、查線、sk线、sk線、ranking |
 | 榜线历史 | `ranking_history` | 榜線歷史、查线历史、查線歷史、ranking-history |
 | 公告 | `announcements` | 通知、announcements |
@@ -146,9 +149,10 @@ UI/帮助里的规范名（`KIND_COMMANDS`；模拟抽卡/重置/绑定等没有
 1. **同步**：`SYNC_COMMANDS` → `_handle_sync`；非管理员直接拒绝（`main.py:725-728`）。
 2. **绑定/解绑**：只碰绑定存储/cloud，不依赖 MasterData（`main.py:550-555`）。
 3. **名片原图**：`_handle_profile_card_raw`（`main.py:564-569`）。
-4. **在线查询**：`ranking` / `announcements` 走 cloud；`event_deck` 走
-   `_get_online_client()`（cloud 或 Open Platform），输出纯文本
-   （`main.py:571-576`、`main.py:2625-2629`、`bdon/profile.py:452-458`）。
+4. **在线查询**：`ranking` / `song_ranking` / `arena_ranking` / `personal_ranking` / `announcements` 走 cloud；`event_deck` 走
+   `_get_online_client()`（cloud 或 Open Platform）。排行与公告为纯文本输出，`查榜` 与
+   `查排位` / `查激奏舞台排行` / `查排行` 优先图片、渲染失败回退文本
+   （`main.py:571-576`、`main.py` 中的在线查询分派、`bdon/profile.py:452-458`）。
 5. **组卡**：`deck` / `deck_challenge` / `deck_power` / `deck_songs` / `deck_events` / `deck_result` / `deck_guide`（`main.py` 的组卡分派）。
 6. **帮助**：不需要 MasterData，首次同步前也能出图（`main.py:585-599`）。
 7. **原图**：`card` / `scard` / `卡面` / `支援卡面`（`main.py:601-606`）。
@@ -169,9 +173,9 @@ UI/帮助里的规范名（`KIND_COMMANDS`；模拟抽卡/重置/绑定等没有
 
 | 形态 | 指令 |
 |---|---|
-| 渲染图（JPEG/PNG） | 查歌、查卡、查支援卡、查贴纸、查漫画、查活动、活动一览、查图鉴、查卡池、模拟抽卡、查谱面、查资料、查歌曲进度、帮助、组卡结果（图片开启且渲染成功） |
+| 渲染图（JPEG/PNG） | 查歌、查卡、查支援卡、查贴纸、查漫画、查活动、活动一览、查图鉴、查卡池、模拟抽卡、查谱面、查资料、查歌曲进度、查榜、查排位、查激奏舞台排行、查排行、帮助、组卡结果（图片开启且渲染成功） |
 | 原图直发 | `card` / `scard` / `卡面` / `支援卡面`；单条结果的贴纸/漫画/曲绘也会直发 |
-| 纯文本 | 查榜、公告、查卡组、组卡歌曲、组卡活动、组卡提交/排队/失败、绑定/解绑、错误提示 |
+| 纯文本 | 查榜、公告、查卡组、组卡歌曲、组卡活动、组卡提交/排队/失败、绑定/解绑、错误提示；排行渲染失败时回退文本 |
 
 - 列表**不分页**：`LIST_PAGE_SIZE = 10_000` 仍是不分页的开关，但渲染前统一按
   `LIST_ITEM_LIMIT = 40` 截断（`search.cap_items`，`bdon/constants.py`），超出时
@@ -273,6 +277,7 @@ python -m pytest tests -q
 | `tests/test_render_fixes.py` | 字体注入下标、WebP 扩展名、`/text2img` URL 候选 |
 | `tests/test_params.py` | 榜线名次解析（`1-10` / `1k` / `1w` / `#1` / 上限） |
 | `tests/test_ranking_command.py` | `查榜` 路由、默认档位、文本输出 |
+| `tests/test_public_rankings.py` | 歌曲分数榜排序/并列、Arena 输出、当前赛季、参数解析与 cloud 契约 |
 | `tests/test_deck_variants.py` | `挑战组卡` / `长草组卡` 默认 goal 与别名 |
 | `tests/test_deck_ux.py` | 组卡参数/视图/说明指令的 MoeNotes UX 回归 |
 | `tests/test_difficulty_and_script.py` | `ma` / `apd` 不支持提示、推断区服脚本 |

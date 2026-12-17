@@ -139,6 +139,32 @@ def parse_event_id(token: str) -> int | None:
     return event_id if 0 < event_id <= 2**63 - 1 else None
 
 
+def current_arena_season(
+    seasons: list[dict[str, Any]],
+    *,
+    timezone_name: str = "UTC",
+    now: datetime | None = None,
+) -> int | None:
+    """Select only a currently valid MasterArenaSeason in the server's timezone."""
+    current = _aware(now if now is not None else _utc_now(), timezone_name)
+    assert current is not None
+    current_ts = int(current.timestamp())
+    candidates: list[tuple[int, int]] = []
+    for season in seasons:
+        if not isinstance(season, dict):
+            continue
+        season_id = parse_event_id(str(season.get("_id") or ""))
+        window = event_unix_seconds(
+            {"startAt": season.get("_startAt"), "endAt": season.get("_endAt")},
+            timezone_name=timezone_name,
+        )
+        if season_id is not None and window is not None:
+            start, end, _ = window
+            if start <= current_ts <= end:
+                candidates.append((start, season_id))
+    return max(candidates)[1] if candidates else None
+
+
 def _utc_now() -> datetime:
     return datetime.now(dt_timezone.utc)
 

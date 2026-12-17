@@ -1,6 +1,6 @@
 # HotaruBot-Frontend（`astrbot_plugin_bdon`）
 
-《BanG Dream! Our Notes》全功能 AstrBot 插件（当前版本 `v1.12.0`，兼容 AstrBot `>= 4.5.0`）。提供歌曲、2D 谱面、卡牌、支援卡、贴纸、四格漫画、活动、卡池、图鉴、模拟抽卡、玩家资料卡、实时/历史榜线、游戏公告与 ournotes-deck 智能组卡查询。
+《BanG Dream! Our Notes》全功能 AstrBot 插件（当前版本 `v1.12.0`，兼容 AstrBot `>= 4.5.0`）。提供歌曲、2D 谱面、卡牌、支援卡、贴纸、四格漫画、活动、卡池、图鉴、模拟抽卡、玩家资料卡、歌曲分数排行、激奏舞台排行、实时/历史活动榜线、游戏公告与 ournotes-deck 智能组卡查询。
 
 > **前后端分工**：本插件是 HotaruBot 架构中的**前端薄客户端**——负责聊天指令解析、本地 MasterData 同步与检索、HTML 排版与生图（通过 AstrBot `html_render` / `t2i`）；实时查询、绑定、加密存档与组卡计算通过 HTTP 契约调用后端 `ournotes-cloud`（`HotaruBot-Backend` 仓库）。
 
@@ -12,9 +12,9 @@
 
 | 能力分类 | 核心指令 | 数据与运行依赖 |
 |---|---|---|
-| **本地静态图鉴** | `查歌`、`查曲绘`、`查谱面`、`查卡`、`查支援卡`、`card`/`scard`、`查贴纸`、`查漫画`、`查活动`、`活动一览`、`查卡池`、`模拟抽卡`、`重置抽卡`、`查图鉴`、`帮助` | 本地 MasterData（75 张表）+ `assets.bdon.moe` 素材，**无需后端** |
+| **本地静态图鉴** | `查歌`、`查曲绘`、`查谱面`、`查卡`、`查支援卡`、`card`/`scard`、`查贴纸`、`查漫画`、`查活动`、`活动一览`、`查卡池`、`模拟抽卡`、`重置抽卡`、`查图鉴`、`帮助` | 本地 MasterData（77 张表）+ `assets.bdon.moe` 素材，**无需后端** |
 | **公开在线查询** | `查资料`（`查名片`）、`名片原图`、`绑定存档`、`解绑存档`、`查卡组` | 优先走后端 `ournotes-cloud`；未配置 `cloud_base` 时，`查资料`/`名片原图`/`查卡组` 可退化直连 Open Platform（`moenotes_client_secret`） |
-| **云端专属查询** | `查榜`、`公告`、`同步榜线活动` | **必须配置 `cloud_base`**（`查榜` 整合实时榜线与 `5m`/`1h`/`1d` 历史走势曲线，不可用或缺档时自动以实时快照补齐） |
+| **云端专属查询** | `查排位`、`查激奏舞台排行`、`查排行`、`查榜`、`公告`、`同步榜线活动` | **必须配置 `cloud_base`**；歌曲榜与激奏舞台榜优先渲染图片（失败回退纯文本），激奏舞台榜默认选择当前赛季并可筛名次/乐队；`查排行` 查询激奏舞台个人排名与附近 11 名（支持 `我`/`uN`/资料 ID、区服、乐队与赛季）；`查榜` 整合实时榜线与 `5m`/`1h`/`1d` 历史走势曲线，不可用或缺档时自动以实时快照补齐 |
 | **私有存档与组卡** | `查歌曲进度`、`组卡`、`挑战组卡`、`长草组卡`、`组卡歌曲`、`组卡活动`、`组卡结果` | **必须配置 `cloud_base`** + 后端独立属主核验通过；授权后绑定或首次查询自动导入存档，StarMoe Box 重新上传且云端检测到版本变化时下一次查询/组卡自动更新快照，`查歌曲进度` 仅私聊，`组卡`/`挑战组卡`/`长草组卡`/`组卡结果` 支持私聊或群聊（群聊结果公开可见），`组卡歌曲`/`组卡活动` 为公开查询 |
 
 ---
@@ -68,6 +68,9 @@
 | `绑定存档` | `绑定`、`bind` | 私聊发送 `绑定` 直接获取 MoeNotes 配对链接与验证码（网页选择存档并确认，自动绑定并导入）；`绑定列表` 查看槽位；`绑定 资料ID` 只保存公开资料书签。回复保持精简，类似 Haruki |
 | `解绑存档` | `解绑` | 解绑指定槽位/资料 ID（多槽位时不填参数会列出槽位供选择，`解绑存档 全部` 清空当前范围；同步删除云端快照，但不撤销平台授权） |
 | `查歌曲进度` | `歌曲进度`、`打歌进度`、`progress` | 私聊查看已配对存档的四难度通关 / FC / AP 统计；尚未导入或云端存档版本已更新时自动导入 |
+| `查排位` | `歌曲排位`、`查歌曲排位`、`music-ranking` | 查询指定歌曲公开分数榜，按分数降序显示并列名次；支持歌曲名或 musicID，图片最多展示 100 条且隐藏玩家身份，渲染失败回退纯文本：`查排位 迷星叫`、`jp 查排位 100001` |
+| `查激奏舞台排行` | `激奏舞台排行`、`查激奏排行`、`arena-ranking` | 查询公开 Arena 榜，默认当前赛季前 10 名；可指定 `seasonID`、连续名次范围（最多 100 名）及乐队名/`bandId=N`。未选乐队不传 `bandId`，`bandId=0` 则是显式筛选；图片优先、失败回退纯文本，玩家名隐藏：`查激奏舞台排行`、`jp 查激奏舞台排行 2 1-20 bandId=0` |
+| `查排行` | `个人排行`、`查我的排行`、`my-ranking` | 查询激奏舞台个人排名与附近名次窗口：`查排行 tw 激奏 我`、`查排行 激奏 u2 MyGO S2`、`查排行 tw 激奏 21119987976 bandId=1`。省略目标时默认本人主号；省略乐队时按资料收藏成员所在乐队（无则 `bandId=1`）；图片展示头像、玩家 Rank、积分与距前一名分差，失败回退文本。云端默认使用 Haneoka 公开查询（`ARENA_LOOKUP_BASE`，默认 `https://haneoka.org`，置空可关闭） |
 | `查榜` | `榜线`、`查线`、`sk线`、`榜线历史`、`查线历史`、`ranking` | 活动榜线与时间轴平滑曲线（默认 34 档，图最多 40 档，末尾可接 `5m`/`1h`/`1d` 切换粒度，失败转最多 100 档文本）：`sk线 当期 1-10,1k`、`查榜 当期 100 5m` |
 | `公告` | `通知`、`announcements` | 游戏公告（`ALL` / `OPENING_EVENTS` / `BUG`）：`公告 BUG` |
 | `查卡组` | `活动卡组`、`event-deck` | 查询玩家在指定活动使用的卡组：`查卡组 上期 <playerId>` |
@@ -93,7 +96,7 @@
 
 | 配置项 | 默认值 | 说明 |
 |---|---|---|
-| `cloud_base` | 空 | `ournotes-cloud` 地址（如 `http://127.0.0.1:8081`）；填写后解锁榜线、公告、组卡与云端资料 |
+| `cloud_base` | 空 | `ournotes-cloud` 地址（如 `http://127.0.0.1:8081`）；填写后解锁歌曲/激奏排行、榜线、公告、组卡与云端资料 |
 | `cloud_api_key` | 空 | 对应后端 `CLOUD_API_KEY`（Bearer Token） |
 | `cloud_timeout` | `20` | 云端请求超时（秒，3–120） |
 | `moenotes_client_id` | 空 | Open Platform Client ID，用于拼接授权邀请链接 |
@@ -142,7 +145,7 @@
 3. **实时/历史榜线无缝兜底**：
    `查榜` 优先请求后端 `GET /v1/ranking/events/{region}/{eventID}/line`；遇 502/503/504 或存在 `missing: true` 档位时，前端会在 2 秒预算内自动向 `/v1/event/{region}/{eventID}/ranking` 拉取一次实时快照补齐当前显示。
 4. **渲染与资源缓存**：
-   - MasterData 通过 GitHub `If-None-Match` + 树 diff 增量同步 75 张表（10 必需 + 65 可选），仅在 `resource_version` 变化时清理谱面 JSON 缓存。
+   - MasterData 通过 GitHub `If-None-Match` + 树 diff 增量同步 77 张表（10 必需 + 67 可选），仅在 `resource_version` 变化时清理谱面 JSON 缓存。
    - Jinja2 模板内嵌 Noto Sans SC 可变字体子集（`res/noto-subset.b64.txt`）与图标 data URI，通过 `AstrBotRenderService` 截图，并按模板与 MasterData 版本缓存结果（组卡与模拟抽卡不缓存）。
 
 ---
@@ -161,7 +164,7 @@ astrbot_plugin_bdon/
 │   ├── masterdata.py / models.py / search.py / aliases.py / params.py
 │   ├── chart.py / chartsheet.py / gacha.py / skills.py / calendar.py / deck.py
 │   ├── render.py / render_metrics.py / icons.py / assets.py / constants.py / help.py
-│   └── templates/           # 4 个共享模板（base/_macros/_gacha_styles/_thumb_styles）+ 20 个页面模板
+│   └── templates/           # 5 个共享模板（base/_macros/_gacha_styles/_thumb_styles/_public_ranking_styles）+ 22 个页面模板
 └── tests/                   # pytest 单元测试与字体/图标/样本生成脚本
 ```
 
