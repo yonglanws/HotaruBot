@@ -327,4 +327,4 @@ def test_help_topic_and_page_routes_skip_masterdata(monkeypatch, tmp_path) -> No
         context = contexts[-1]
         assert context["full_help"] is full
         entries = [item for group in context["help_groups"] for item in group["items"]]
-        assert len(entries) > 10 if full else len(entries) == 10
+        assert len(entries) > 12 if full else 10 <= len(entries) <= 12

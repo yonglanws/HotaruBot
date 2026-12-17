@@ -81,12 +81,13 @@ def help_groups(prefix: str = "", *, full: bool = False) -> list[dict[str, Any]]
     return [
         {
             "title": "我的账号",
-            "sub": "先在私聊完成绑定",
+            "sub": "私聊绑定后解锁存档功能",
             "accent": "#0072C2",
             "items": [
-                short_item("bind_save", "私聊配对 MoeNotes 存档。", command=bind_word),
-                short_item("profile", "查看默认账号的资料卡。"),
-                short_item("song_progress", "私聊查看歌曲通关 / FC / AP 进度。"),
+                short_item("bind_save", "私聊配对 MoeNotes 存档并自动导入。", command=bind_word),
+                short_item("profile", "查本人、uN 槽位或 @群友 资料卡。"),
+                short_item("card_box", "查看本人卡牌持有与未持有缺口。", "未持有"),
+                short_item("song_progress", "私聊统计各难度通关 / FC / AP 进度。"),
             ],
         },
         {
@@ -94,9 +95,9 @@ def help_groups(prefix: str = "", *, full: bool = False) -> list[dict[str, Any]]
             "sub": "使用已绑定的默认账号",
             "accent": "#006D38",
             "items": [
-                short_item("deck", "为歌曲推荐队伍。", "迷星叫"),
+                short_item("deck", "为歌曲推荐队伍（可加「顶配」）。", "迷星叫"),
                 short_item(
-                    "deck_challenge", "按当期挑战曲组卡。", command=f"{deck_word} 挑战"
+                    "deck_challenge", "按当期挑战曲自动配队。", command=f"{deck_word} 挑战"
                 ),
                 short_item(
                     "deck_power", "组出综合力最高的队伍。", command=f"{deck_word} 综合力"
@@ -106,12 +107,13 @@ def help_groups(prefix: str = "", *, full: bool = False) -> list[dict[str, Any]]
         },
         {
             "title": "常用查询",
-            "sub": "关键词即可搜索",
+            "sub": "关键词、多词筛选或 #ID 均可",
             "accent": "#4F51BE",
             "items": [
-                short_item("song", "查询歌曲详情与难度。", "迷星叫"),
-                short_item("card", "查询角色卡牌。", "高松灯"),
-                short_item("ranking", "查看当期活动榜线。"),
+                short_item("song", "搜歌曲详情、谱面与期望实效。", "迷星叫"),
+                short_item("card", "搜角色卡牌与属性星级筛选。", "高松灯"),
+                short_item("ranking", "查当期活动榜线与时速曲线。"),
+                short_item("personal_ranking", "查激奏舞台个人排名与周边名次。"),
             ],
         },
     ]

@@ -84,15 +84,15 @@ COMMAND_SPECS: tuple[CommandSpec, ...] = (
         aliases=("查曲", "查歌曲", "歌曲", "song", "music", "看歌", "看歌曲", "查bpm"),
         category="资料查询",
         label="歌曲",
-        usage="{prefix}查歌 [关键词 | #ID]",
-        description="不填关键词时浏览最新 20 首；填关键词时搜索全表，唯一命中直接打开详情。",
+        usage="{prefix}查歌 [关键词 | #ID | 条件] [p页码]",
+        description="支持空格组合筛（如属性、乐队、EX>=27）及 p2 翻页；不填关键词浏览最新 20 首。",
         examples=("{prefix}查歌 迷星叫", "{prefix}查歌 #100001"),
         help_body=(
             "【查歌】歌曲详情或搜索结果\n"
-            "用法：{prefix}查歌 [关键词 | #ID]\n"
-            "不填关键词时浏览最新 20 首；填关键词时搜索全表，唯一命中直接打开详情。\n"
+            "用法：{prefix}查歌 [关键词 | #ID | 条件] [p页码]\n"
+            "不填关键词时浏览最新 20 首；支持空格多词筛选（如乐队、属性、EX>=27）与 p2 翻页，唯一命中直接打开详情（含实效与 ANVO）。\n"
             "例：{prefix}查歌 迷星叫\n"
-            "例：{prefix}查歌 #100001"
+            "例：{prefix}查歌 EX>=27"
         ),
         icon="♪",
     ),
@@ -103,15 +103,15 @@ COMMAND_SPECS: tuple[CommandSpec, ...] = (
         aliases=("查牌", "查卡牌", "查卡面", "看卡", "看卡面", "卡牌列表", "cards", "card-list"),
         category="资料查询",
         label="卡牌",
-        usage="{prefix}查卡 [关键词 | #ID]",
-        description="关键词可以是卡名、角色、乐队、稀有度或卡牌 ID。",
-        examples=("{prefix}查卡 #64", "{prefix}查卡 高松灯"),
+        usage="{prefix}查卡 [关键词 | #ID | 条件] [p页码]",
+        description="支持卡名、角色、乐队、属性、星级多词组合过滤及 p2 翻页。",
+        examples=("{prefix}查卡 #64", "{prefix}查卡 高松灯 4星"),
         help_body=(
             "【查卡】成员卡详情或搜索结果\n"
-            "用法：{prefix}查卡 [关键词 | #ID]\n"
-            "关键词可以是卡名、角色、乐队、稀有度或卡牌 ID。\n"
+            "用法：{prefix}查卡 [关键词 | #ID | 条件] [p页码]\n"
+            "支持卡名、角色、乐队、属性、星级/稀有度空格组合筛选（如 MyGO 4星 红赤），结果过多可用 p2 翻页。\n"
             "例：{prefix}查卡 #64\n"
-            "例：{prefix}查卡 高松灯"
+            "例：{prefix}查卡 高松灯 4星"
         ),
         icon="▣",
     ),
@@ -274,7 +274,6 @@ COMMAND_SPECS: tuple[CommandSpec, ...] = (
             "例：{prefix}查卡池 招募"
         ),
         icon="★",
-        wide=True,
     ),
     CommandSpec(
         id="gacha_sim",
@@ -319,7 +318,7 @@ COMMAND_SPECS: tuple[CommandSpec, ...] = (
             "例：{prefix}重置抽卡"
         ),
         include_in_kind_maps=False,
-        icon="清",
+        icon="×",
     ),
     # -- 玩家资料与账号 --------------------------------------------------------
     CommandSpec(
@@ -345,7 +344,6 @@ COMMAND_SPECS: tuple[CommandSpec, ...] = (
         ),
         supports_multi_account=True,
         icon="◉",
-        wide=True,
     ),
     CommandSpec(
         id="profile_card_raw",
@@ -542,7 +540,7 @@ COMMAND_SPECS: tuple[CommandSpec, ...] = (
             "分数线", "分數線", "查分数线", "查分數線",
             "榜线历史", "榜線歷史", "查线历史", "查線歷史", "ranking-history",
         ),
-        category="榜线、公告与组卡",
+        category="榜线与排行",
         label="活动榜线",
         usage="{prefix}查榜 [活动ID | 当期/上期/下期] [名次] [5m|1h|1d]",
         examples=("{prefix}查榜", "{prefix}查榜 1-10", "{prefix}查榜 4 1-10,20,1k", "{prefix}查榜 100 5m"),
@@ -564,7 +562,7 @@ COMMAND_SPECS: tuple[CommandSpec, ...] = (
         kind="ranking_speed",
         primary="时速",
         aliases=("時速", "sk时速", "sk時速", "查时速", "查時速"),
-        category="榜线、公告与组卡",
+        category="榜线与排行",
         label="活动时速",
         usage="{prefix}时速 [活动ID | 当期/上期/下期] [名次] [5m|1h|1d]",
         description="查询当期或指定活动各档位近 1 小时增量与每小时时速，并优先展示时速变化曲线；不填参数默认查询当期常用档位。",
@@ -585,7 +583,7 @@ COMMAND_SPECS: tuple[CommandSpec, ...] = (
         kind="ranking_daily",
         primary="日速",
         aliases=("sk日速", "查日速"),
-        category="榜线、公告与组卡",
+        category="榜线与排行",
         label="活动日速",
         usage="{prefix}日速 [活动ID | 当期/上期/下期] [名次]",
         description="以每日（1d）趋势粒度查询当期或指定活动各档位走势与近期增速；不填参数默认查询当期常用档位。",
@@ -605,7 +603,7 @@ COMMAND_SPECS: tuple[CommandSpec, ...] = (
         kind="song_ranking",
         primary="查排位",
         aliases=("歌曲排位", "查歌曲排位", "music-ranking", "歌榜", "曲榜", "歌曲榜"),
-        category="榜线、公告与组卡",
+        category="榜线与排行",
         label="歌曲排位",
         usage="{prefix}查排位 <歌曲名 | musicID>",
         description="公开歌曲分数榜单，歌曲名由本地 MasterData 选择；数字 musicID 可直接查询。按分数降序显示，同分并列并计算距第 1 名分差，图片最多展示 100 条（渲染失败回退文本），不展示玩家身份。",
@@ -625,7 +623,7 @@ COMMAND_SPECS: tuple[CommandSpec, ...] = (
         kind="challenge_ranking",
         primary="挑战榜",
         aliases=("挑战曲榜", "挑战排位", "挑战总榜", "查挑战榜", "查挑战曲榜", "challenge-ranking"),
-        category="榜线、公告与组卡",
+        category="榜线与排行",
         label="活动挑战榜",
         usage="{prefix}挑战榜 [活动ID | 当期/上期] [曲名 | #序号 | 总榜] [topN|all|分图]",
         description="默认一图四格总览展示该期全部挑战曲榜 + 挑战总榜（每榜前 10 名）；指定 #序号、曲名或「总榜」可看单榜详情（默认前 20 名，可加 top50/all 展开，最多 100 名），加「分图」可拆成多张图发送。",
@@ -650,7 +648,7 @@ COMMAND_SPECS: tuple[CommandSpec, ...] = (
         kind="arena_ranking",
         primary="查激奏舞台排行",
         aliases=("激奏舞台排行", "查激奏排行", "arena-ranking", "激奏榜", "查激奏榜", "激奏总榜"),
-        category="榜线、公告与组卡",
+        category="榜线与排行",
         label="激奏舞台排行",
         usage="{prefix}查激奏舞台排行 [seasonID] [rankingStart-rankingEnd] [乐队名 | bandId=N]",
         description="默认查询 MasterData 当前赛季前 10 名；可指定赛季、连续名次范围（最多 100 名）及乐队。缺少当期数据时请直接填写 seasonID；未选乐队时不传 bandId，显式 0 会保留。仅走 cloud，图片优先、渲染失败回退纯文本，默认隐藏玩家名；个人名次请用「查排行」。",
@@ -672,7 +670,7 @@ COMMAND_SPECS: tuple[CommandSpec, ...] = (
         kind="personal_ranking",
         primary="查排行",
         aliases=("个人排行", "查我的排行", "my-ranking", "player-ranking", "个人激奏", "個人激奏", "我的激奏", "激奏个人排行"),
-        category="榜线、公告与组卡",
+        category="榜线与排行",
         label="个人激奏排行",
         usage="{prefix}查排行 [区服] [激奏] [我|u1..uN|@群友|资料ID] [乐队名|bandId=N] [S赛季]",
         description="查询激奏舞台个人排名及附近名次（可省略「激奏」直接写「查排行 我」或「个人排行」）。默认用当前区服主号；支持 u1..uN 槽位、@群友、资料 ID、乐队名/bandId 和 S赛季。",
@@ -704,7 +702,7 @@ COMMAND_SPECS: tuple[CommandSpec, ...] = (
         kind="announcements",
         primary="公告",
         aliases=("通知", "announcements"),
-        category="榜线、公告与组卡",
+        category="图鉴与日程",
         label="游戏公告",
         usage="{prefix}公告 [ALL|OPENING_EVENTS|BUG]",
         examples=("{prefix}公告 BUG",),
@@ -714,14 +712,14 @@ COMMAND_SPECS: tuple[CommandSpec, ...] = (
             "默认 ALL。\n"
             "例：{prefix}公告 BUG"
         ),
-        icon="!",
+        icon="※",
     ),
     CommandSpec(
         id="event_deck",
         kind="event_deck",
         primary="查卡组",
         aliases=("查卡組", "活动卡组", "活動卡組", "event-deck"),
-        category="榜线、公告与组卡",
+        category="榜线与排行",
         label="活动卡组",
         usage="{prefix}查卡组 <活动ID | 当期/上期/下期> <玩家ID>",
         examples=("{prefix}查卡组 下期 player1",),
@@ -738,23 +736,22 @@ COMMAND_SPECS: tuple[CommandSpec, ...] = (
         kind="deck",
         primary="组卡",
         aliases=("組卡", "组队", "組隊", "deck"),
-        category="榜线、公告与组卡",
+        category="组卡与效率",
         label="智能组卡",
         usage="{prefix}组卡 <歌名或ID> [条件]",
-        description="默认主号、EX；有当期活动时按 PT，否则按得分。",
+        description="默认主号、EX，有当期活动按 PT 否则按得分；支持加「顶配」模拟全卡满练。",
         examples=("{prefix}组卡 迷星叫", "{prefix}组卡 挑战", "{prefix}组卡 综合力"),
         help_body="【组卡】ournotes-deck 智能组卡\n" + _DECK_USAGE_TEXT,
         requires_binding=True,
         supports_multi_account=True,
         icon="★",
-        wide=True,
     ),
     CommandSpec(
         id="deck_challenge",
         kind="deck_challenge",
         primary="挑战组卡",
         aliases=("挑戰組卡", "挑战组队", "挑戰組隊", "deck-challenge"),
-        category="榜线、公告与组卡",
+        category="组卡与效率",
         label="挑战组卡",
         usage="{prefix}组卡 挑战 [歌曲或条件]",
         description="按本期挑战曲组卡；若本期只有一首曲目会自动选择。",
@@ -773,7 +770,7 @@ COMMAND_SPECS: tuple[CommandSpec, ...] = (
         kind="deck_power",
         primary="长草组卡",
         aliases=("長草組卡", "长草组队", "長草組隊", "综合力组卡", "綜合力組卡", "deck-power"),
-        category="榜线、公告与组卡",
+        category="组卡与效率",
         label="长草组卡",
         usage="{prefix}组卡 综合力 [条件]",
         description="按最高综合力组队，无需歌曲。",
@@ -792,7 +789,7 @@ COMMAND_SPECS: tuple[CommandSpec, ...] = (
         kind="deck_songs",
         primary="组卡歌曲",
         aliases=("組卡歌曲", "deck-songs"),
-        category="榜线、公告与组卡",
+        category="组卡与效率",
         label="组卡歌曲",
         usage="{prefix}组卡歌曲 [关键词]",
         examples=("{prefix}组卡歌曲 迷星叫",),
@@ -808,7 +805,7 @@ COMMAND_SPECS: tuple[CommandSpec, ...] = (
         kind="deck_events",
         primary="组卡活动",
         aliases=("組卡活動", "deck-events"),
-        category="榜线、公告与组卡",
+        category="组卡与效率",
         label="组卡活动",
         usage="{prefix}组卡活动",
         examples=("{prefix}组卡活动",),
@@ -823,7 +820,7 @@ COMMAND_SPECS: tuple[CommandSpec, ...] = (
         kind="effective_score",
         primary="实效",
         aliases=("查实效", "曲目实效", "歌曲实效", "技能实效", "efficiency-calc"),
-        category="榜线、公告与组卡",
+        category="组卡与效率",
         label="曲目实效",
         usage="{prefix}实效 <歌曲名或ID> [EZ|NM|HD|EX] [技能增幅%]",
         description="按 Our Notes 5 技能窗口实算非技能基础分、各槽技能权重与期望得分倍率 E[score]。",
@@ -986,7 +983,7 @@ COMMAND_SPECS: tuple[CommandSpec, ...] = (
         kind="song_efficiency",
         primary="歌曲排行",
         aliases=("曲目排行", "歌曲效率", "效率排行", "曲目效率", "chart-ranking"),
-        category="榜线、公告与组卡",
+        category="组卡与效率",
         label="曲目效率榜",
         usage="{prefix}歌曲排行 [自由|激奏] [效率|得分|PT|短曲] [EZ|NM|HD|EX] [lv>=27|26-28]",
         description="基于 MoeNotes 谱面计算公式排序全曲效率、期望得分倍率与活动 PT 收益。",
@@ -1003,7 +1000,7 @@ COMMAND_SPECS: tuple[CommandSpec, ...] = (
         kind="circle",
         primary="查社团",
         aliases=("查社團", "社团", "社團", "查公会", "公会", "circle", "club"),
-        category="榜线、公告与组卡",
+        category="图鉴与日程",
         label="社团查询",
         usage="{prefix}查社团 <社团ID或名称关键词>",
         description="查询社团详情、排名、成员周贡献或按名称搜索社团。",
@@ -1020,7 +1017,7 @@ COMMAND_SPECS: tuple[CommandSpec, ...] = (
         kind="arena_deck_trend",
         primary="激奏配队",
         aliases=("激奏配隊", "配队趋势", "配隊趨勢", "热门配队", "arena-deck-trend"),
-        category="榜线、公告与组卡",
+        category="榜线与排行",
         label="激奏配队趋势",
         usage="{prefix}激奏配队 <歌曲名或ID> [S赛季]",
         description="查询当期或指定激奏赛季某首歌曲的热门队长、成员卡与支援卡趋势。",
@@ -1060,7 +1057,7 @@ COMMAND_SPECS: tuple[CommandSpec, ...] = (
         kind="deck_guide",
         primary="组卡说明",
         aliases=("組卡說明", "组卡帮助", "組卡幫助", "deck-guide"),
-        category="榜线、公告与组卡",
+        category="组卡与效率",
         label="组卡说明",
         usage="{prefix}组卡说明",
         description="解释组卡目标、场地、演奏条件与「已证明最优 / 未证明」的结果判读。",
@@ -1078,7 +1075,7 @@ COMMAND_SPECS: tuple[CommandSpec, ...] = (
         kind="deck_result",
         primary="组卡结果",
         aliases=("組卡結果", "组卡查询", "組卡查詢", "deck-result"),
-        category="榜线、公告与组卡",
+        category="组卡与效率",
         label="组卡结果",
         usage="{prefix}组卡结果 [任务ID]",
         examples=("{prefix}组卡结果", "{prefix}组卡结果 <任务ID>"),
@@ -1147,7 +1144,6 @@ COMMAND_SPECS: tuple[CommandSpec, ...] = (
             "也可发送「<指令> help」；高级组卡条件见「{prefix}组卡说明」。"
         ),
         icon="?",
-        wide=True,
     ),
     # -- 管理员运维指令（不入 COMMAND_ALIASES / 用户帮助文档）--------------------
     CommandSpec(
@@ -1316,12 +1312,14 @@ def build_help_text_map(
 
 
 HELP_GROUP_META: tuple[tuple[str, str, str], ...] = (
-    ("资料查询", "关键词、别名或 ID 都能搜", "#0072C2"),
-    ("原图与谱面", "单张图片直发或整谱渲染", "#4F51BE"),
-    ("招募与模拟", "卡池概率、Pick Up 与模拟抽卡", "#8F57B6"),
-    ("玩家资料", "公开资料卡、多账号槽位、存档自动导入与默认区服", "#0072C2"),
-    ("榜线、公告与组卡", "实时榜线、游戏公告、活动卡组与 ournotes-deck 组卡", "#006D38"),
-    ("总览与帮助", "资料库统计、活动归档与说明", "#006D38"),
+    ("资料查询", "关键词、别名、#ID 或空格组合筛选都能搜", "#0072C2"),
+    ("原图与谱面", "单张原图直发或 2D 24 轨整谱渲染", "#4F51BE"),
+    ("招募与模拟", "卡池概率、Pick Up 与 1–200 连模拟抽卡", "#8F57B6"),
+    ("玩家资料", "资料卡、多账号槽位、存档同步、隐私开关与卡箱奖励", "#0072C2"),
+    ("榜线与排行", "实时/历史榜线、时速日速、挑战榜、激奏排行与热门配队", "#006D38"),
+    ("组卡与效率", "ournotes-deck 智能组卡（含顶配模拟）、曲目实效与效率榜", "#006D38"),
+    ("图鉴与日程", "角色生日、近期日程、乐队道具、兑换所、称号、社团、公告与别名", "#4F51BE"),
+    ("总览与帮助", "资料库统计、活动归档与帮助指南", "#0072C2"),
 )
 
 
@@ -1333,6 +1331,8 @@ def build_help_groups(
     """Builds structured help-page card groups directly from ``CommandSpec``."""
     by_category: dict[str, list[dict[str, Any]]] = {}
     for spec in specs:
+        if spec.is_admin_op:
+            continue
         desc = (spec.description or "").replace("{prefix}", prefix)
         if not desc and spec.help_body:
             lines = [

@@ -9173,20 +9173,21 @@ class BdonPlugin(Star):
     ) -> str | Path:
         """The command guide, passing registry-driven help groups in context."""
         prefix = _display_prefix(region_prefix)
+        width = 1360 if full else LIST_WIDTH
         context = self._base_context(
             region,
             script,
             region_prefix,
             "帮助",
             KIND_ACCENTS["help"],
-            page_width=LIST_WIDTH,
+            page_width=width,
         )
         context["help_groups"] = help_groups(prefix, full=full)
         context["full_help"] = full
         return await self.renderer.render(
             "help.html",
             context,
-            width=LIST_WIDTH,
+            width=width,
             image_type="jpeg",
             quality=LIST_JPEG_QUALITY,
             scale=LIST_SCALE,
