@@ -278,6 +278,72 @@ def test_fixed_profile_raster_keeps_key_fields(chromium, render_markup) -> None:
         assert (raster.width, raster.height) == (1508, 894)
 
 
+def test_profile_with_ten_bands_stays_inside_the_fixed_canvas(chromium, render_markup) -> None:
+    fixture = _profile_fixture()
+    bands = []
+    band_rows = []
+    for index in range(10):
+        band = {
+            "name": f"测试乐队 {index}",
+            "color": "#3388BB",
+            "characters": [
+                dict(face=SYNTHETIC_ART, full_name=f"测试角色 {index}-{j}", rank=50 + j)
+                for j in range(5)
+            ],
+        }
+        bands.append(band)
+        band_rows.append(
+            dict(
+                name=band["name"], color=band["color"], rating=512345, rank_label="SS1",
+                hsr=30000, hsr_label="白银 III", hsr_grade="silver", ap=7, arena="新手",
+            )
+        )
+    fixture["bands"] = bands
+    fixture["band_rows"] = band_rows
+    fixture["has_save"] = True
+    fixture["save_note"] = "MasterCharacterRank 数据表未同步，角色 Rank 暂不可用"
+    html = render_markup("profile.html", **fixture)
+    options = screenshot_options(constants.PROFILE_WIDTH, "jpeg", 92, "high", 120)
+    with _offline_page(chromium, html, options, dpr=1.3) as page:
+        canvas = _box(page, ".canvas")
+        assert (canvas["width"], canvas["height"]) == (1160, 688)
+        assert page.evaluate("[document.documentElement.scrollWidth, document.documentElement.scrollHeight]") == [1160, 688]
+        assert page.locator(".band-table.many .band-row").count() == 10
+        assert page.locator(".rank-grid.many .rank-row").count() == 10
+        assert page.locator(".right").evaluate("el => el.scrollHeight <= el.clientHeight + 1")
+        for selector in (".band-row", ".rank-row", ".song-trow:last-child"):
+            boxes = [item.bounding_box() for item in page.locator(selector).all()]
+            assert boxes
+            for box in boxes:
+                assert box["y"] >= 0 and box["y"] + box["height"] <= 688, selector
+        assert "MasterCharacterRank 数据表未同步" in page.locator(".save-note").inner_text()
+        _text_stays_in_its_box(page, ".band-name")
+        _text_stays_in_its_box(page, ".panel-head h2")
+
+
+def test_deck_result_honours_configured_page_width(chromium, render_markup) -> None:
+    team = dict(rank=1, power=10000, score=20000, payoff=42,
+                layout=dict(members=[1, 2, 3, 4, 5], snaps=[None] * 5))
+    catalog = index_catalog({
+        "memberCards": [
+            {"id": i, "characterId": 100 + i, "cardType": 1, "rarity": 4}
+            for i in range(1, 6)
+        ],
+        "characters": [
+            {"id": 100 + i, "name": {"zh-Hans": f"测试角色{i}"}}
+            for i in range(1, 6)
+        ],
+    })
+    view = build_deck_view({"result": {"status": "ok", "result": {"teams": [team]}}}, catalog)
+    view["page_width"] = 960
+    html = render_markup("deck_result.html", **view)
+    options = screenshot_options(960, "webp", 90, "normal", 120)
+    with _offline_page(chromium, html, options) as page:
+        assert _box(page, ".page")["width"] == 960
+        assert page.evaluate("document.documentElement.scrollWidth") == 960
+        assert page.locator(".best-deck .member-card").count() == 5
+
+
 @pytest.mark.parametrize("viewport", [960, 1200, 1440])
 def test_deck_canvas_is_not_its_configured_viewport(chromium, render_markup, viewport) -> None:
     team = dict(rank=1, power=10000, score=20000, payoff=42,
@@ -303,7 +369,7 @@ def test_deck_canvas_is_not_its_configured_viewport(chromium, render_markup, vie
         assert page.locator(".best-deck .member-thumb .thumb-frame").count() == 5
         credit = page.locator(".footer .attr")
         assert credit.is_visible()
-        assert credit.inner_text() == "Team-building algorithm from Haneoka — https://haneoka.org"
+        assert credit.inner_text() == "Deck search by ournotes-deck — https://github.com/StarMoe-org/ournotes-deck"
         assert _raster(page, options).width == max(1200, viewport)
 
 

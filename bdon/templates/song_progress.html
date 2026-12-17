@@ -55,14 +55,14 @@
 {% block content %}
 <section class="progress-hero">
   <div class="progress-hero-bar">
-    <h1 class="progress-title">歌曲达成</h1>
+    <h1 class="progress-title">歌曲进度</h1>
     <div class="progress-sub"><b>{{ player_name }}</b> · ID {{ profile_id }} · {{ region.label }}</div>
   </div>
   <div class="progress-summary">
     <span>已通关 <b>{{ summary.cleared }}</b> / {{ summary.total }} 谱面</span>
     <span>Full Combo <b>{{ summary.full_combo }}</b></span>
     <span>All Perfect <b>{{ summary.all_perfect }}</b></span>
-    <span>更新 <b>{{ dt }}</b></span>
+    <span>查询时间 <b>{{ dt }}</b></span>
   </div>
   <div class="progress-grid">
     {% for key, item in summary.by_difficulty.items() %}

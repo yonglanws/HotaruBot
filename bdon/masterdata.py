@@ -8,17 +8,20 @@ import json
 import logging
 import os
 import shutil
+import threading
+import uuid
 import time
 from collections.abc import Awaitable, Callable, Iterable, Mapping
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, urljoin, urlparse
 
 import aiohttp
 
 from .assets import is_public_http_url
+from .bounded import ResponseTooLargeError, read_limited
 from .constants import (
     ALL_TABLES,
     DEFAULT_DATA_SOURCES,
@@ -31,6 +34,8 @@ from .constants import (
 from .models import Dataset, DatasetBuilder
 
 logger = logging.getLogger("astrbot")
+
+_ATOMIC_WRITE_LOCK = threading.Lock()
 
 _GITHUB_API_HOST = "api.github.com"
 _VERSION_CACHE_TTL = 20.0
@@ -101,22 +106,47 @@ def _read_json(path: Path) -> Any:
         return json.load(handle)
 
 
+def _replace_with_retry(source: Path, target: Path) -> None:
+    for attempt in range(5):
+        try:
+            os.replace(source, target)
+            return
+        except PermissionError:
+            if attempt == 4:
+                raise
+            time.sleep(0.01 * (attempt + 1))
+
+
 def _write_json_atomic(path: Path, payload: Any) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = path.with_suffix(path.suffix + ".part")
-    with temporary.open("w", encoding="utf-8") as handle:
-        json.dump(payload, handle, ensure_ascii=False, separators=(",", ":"))
-    os.replace(temporary, path)
+    temporary = path.with_name(f"{path.name}.{os.getpid()}.{uuid.uuid4().hex}.part")
+    with _ATOMIC_WRITE_LOCK:
+        try:
+            with temporary.open("w", encoding="utf-8") as handle:
+                json.dump(payload, handle, ensure_ascii=False, separators=(",", ":"))
+            _replace_with_retry(temporary, path)
+        finally:
+            try:
+                temporary.unlink()
+            except OSError:
+                pass
 
 
 def _stage_json_atomic(staging_dir: Path, table: str, payload: Any) -> None:
     staging_dir.mkdir(parents=True, exist_ok=True)
     target = staging_dir / f"{table}.json"
-    part = staging_dir / f"{table}.json.part"
-    with part.open("w", encoding="utf-8") as handle:
-        json.dump(payload, handle, ensure_ascii=False, separators=(",", ":"))
-        handle.flush()
-    os.replace(part, target)
+    part = staging_dir / f"{table}.json.{os.getpid()}.{uuid.uuid4().hex}.part"
+    with _ATOMIC_WRITE_LOCK:
+        try:
+            with part.open("w", encoding="utf-8") as handle:
+                json.dump(payload, handle, ensure_ascii=False, separators=(",", ":"))
+                handle.flush()
+            _replace_with_retry(part, target)
+        finally:
+            try:
+                part.unlink()
+            except OSError:
+                pass
 
 
 def _promote_staged_tables(
@@ -179,6 +209,7 @@ class MasterDataManager:
         self._version_lock = asyncio.Lock()
         self._version_cache: tuple[float, dict[str, Any], str] | None = None
         self._tree_lock = asyncio.Lock()
+        self._repo_meta_lock = asyncio.Lock()
         self._session: aiohttp.ClientSession | None = None
         self._close_tasks: set[asyncio.Task[Any]] = set()
 
@@ -702,7 +733,6 @@ class MasterDataManager:
 
         unique = [region for region in dict.fromkeys(raw_regions) if region in REGIONS]
         checked_at = datetime.now().isoformat(timespec="seconds")
-        await self.cleanup_staging(unique)
 
         github_probe: _GitHubProbe | None = None
         if unique and self._has_active_github_api():
@@ -876,7 +906,8 @@ class MasterDataManager:
             "commit_etag": probe.commit_etag,
             "checked_at": datetime.now().isoformat(timespec="seconds"),
         }
-        await asyncio.to_thread(_write_json_atomic, self.repo_meta_path(), payload)
+        async with self._repo_meta_lock:
+            await asyncio.to_thread(_write_json_atomic, self.repo_meta_path(), payload)
 
     async def _probe_github_repo(self, *, force: bool = False) -> _GitHubProbe | None:
         info = self._github_repo_info()
@@ -1097,15 +1128,35 @@ class MasterDataManager:
             headers.update(extra_headers)
         timeout = aiohttp.ClientTimeout(total=self.timeout)
         session = self._get_session()
-        async with session.get(url, headers=headers, timeout=timeout) as response:
-            self._note_github_quota(url, response)
-            if response.status == 304:
-                return 304, dict(response.headers), b""
-            if response.status != 200:
-                if is_github_api_source(url) and response.status in {403, 429}:
-                    raise MasterDataError(f"GitHub API 限流 (HTTP {response.status})")
-                raise MasterDataError(f"HTTP {response.status}")
-            return 200, dict(response.headers), await response.read()
+        current = url
+        for _hop in range(4):
+            if not is_public_http_url(current):
+                raise MasterDataError("拒绝非公网数据源")
+            async with session.get(
+                current,
+                headers=headers,
+                timeout=timeout,
+                allow_redirects=False,
+            ) as response:
+                self._note_github_quota(current, response)
+                if response.status == 304:
+                    return 304, dict(response.headers), b""
+                if response.status in {301, 302, 303, 307, 308}:
+                    location = response.headers.get("Location") or ""
+                    if not location:
+                        raise MasterDataError("HTTP 重定向缺少目标地址")
+                    current = urljoin(current, location)
+                    continue
+                if response.status != 200:
+                    if is_github_api_source(current) and response.status in {403, 429}:
+                        raise MasterDataError(f"GitHub API 限流 (HTTP {response.status})")
+                    raise MasterDataError(f"HTTP {response.status}")
+                try:
+                    raw = await read_limited(response, 64 * 1024 * 1024)
+                except ResponseTooLargeError as exc:
+                    raise MasterDataError("数据表超过 64 MiB 上限") from exc
+                return 200, dict(response.headers), raw
+        raise MasterDataError("数据源重定向次数过多")
 
     async def _fetch_bytes(
         self, url: str, extra_headers: dict[str, str] | None = None

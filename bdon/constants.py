@@ -170,6 +170,14 @@ def resolve_region(prefix: str | None) -> tuple[str, str]:
     return REGION_ALIASES[key], PREFIX_SCRIPTS[key]
 
 
+def display_prefix(prefix: str | None) -> str:
+    """The prefix shown in command hints (cn omits prefix; others get trailing space)."""
+    value = (prefix or "").strip().lower()
+    if not value or value == DEFAULT_PREFIX:
+        return ""
+    return f"{value} "
+
+
 # Attribute (card type / music type) labels and accents used by the game's UI.
 ATTRIBUTES: dict[int, tuple[str, str, str]] = {
     1: ("红赤", "Red", "#E05A6B"),

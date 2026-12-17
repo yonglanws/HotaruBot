@@ -82,3 +82,35 @@ def test_profile_render_key_ignores_clock_and_uses_region_generation(tmp_path, m
     assert first is not None and key() == first
     generation["tw"] += 1  # Same visible fields and resource version, fresh data generation.
     assert key() != first and calls == ["tw", "tw", "tw"]
+
+
+def test_bundle_event_deck_502_backs_off_globally(tmp_path, monkeypatch):
+    monkeypatch.setattr(plugin_main, "_data_dir", lambda _: tmp_path)
+    plugin = plugin_main.BdonPlugin(None, {})
+    dataset = SimpleNamespace(events=[SimpleNamespace(id=42, status="ongoing")])
+    calls = []
+
+    class Online:
+        async def profile(self, region, profile_id):
+            return SimpleNamespace(player_id="fixture-player", profile_id=profile_id)
+
+        async def players(self, region, ids):
+            return []
+
+        async def favorites(self, region, player_id):
+            return 0
+
+        async def event_deck(self, region, event, player_id):
+            calls.append(player_id)
+            raise plugin_main.CloudError("upstream failure", status=502, code="upstream")
+
+    client = Online()
+
+    async def scenario():
+        first = await plugin._fetch_profile_bundle(client, "tw", "21111111111", dataset)
+        second = await plugin._fetch_profile_bundle(client, "tw", "22222222222", dataset)
+        assert first.deck is None and second.deck is None
+        assert not first.complete and not second.complete
+
+    asyncio.run(scenario())
+    assert calls == ["fixture-player"]

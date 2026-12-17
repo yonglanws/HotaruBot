@@ -1,4 +1,4 @@
-"""Tests for merged ournotes-cloud queries, progression sync, and Haneoka deck features."""
+"""Tests for merged ournotes-cloud queries, progression sync, and ournotes-deck features."""
 
 from __future__ import annotations
 
@@ -172,7 +172,6 @@ def test_command_regex_resolves_without_collisions():
         "公告": "announcements",
         "查卡组 4 player1": "event_deck",
         "绑定 21111111111": "bind_save",
-        "导入存档": "import_save",
         "组卡 当前 迷星叫 ex pt 加成3": "deck",
         "组卡歌曲 迷星叫": "deck_songs",
         "组卡活动": "deck_events",
@@ -184,6 +183,7 @@ def test_command_regex_resolves_without_collisions():
         cmd = match.group("cmd")
         kind = constants.COMMAND_ALIASES.get(cmd) or constants.COMMAND_ALIASES.get(cmd.lower())
         assert kind == expected, f"{text} -> {kind}, expected {expected}"
+    assert plugin_main.COMMAND_RE.match("导入存档") is None
 
 
 def test_deck_args_and_render_html_template():
@@ -208,7 +208,7 @@ def test_deck_args_and_render_html_template():
         "status": "done",
         "result": {
             "status": "ok",
-            "attribution": "Team-building algorithm from Haneoka — https://haneoka.org",
+            "attribution": "Deck search by ournotes-deck — https://github.com/StarMoe-org/ournotes-deck",
             "engine": {"commit": "6de572be31b0"},
             "dataset": {"sha256": "839a7837a6ef"},
             "result": {
@@ -252,7 +252,7 @@ def test_deck_args_and_render_html_template():
     assert (member["rarity"], member["rarityLabel"]) == (4, "SSR")
     assert member["rarityIcon"].startswith("data:image/")
     text = deck_mod.format_deck_text(view)
-    assert "Haneoka" in text
+    assert "ournotes-deck" in text
     assert "31" in text
 
     renderer_mod = importlib.import_module("astrbot_plugin_bdon.bdon.render")
@@ -260,11 +260,11 @@ def test_deck_args_and_render_html_template():
     html = env.get_template("deck_result.html").render(**view)
     assert "组卡结果" in html
     assert "迷星叫" in html
-    assert "haneoka.org" in html
+    assert "ournotes-deck" in html
 
     job_payload["result"]["attribution"] = "Additional engine credit"
     view = deck_mod.build_deck_view(job_payload, catalog, default_region="tw", script="simplified")
-    notice = "Team-building algorithm from Haneoka — https://haneoka.org"
+    notice = "Deck search by ournotes-deck — https://github.com/StarMoe-org/ournotes-deck"
     assert "Additional engine credit" in view["attribution"]
     assert notice in env.get_template("deck_result.html").render(**view)
     assert notice in deck_mod.format_deck_text(view)
@@ -357,7 +357,7 @@ def test_plugin_cloud_handlers(tmp_path):
                 "status": "done",
                 "result": {
                     "status": "ok",
-                    "attribution": "Team-building algorithm from Haneoka — https://haneoka.org",
+                    "attribution": "Deck search by ournotes-deck — https://github.com/StarMoe-org/ournotes-deck",
                     "result": {
                         "proven": True,
                         "exitReason": "complete",
@@ -401,9 +401,6 @@ def test_plugin_cloud_handlers(tmp_path):
         return ev, out
 
     async def scenario():
-        _, res = await run_cmd("导入存档")
-        assert res[0][0] == "plain" and "27 张" in res[0][1]
-
         _, res = await run_cmd("查榜 4")
         # X-04: 查榜 renders ranking.html; the stubbed html_render returns a path.
         assert res[0][0] == "image"
@@ -428,7 +425,7 @@ def test_plugin_cloud_handlers(tmp_path):
         plugin.renderer.render = _fail_render  # type: ignore[method-assign]
         _, res = await run_cmd("组卡 活动4 迷星叫 ex pt 加成3")
         assert res[0][0] == "plain"
-        assert "Team-building algorithm from Haneoka — https://haneoka.org" in res[0][1]
+        assert "Deck search by ournotes-deck — https://github.com/StarMoe-org/ournotes-deck" in res[0][1]
 
     asyncio.run(scenario())
 
@@ -451,6 +448,8 @@ def test_cloud_ssot_multi_account_preferences_and_errors(tmp_path):
             self.catalog = _sample_catalog()
             self.deck_binding_ids: list[int] = []
             self.ranking_regions: list[str] = []
+            self.snapshots = {11: 0}
+            self.import_calls: list[int] = []
 
         async def close(self):
             return None
@@ -513,7 +512,16 @@ def test_cloud_ssot_multi_account_preferences_and_errors(tmp_path):
                 raise CloudError("verifier down", status=503, code="owner_verifier_unavailable", request_id="verif99887766")
             if binding_id == 10:
                 raise CloudError("proof required", status=403, code="proof_required", request_id="proof11223344")
-            return plugin_main.SaveAccess(binding_id, region, "22222222222", 1, 2, "ok")
+            return plugin_main.SaveAccess(binding_id, region, "22222222222", 1, self.snapshots.get(binding_id, 2), "ok")
+
+        async def import_save(self, binding_id: int, *, actor=None, region=None):
+            self.import_calls.append(binding_id)
+            self.snapshots[binding_id] = 2
+            return {
+                "bindingId": binding_id, "region": region, "profileId": "22222222222",
+                "generation": 1, "snapshotVersion": 2, "proofVersion": "ok",
+                "memberCardCount": 27, "supportCardCount": 4,
+            }
 
         async def deck_catalog(self, region: str):
             return self.catalog
@@ -558,6 +566,7 @@ def test_cloud_ssot_multi_account_preferences_and_errors(tmp_path):
         # 1. Cloud mode initialize() must NOT create profile_bindings_v2.json
         await plugin.initialize()
         await plugin.terminate()
+        plugin._closing = False
         plugin._cloud_client = cloud
         plugin._cloud_client_key = ("http://127.0.0.1:8081", "k")
         assert not plugin.binding_store.path.exists()
@@ -569,11 +578,13 @@ def test_cloud_ssot_multi_account_preferences_and_errors(tmp_path):
         await legacy_store.set(actor, SaveBinding("tw", "25555555555", "intl", "2026-01-01T00:00:00"))
         before_bytes = legacy_store.path.read_bytes()
 
-        # First listing shows one-time migration notice without modifying the file
+        # First listing shows one-time migration notice without modifying the file;
+        # the authorized slot without a snapshot is imported automatically.
         res = await run_cmd("绑定列表")
-        assert "u1 [主号]  21111111111" in res[0][1]
-        assert "u2  22222222222" in res[0][1]
+        assert "u1 [繁中服(tw)] 21111111111（MainTW） ★主号" in res[0][1]
+        assert "u2 [繁中服(tw)] 22222222222（AltTW）" in res[0][1]
         assert "25555555555" in res[0][1] and "云端单真源" in res[0][1]
+        assert cloud.import_calls == [11]
         assert legacy_store.path.read_bytes() == before_bytes
 
         # Second listing does NOT repeat the one-time notice
@@ -595,16 +606,18 @@ def test_cloud_ssot_multi_account_preferences_and_errors(tmp_path):
         assert "主号切换为 u2 22222222222" in res[0][1]
 
         # u1 now hits id=10 -> 403 proof_required
-        res = await run_cmd("导入存档 u1")
-        assert "proof_required" in res[0][1] and "11223344" in res[0][1]
+        res = await run_cmd("组卡 u1 活动4 迷星叫 ex pt 加成3")
+        assert "尚未完成 MoeNotes 存档配对" in res[0][1] and "11223344" in res[0][1]
 
         # jp u1 hits id=12 -> 503 owner_verifier_unavailable
-        res = await run_cmd("jp 导入存档 u1")
-        assert "owner_verifier_unavailable" in res[0][1] and "99887766" in res[0][1]
+        res = await run_cmd("jp 组卡 u1 活动4 迷星叫 ex pt 加成3")
+        assert "存档核验暂不可用" in res[0][1] and "99887766" in res[0][1]
 
-        # deck u2 routes to id=11 (AltTW)
+        # deck u2 routes to id=11 (AltTW) and auto-imports when its snapshot is missing
+        cloud.snapshots[11] = 0
         res = await run_cmd("组卡 u2 活动4 迷星叫 ex pt 加成3")
-        assert "job-u2" in res[0][1]
+        assert "自动发送结果" in res[0][1] and "job-u2" not in res[0][1]
+        assert cloud.import_calls == [11, 11]
         assert cloud.deck_binding_ids == [11]
 
         # Out-of-range slot returns friendly error
@@ -613,7 +626,7 @@ def test_cloud_ssot_multi_account_preferences_and_errors(tmp_path):
 
         # Limit exceeded error
         res = await run_cmd("绑定存档 29999999999")
-        assert "binding_limit_exceeded" in res[0][1] and "78abcd" in res[0][1]
+        assert "绑定数量已达上限" in res[0][1] and "78abcd" in res[0][1]
 
         # Unbind primary slot reports auto-promoted binding and does NOT write local JSON
         res = await run_cmd("解绑存档 u2")
@@ -630,3 +643,60 @@ def test_cloud_ssot_multi_account_preferences_and_errors(tmp_path):
         assert err.status == 503 and err.code == "owner_verifier_unavailable" and err.request_id == "req-abc-99887766"
 
     asyncio.run(scenario())
+
+
+def test_event_deck_502_falls_back_to_own_saved_deck() -> None:
+    class _Cloud:
+        configured = True
+
+        async def event_deck(self, region, event_id, player_id):
+            raise plugin_main.CloudError("upstream failure", status=502, code="upstream")
+
+        async def list_bindings_with_preferences(self, _p, _u, *, region=None, **_):
+            return ([{"id": 7, "region": "tw", "profileId": "21111111111"}], "")
+
+        async def save_access(self, binding_id, *, actor=None, region=None):
+            return plugin_main.SaveAccess(binding_id, region, "21111111111", 1, 2, "pv")
+
+        async def save_progression(self, binding_id, *, refresh=False, auto_import=True, actor=None, region=None):
+            assert binding_id == 7 and not auto_import and region == "tw"
+            return {
+                "bindingId": 7,
+                "region": "tw",
+                "profileId": "21111111111",
+                "generation": 1,
+                "snapshotVersion": 2,
+                "proofVersion": "pv",
+                "deck": {
+                    "name": "Main",
+                    "memberCardIds": [101, 102, 103],
+                    "supportCardIds": [201],
+                    "leaderMemberCardId": 103,
+                    "source": "main",
+                },
+            }
+
+    cloud = _Cloud()
+    plugin = plugin_main.BdonPlugin(
+        context=types.SimpleNamespace(),
+        config={"cloud_base": "http://127.0.0.1:8081", "cloud_api_key": "k"},
+    )
+    plugin._cloud_client = cloud
+    plugin._cloud_client_key = ("http://127.0.0.1:8081", "k")
+    plugin._get_cloud_client = lambda: cloud  # type: ignore[method-assign]
+    plugin._get_online_client = lambda: cloud  # type: ignore[method-assign]
+    event = _FakeEvent("查卡组 4 21111111111")
+
+    async def scenario():
+        out = []
+        async for item in plugin._handle_cloud_query(
+            event, "tw", "", "event_deck", "4 21111111111", "simplified"
+        ):
+            out.append(item)
+        return out
+
+    out = asyncio.run(scenario())
+    assert out and out[0][0] == "plain"
+    text = out[0][1]
+    assert "活动编队接口暂不可用" in text and "Main" in text
+    assert "#101" in text and "支援 #201" in text

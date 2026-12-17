@@ -1,4 +1,4 @@
-"""Haneoka deck-recommendation argument parsing, view building, and text formatting."""
+"""ournotes-deck recommendation argument parsing, view building, and text formatting."""
 
 from __future__ import annotations
 
@@ -9,6 +9,7 @@ from typing import Any
 from urllib.parse import quote
 
 from .calendar import EventSelectorError, parse_event_selector, resolve_event_selector
+from .commands import COMMAND_SPECS_BY_KIND
 from .constants import (
     ATTRIBUTES,
     MEMBER_RARITIES,
@@ -30,70 +31,119 @@ DECK_DIFFICULTIES = {
     "ex": "expert",
 }
 
-DECK_KINDS = {
-    "pt": "eventPoints",
-    "点数": "eventPoints",
-    "点數": "eventPoints",
-    "活动pt": "eventPoints",
-    "活動pt": "eventPoints",
-    "eventpoints": "eventPoints",
-    "徽章": "eventItems",
-    "items": "eventItems",
-    "item": "eventItems",
-    "得分": "score",
-    "score": "score",
-    "自由": "score",
-    "free": "score",
-    "跳过": "skipScore",
-    "跳過": "skipScore",
-    "skip": "skipScore",
-    "跳过pt": "eventPointsSkip",
-    "跳過pt": "eventPointsSkip",
-    "skippt": "eventPointsSkip",
-    "综合力": "power",
-    "綜合力": "power",
-    "power": "power",
-    "撃奏": "battle",
-    "激奏": "battle",
-    "battle": "battle",
-    "mission": "mission",
-    "单人": "mission",
-    "單人": "mission",
-    "任务": "mission",
-    "任務": "mission",
-    "挑战": "challenge",
-    "挑戰": "challenge",
-    "challenge": "challenge",
-    "cp": "challengePoints",
-    "挑战点": "challengePoints",
-    "挑戰點": "challengePoints",
-    "challengepoints": "challengePoints",
-    "挑战跳过": "challengeSkip",
-    "挑戰跳過": "challengeSkip",
-    "challengeskip": "challengeSkip",
+# A token describes what to optimize (goal) and/or where to play (venue).
+# Goals and venues are kept separate so `撃奏 pt` and `pt 撃奏` mean the same
+# thing, matching MoeNotes' goal / venue model.
+DECK_TOKEN_ALIASES: dict[str, tuple[str | None, str | None, bool]] = {
+    # goal tokens
+    "pt": ("eventPoints", None, False),
+    "点数": ("eventPoints", None, False),
+    "点數": ("eventPoints", None, False),
+    "活动pt": ("eventPoints", None, False),
+    "活動pt": ("eventPoints", None, False),
+    "活动点数": ("eventPoints", None, False),
+    "活動點數": ("eventPoints", None, False),
+    "eventpoints": ("eventPoints", None, False),
+    "徽章": ("eventItems", None, False),
+    "活动徽章": ("eventItems", None, False),
+    "活動徽章": ("eventItems", None, False),
+    "items": ("eventItems", None, False),
+    "item": ("eventItems", None, False),
+    "eventitems": ("eventItems", None, False),
+    "cp": ("challengePoints", None, False),
+    "挑战点": ("challengePoints", None, False),
+    "挑戰點": ("challengePoints", None, False),
+    "挑战点数": ("challengePoints", None, False),
+    "挑戰點數": ("challengePoints", None, False),
+    "challengepoints": ("challengePoints", None, False),
+    "得分": ("score", None, False),
+    "score": ("score", None, False),
+    "综合力": ("power", "power", False),
+    "綜合力": ("power", "power", False),
+    "power": ("power", "power", False),
+    # venue tokens
+    "自由": (None, "freeLive", False),
+    "free": (None, "freeLive", False),
+    "自由live": (None, "freeLive", False),
+    "自由演出": (None, "freeLive", False),
+    "freelive": (None, "freeLive", False),
+    "撃奏": (None, "battleLive", False),
+    "激奏": (None, "battleLive", False),
+    "撃奏live": (None, "battleLive", False),
+    "激奏live": (None, "battleLive", False),
+    "battle": (None, "battleLive", False),
+    "battlelive": (None, "battleLive", False),
+    "单人": (None, "missionLive", False),
+    "單人": (None, "missionLive", False),
+    "单人live": (None, "missionLive", False),
+    "单人mission": (None, "missionLive", False),
+    "任务": (None, "missionLive", False),
+    "任務": (None, "missionLive", False),
+    "mission": (None, "missionLive", False),
+    "missionlive": (None, "missionLive", False),
+    "挑战": (None, "challengeLive", False),
+    "挑戰": (None, "challengeLive", False),
+    "挑战live": (None, "challengeLive", False),
+    "挑战曲": (None, "challengeLive", False),
+    "挑战曲冲榜": (None, "challengeLive", False),
+    "挑戰曲衝榜": (None, "challengeLive", False),
+    "挑战冲榜": (None, "challengeLive", False),
+    "challenge": (None, "challengeLive", False),
+    "challengelive": (None, "challengeLive", False),
+    "跳过": (None, "skip", False),
+    "跳過": (None, "skip", False),
+    "skip": (None, "skip", False),
+    "skip分数": (None, "skip", False),
+    "skip分數": (None, "skip", False),
+    "跳过分": (None, "skip", False),
+    "跳過分": (None, "skip", False),
+    "skipscore": (None, "skip", False),
+    # combined legacy tokens
+    "跳过pt": ("eventPoints", "skip", False),
+    "跳過pt": ("eventPoints", "skip", False),
+    "skippt": ("eventPoints", "skip", False),
+    "eventpointsskip": ("eventPoints", "skip", False),
+    "挑战跳过": ("eventPoints", "skip", True),
+    "挑戰跳過": ("eventPoints", "skip", True),
+    "挑战skip": ("eventPoints", "skip", True),
+    "challengeskip": ("eventPoints", "skip", True),
 }
 
-DECK_METRICS = {
-    "pt": "eventPoints",
-    "点数": "eventPoints",
-    "点數": "eventPoints",
-    "徽章": "eventItems",
-    "items": "eventItems",
-    "得分": "score",
-    "score": "score",
-    "cp": "challengePoints",
-    "挑战点": "challengePoints",
-    "挑戰點": "challengePoints",
-}
+DECK_USAGE = COMMAND_SPECS_BY_KIND["deck"].help_body.split("\n", 1)[1].replace("{prefix}", "")
 
-DECK_USAGE = (
-    "用法：组卡 [活动] [歌曲] [难度] [类型] [条件]\n"
-    "活动：当前 / 当期 / 上期 / 下期 / 活动4 / 4（-1、+1 也可）；歌曲：ID 或标题；难度：ez/nm/hd/ex\n"
-    "类型：pt（默认）/ 徽章 / 得分 / 跳过 / 跳过pt / 综合力 / 撃奏 / 单人 / 挑战 / cp / 挑战跳过\n"
-    "条件：加成3 / 30s / 最高 / great5 just95 / #卡ID / -#卡ID / #s支援ID / 无支援 / 名次1 / 房间5人 / 对比 歌1 歌2\n"
-    "例：组卡 当前 迷星叫 ex pt 加成3\n"
-    "例：组卡 100109 ex 挑战 60s\n"
-    "查歌曲：组卡歌曲 <关键词>；查活动：组卡活动"
+DECK_GUIDE_TEXT = (
+    "【组卡说明】ournotes-deck 组卡怎么写、怎么看\n"
+    "1. 目标（优化什么）\n"
+    "   · 活动 PT：每局活动点数；活动徽章：按最终评级结算；cp：每局新增挑战点数（挑战 Live 消耗 CP，不获得 CP）。\n"
+    "   · 得分：自由 Live 分数；综合力：队伍综合力（不需要歌曲）。\n"
+    "   · 不写目标时：有当期活动默认活动 PT，否则按得分。\n"
+    "2. 场地（在哪打）\n"
+    "   · 自由（默认）/ 激奏 / 单人 Mission / 挑战 / 跳过；目标与场地可任意顺序写。\n"
+    "   · 例：{prefix}组卡 当前 迷星叫 ex 激奏 活动pt 加成3\n"
+    "   · 例：{prefix}组卡 当前 迷星叫 ex 跳过 徽章\n"
+    "   · 例：{prefix}组卡 当前 100109 ex 挑战 活动pt 消耗800\n"
+    "   · 挑战组卡 = 挑战曲冲榜；长草组卡 = 综合力；跳过pt / 挑战跳过为常用简写。\n"
+    "3. 演奏与搜索条件\n"
+    "   · 平均（默认）按 120 种技能顺序取平均；最高 / 理论最高取最佳顺序。\n"
+    "   · 最佳时序 / 最差时序 / 名义时序：配合「最高」用于自由 Live / 挑战 Live 的累计留影时序。\n"
+    "   · great5 just95 / good / bad / miss：判定百分比；每10miss：每 N 个判定音符固定 Miss。\n"
+    "   · 60hz / 帧率60：30/60/90/120 Hz；30s / 60s / 120s：最长计算时间（最多 120 秒）。\n"
+    "   · 加成N：演出加成 0–10；挑战场景用 消耗800 / cp800（200/400/800/1600）。\n"
+    "   · 名次1 / 第1名；房间5人；队友均分900000；solo / 协力。\n"
+    "4. 卡牌限制\n"
+    "   · 队长#卡ID；#卡ID 必选；-#卡ID 排除；#s支援ID 必选支援；-#s支援ID 排除支援；无支援。\n"
+    "   · 这些限制只影响本次组卡，不改变已导入的存档。\n"
+    "5. 结果判读\n"
+    "   · 已证明最优：在合法候选与声明条件下，返回的队伍就是前 5 名。\n"
+    "   · 当前最优（未证明）：到达时间上限或引擎提前结束；会给出「当前最好 / 最优不超过」与差距，真正最优落在两者之间。\n"
+    "   · 覆盖：已覆盖歌曲 / 总歌曲；存档未覆盖全部持有卡时会提示结果可能偏差。\n"
+    "   · 技能发动顺序：平均表现列出最低/中位/最高；理论最高列出最佳顺序。\n"
+    "   · 多曲：对比 歌1 歌2 [均分]；均分表示寻找一套共用编队最大化平均分。\n"
+    "6. 使用范围\n"
+    "   · 组卡与组卡结果可在私聊或群聊使用；群聊中结果图/文本对群成员可见，存档授权/自动导入与歌曲进度仍需在私聊完成。\n"
+    "7. 相关指令\n"
+    "   · 组卡歌曲 <关键词>；组卡活动；组卡完成后会自动发送结果，也可用 组卡结果 [任务ID] 手动查询（省略 ID 查看最近提交）。\n"
+    "   · 组卡 help 查看简明用法；本说明也可用「组卡 说明」打开。"
 )
 
 DECK_KIND_LABELS = {
@@ -103,7 +153,7 @@ DECK_KIND_LABELS = {
     "skipScore": "跳过得分",
     "eventPointsSkip": "跳过PT",
     "power": "综合力",
-    "battle": "撃奏得分",
+    "battle": "激奏得分",
     "mission": "单人 Mission",
     "challenge": "挑战曲冲榜",
     "challengePoints": "挑战点数",
@@ -119,7 +169,7 @@ DECK_GOAL_LABELS = {
     "skipScore": "Skip 分数",
     "eventPointsSkip": "活动 PT Skip",
     "power": "综合力",
-    "battle": "撃奏 Live 得分",
+    "battle": "激奏 Live 得分",
     "mission": "单人 Mission",
     "challenge": "挑战曲冲榜",
     "challengePoints": "挑战点数",
@@ -135,41 +185,33 @@ DECK_VARIANTS: dict[str, str] = {
 }
 
 DECK_VARIANT_USAGE: dict[str, str] = {
-    "deck_challenge": (
-        "用法：挑战组卡 [活动] [歌曲] [难度] [条件]\n"
-        "默认按挑战曲冲榜（goal.kind=challenge）；不写歌曲时，本期只有一首挑战曲会自动选中。\n"
-        "例：挑战组卡 当前\n"
-        "例：挑战组卡 100109 ex 60s"
-    ),
-    "deck_power": (
-        "用法：长草组卡 [活动] [歌曲] [难度] [条件]\n"
-        "默认按综合力最高组卡（goal.kind=power）；不需要歌曲。\n"
-        "例：长草组卡\n"
-        "例：长草组卡 无支援"
-    ),
+    kind: COMMAND_SPECS_BY_KIND[kind].help_body.split("\n", 1)[1].replace("{prefix}", "")
+    for kind in DECK_VARIANTS
 }
 
-DECK_ACCURACY_RE = re.compile(r"^(great|good|bad|miss|just|g|j)(\d{1,3})$")
+DECK_ACCURACY_RE = re.compile(r"^(great|good|bad|miss|just|g|j)(\d{1,3})%?$")
 DECK_TIME_RE = re.compile(r"^(\d{1,3})(s|秒|m|分)$")
 DECK_BOOST_RE = re.compile(r"^(?:加成|boost|b)(\d{1,2})$")
-DECK_CP_COST_RE = re.compile(r"^(?:消耗|cp消耗)(\d{3,4})$")
+DECK_CP_COST_RE = re.compile(r"^(?:消耗|cp消耗|cp)(\d{3,4})$")
 DECK_CONSTRAINT_RE = re.compile(r"^(-?)#(s)?(\d+)$")
 DECK_LEADER_RE = re.compile(r"^(?:队长|隊長)#?(\d+)$")
 DECK_ROOM_RE = re.compile(r"^(?:房间|房間)(\d)人$")
 DECK_OTHERS_RE = re.compile(r"^(?:队友|隊友)(?:均分|平均)(\d+)$")
 DECK_RANK_RE = re.compile(r"^(?:名次|第)(\d)(?:名)?$")
-DECK_MISS_EVERY_RE = re.compile(r"^每(\d+)miss$")
-DECK_FRAME_RE = re.compile(r"^(\d{2,3})hz$")
+DECK_MISS_EVERY_RE = re.compile(r"^每(\d+)(?:个)?miss$")
+DECK_FRAME_RE = re.compile(r"^(?:(?:帧率|幀率)(\d{2,3})|(\d{2,3})(?:hz|fps|帧|幀))$")
 _COLOR_RE = re.compile(r"^#[0-9a-fA-F]{6}$")
 
-HANEOKA_ATTRIBUTION = "Team-building algorithm from Haneoka — https://haneoka.org"
+DECK_ATTRIBUTION = "Deck search by ournotes-deck — https://github.com/StarMoe-org/ournotes-deck"
+# Backwards-compatible alias for callers importing the old name.
+HANEOKA_ATTRIBUTION = DECK_ATTRIBUTION
 
 
 def _deck_attribution(value: Any) -> str:
     credit = str(value or "").strip()
-    if HANEOKA_ATTRIBUTION in credit:
+    if "ournotes-deck" in credit or "haneoka.org" in credit:
         return credit
-    return f"{credit} · {HANEOKA_ATTRIBUTION}" if credit else HANEOKA_ATTRIBUTION
+    return f"{credit} · {DECK_ATTRIBUTION}" if credit else DECK_ATTRIBUTION
 
 
 class DeckUsageError(RuntimeError):
@@ -272,7 +314,9 @@ def find_songs(catalog: dict[str, Any], keyword: str) -> list[dict[str, Any]]:
     if not keyword:
         return []
     songs = list((catalog.get("_musics") or {}).values())
-    if keyword.isdigit():
+    if keyword.isascii() and keyword.isdigit():
+        if len(keyword) > 12:
+            return []
         exact = (catalog.get("_musics") or {}).get(int(keyword))
         return [exact] if exact else []
     matched = [
@@ -300,7 +344,13 @@ def resolve_song(
     value: Any,
     difficulty: str,
 ) -> tuple[dict[str, Any], str]:
-    if isinstance(value, int) or (isinstance(value, str) and value.isdigit()):
+    numeric_id = isinstance(value, int) or (
+        isinstance(value, str)
+        and value.isascii()
+        and value.isdigit()
+        and len(value) <= 12
+    )
+    if numeric_id:
         song = (catalog.get("_musics") or {}).get(int(value))
         if song is None:
             raise DeckUsageError(f"歌曲 {value} 不在当前数据集中；用「组卡歌曲 <关键词>」查询。")
@@ -358,16 +408,28 @@ def resolve_challenge(
 
 
 def goal_label(kind: str, metric: str | None) -> str:
-    if kind in {"battle", "mission", "challenge"} and metric in {
+    if kind in {"battle", "mission", "challenge", "skip"} and metric in {
         "eventPoints",
         "eventItems",
         "challengePoints",
     }:
-        venue = {"battle": "撃奏", "mission": "单人 Mission", "challenge": "挑战"}.get(
-            kind, kind
-        )
+        venue = {
+            "battle": "激奏",
+            "mission": "单人 Mission",
+            "challenge": "挑战",
+            "skip": "Skip",
+        }.get(kind, kind)
         return f"{venue} · {DECK_KIND_LABELS.get(metric, metric)}"
     return DECK_GOAL_LABELS.get(kind, kind)
+
+
+def _safe_int(text: str, *, label: str = "数字") -> int:
+    if len(text) > 12:
+        raise DeckUsageError(f"{label}过长，请检查输入。")
+    try:
+        return int(text)
+    except (TypeError, ValueError):
+        raise DeckUsageError(f"无法识别{label}：{text}") from None
 
 
 def parse_deck_args(
@@ -395,12 +457,14 @@ def parse_deck_args(
     numbers: list[int] = []
     text_tokens: list[str] = []
     difficulty = "expert"
-    goal: str | None = None
-    metric: str | None = None
+    goal_choice: str | None = None
+    venue_choice: str | None = None
+    challenge_skip = False
     consumption = 0
     cp_cost: int | None = None
     time_limit = 30_000
     aggregation = "expected"
+    cumulative_timing = "nominal"
     play: dict[str, Any] = {}
     constraints: dict[str, Any] = {}
     room: dict[str, Any] | None = None
@@ -408,18 +472,39 @@ def parse_deck_args(
     multi_song = "individual"
     compare = False
 
-    for token in tokens:
+    def set_goal(value: str, token: str) -> None:
+        nonlocal goal_choice
+        if goal_choice is not None and goal_choice != value:
+            raise DeckUsageError(f"目标冲突：「{token}」与已选择的目标不一致。")
+        goal_choice = value
+
+    def set_venue(value: str, token: str) -> None:
+        nonlocal venue_choice
+        if venue_choice is not None and venue_choice != value:
+            raise DeckUsageError(f"场地冲突：「{token}」与已选择的场地不一致。")
+        venue_choice = value
+
+    index = 0
+    while index < len(tokens):
+        token = tokens[index]
+        index += 1
         low = token.lower()
         if low in REGIONS:
             continue
         if parse_event_selector(token) is not None:
             set_event(token)
             continue
+        if low in {"活动", "活動", "event"} and index < len(tokens):
+            following = tokens[index]
+            if following.isascii() and following.isdigit():
+                set_event(_safe_int(following, label="活动 ID"))
+                index += 1
+                continue
         if low.startswith(("活动", "活動")) and low[2:].isdecimal():
-            set_event(int(low[2:]))
+            set_event(_safe_int(low[2:], label="活动 ID"))
             continue
         if low.startswith("event") and low[5:].isdecimal():
-            set_event(int(low[5:]))
+            set_event(_safe_int(low[5:], label="活动 ID"))
             continue
         if low in {"对比", "對比", "比较", "比較", "歌曲比较", "对比歌曲"}:
             compare = True
@@ -432,6 +517,15 @@ def parse_deck_args(
             continue
         if low in {"最高", "理论最高", "理論最高", "maximum"}:
             aggregation = "maximum"
+            continue
+        if low in {"名义时序", "名義時序", "名义", "名義", "nominal"}:
+            cumulative_timing = "nominal"
+            continue
+        if low in {"最佳时序", "最佳時序", "最优时序", "最優時序", "best"}:
+            cumulative_timing = "best"
+            continue
+        if low in {"最差时序", "最差時序", "worst"}:
+            cumulative_timing = "worst"
             continue
         if low in {"无支援", "無支援", "nosnap", "no-snap"}:
             constraints["noSnaps"] = True
@@ -446,7 +540,7 @@ def parse_deck_args(
         if m:
             exclude = m.group(1) == "-"
             snap = bool(m.group(2))
-            value = int(m.group(3))
+            value = _safe_int(m.group(3), label="卡牌 ID")
             key = (
                 ("excludeSnaps" if snap else "excludeMembers")
                 if exclude
@@ -456,46 +550,54 @@ def parse_deck_args(
             continue
         m = DECK_LEADER_RE.fullmatch(token)
         if m:
-            constraints["leader"] = int(m.group(1))
+            constraints["leader"] = _safe_int(m.group(1), label="队长卡牌 ID")
             continue
         m = DECK_ROOM_RE.fullmatch(token)
         if m:
-            room = {**(room or {}), "mode": "battle", "players": int(m.group(1))}
+            room = {**(room or {}), "mode": "battle", "players": _safe_int(m.group(1), label="人数")}
             continue
         m = DECK_OTHERS_RE.fullmatch(token)
         if m:
-            room = {**(room or {}), "othersAverageScore": int(m.group(1))}
+            room = {**(room or {}), "othersAverageScore": _safe_int(m.group(1), label="分数")}
             continue
         m = DECK_RANK_RE.fullmatch(token)
         if m:
-            rank = int(m.group(1))
+            rank = _safe_int(m.group(1), label="排名")
             continue
         m = DECK_CP_COST_RE.fullmatch(low)
         if m:
-            cp_cost = int(m.group(1))
+            cp_cost = _safe_int(m.group(1), label="CP")
             continue
         m = DECK_BOOST_RE.fullmatch(low)
         if m:
-            consumption = int(m.group(1))
+            consumption = _safe_int(m.group(1), label="加成")
             continue
         m = DECK_TIME_RE.fullmatch(low)
         if m:
-            value = int(m.group(1))
-            time_limit = value * 1000 if m.group(2) in {"s", "秒"} else value * 60_000
+            value = _safe_int(m.group(1), label="时间")
+            milliseconds = value * 1000 if m.group(2) in {"s", "秒"} else value * 60_000
+            if milliseconds < 1_000 or milliseconds > 120_000:
+                raise DeckUsageError("最长计算时间支持 1–120 秒（例如 30s / 60s / 120s）。")
+            time_limit = milliseconds
             continue
+        if low in {"不限", "无限", "無限", "none", "无限制", "無限制"}:
+            raise DeckUsageError("最长计算时间最多 120 秒；请写 30s / 60s / 120s。")
         m = DECK_MISS_EVERY_RE.fullmatch(low)
         if m:
-            play["missEvery"] = int(m.group(1))
+            play["missEvery"] = _safe_int(m.group(1), label="Miss 间隔")
             continue
         m = DECK_FRAME_RE.fullmatch(low)
         if m:
-            frame = int(m.group(1))
+            frame = _safe_int(m.group(1) or m.group(2), label="帧率")
             if frame not in {30, 60, 90, 120}:
                 raise DeckUsageError("帧率只支持 30/60/90/120 Hz。")
             play["frameRate"] = frame
             continue
         m = DECK_ACCURACY_RE.fullmatch(low)
         if m:
+            percent = _safe_int(m.group(2), label="判定比例")
+            if percent > 100:
+                raise DeckUsageError("判定比例应在 0–100 之间。")
             key = {
                 "great": "greatFraction",
                 "g": "greatFraction",
@@ -505,7 +607,16 @@ def parse_deck_args(
                 "just": "justFraction",
                 "j": "justFraction",
             }[m.group(1)]
-            play[key] = int(m.group(2)) / 100.0
+            play[key] = percent / 100.0
+            continue
+        if low in DECK_TOKEN_ALIASES:
+            token_goal, token_venue, token_challenge_skip = DECK_TOKEN_ALIASES[low]
+            if token_goal is not None:
+                set_goal(token_goal, token)
+            if token_venue is not None:
+                set_venue(token_venue, token)
+            if token_challenge_skip:
+                challenge_skip = True
             continue
         if low in UNSUPPORTED_DIFFICULTY_WORDS:
             raise DeckUsageError(
@@ -513,25 +624,6 @@ def parse_deck_args(
             )
         if low in DECK_DIFFICULTIES:
             difficulty = DECK_DIFFICULTIES[low]
-            continue
-        if low in DECK_METRICS:
-            token_metric = DECK_METRICS[low]
-            if goal == "challenge":
-                if token_metric == "challengePoints":
-                    raise DeckUsageError("挑战 Live 消耗 CP，不获得 CP；CP 目标请用普通 Live。")
-                metric = token_metric
-            elif goal == "challengeSkip":
-                if token_metric != "eventPoints":
-                    raise DeckUsageError("挑战 Skip 只计算活动 PT，不能改成徽章或 CP。")
-            elif goal in {"challengePoints", "power"}:
-                continue
-            elif goal in {"battle", "mission", "score", "skipScore", "free"}:
-                metric = token_metric
-            else:
-                goal = token_metric
-            continue
-        if low in DECK_KINDS:
-            goal = DECK_KINDS[low]
             continue
         m = re.fullmatch(r"(\d+)(ma|master|apd|append)", low)
         if m:
@@ -541,11 +633,11 @@ def parse_deck_args(
             )
         m = re.fullmatch(r"(\d+)(ez|nm|hd|ex|easy|normal|hard|expert)", low)
         if m:
-            numbers.append(int(m.group(1)))
+            numbers.append(_safe_int(m.group(1), label="歌曲 ID"))
             difficulty = DECK_DIFFICULTIES[m.group(2)]
             continue
-        if token.isdigit():
-            numbers.append(int(token))
+        if token.isascii() and token.isdigit():
+            numbers.append(_safe_int(token, label="歌曲 ID"))
             continue
         text_tokens.append(token)
 
@@ -612,35 +704,77 @@ def parse_deck_args(
         raise DeckUsageError("对比最多 5 首歌曲。")
     if len(songs) > 1 and not compare:
         raise DeckUsageError("多首歌曲请用「对比 歌1 歌2」；单曲组卡请只保留一个歌曲 ID。")
-    if compare and (
-        goal is None
-        or goal
+    if compare:
+        if venue_choice == "challengeLive":
+            raise DeckUsageError("多曲对比不支持挑战 Live。")
+        if goal_choice in {"eventPoints", "eventItems", "challengePoints"}:
+            if venue_choice is not None:
+                raise DeckUsageError("多曲对比只比较分数，不能叠加活动奖励目标。")
+            goal_choice = "score"
+        if goal_choice is None:
+            goal_choice = "score"
+        if venue_choice is None:
+            venue_choice = "freeLive"
+
+    # A variant command (挑战组卡 / 长草组卡) only supplies the default goal; an
+    # explicit goal or venue token from the user still wins, and multi-song
+    # comparison has already forced "score" above.
+    if goal_choice is None and venue_choice is None and default_goal:
+        if default_goal == "challenge":
+            venue_choice = "challengeLive"
+        elif default_goal == "power":
+            goal_choice = "power"
+            venue_choice = "power"
+    # 累计留影时序只属于普通分数目标；未写目标时不要被活动默认值带到 PT。
+    if cumulative_timing != "nominal" and goal_choice is None and venue_choice is None:
+        goal_choice = "score"
+        venue_choice = "freeLive"
+
+    # Resolve the separate goal / venue choices into the engine goal kind and
+    # optional metric, preserving the existing plugin goal payload shape.
+    if goal_choice == "power" or venue_choice == "power":
+        if venue_choice not in (None, "power") or goal_choice not in (None, "power"):
+            raise DeckUsageError("综合力目标不需要指定场地。")
+        goal: str | None = "power"
+        metric: str | None = None
+    elif venue_choice == "skip":
+        if challenge_skip:
+            if goal_choice not in (None, "eventPoints"):
+                raise DeckUsageError("挑战 Skip 只计算活动 PT，不能改成徽章或 CP。")
+            goal, metric = "challengeSkip", None
+        elif goal_choice == "eventPoints":
+            goal, metric = "eventPointsSkip", None
+        elif goal_choice in (None, "score"):
+            goal, metric = "skipScore", None
+        else:
+            goal, metric = "skip", goal_choice
+    elif venue_choice == "challengeLive":
+        if goal_choice == "challengePoints":
+            raise DeckUsageError("挑战 Live 消耗 CP，不获得 CP；CP 目标请用普通 Live。")
+        goal = "challenge"
+        metric = goal_choice if goal_choice in {"eventPoints", "eventItems"} else "score"
+    elif venue_choice == "battleLive":
+        goal, metric = "battle", goal_choice or "score"
+    elif venue_choice == "missionLive":
+        goal, metric = "mission", goal_choice or "score"
+    elif goal_choice is None and venue_choice is None:
+        goal, metric = None, None
+    else:
+        goal, metric = goal_choice or "score", None
+
+    event_metrics = {"eventPoints", "eventItems", "challengePoints"}
+    requires_event = (
+        goal
         in {
             "eventPoints",
             "eventItems",
             "eventPointsSkip",
+            "challenge",
             "challengePoints",
             "challengeSkip",
         }
-    ):
-        goal = "score"
-    if compare and metric in {"eventPoints", "eventItems", "challengePoints"}:
-        raise DeckUsageError("多曲对比只比较分数，不能叠加活动奖励目标。")
-
-    # A variant command (挑战组卡 / 长草组卡) only supplies the default goal; an
-    # explicit goal token from the user still wins, and multi-song comparison
-    # has already forced "score" above.
-    if goal is None and default_goal:
-        goal = default_goal
-
-    requires_event = goal in {
-        "eventPoints",
-        "eventItems",
-        "eventPointsSkip",
-        "challenge",
-        "challengePoints",
-        "challengeSkip",
-    }
+        or metric in event_metrics
+    )
     if event_id is None and goal in {"challenge", "challengeSkip"} and songs:
         matches = [
             row
@@ -669,7 +803,7 @@ def parse_deck_args(
         challenge_row = resolve_challenge(catalog, event_id, songs[0] if songs else None)
         event_id = int(challenge_row["eventId"])
         songs = [int(challenge_row["musicId"])]
-    if goal == "challengePoints" and event_id is None:
+    if (goal == "challengePoints" or metric == "challengePoints") and event_id is None:
         raise DeckUsageError("cp 目标需要活动 ID。")
 
     if not songs and goal != "power":
@@ -710,6 +844,13 @@ def parse_deck_args(
         "challengeSkip",
     }:
         metric = None
+
+    if cumulative_timing != "nominal":
+        if aggregation != "maximum":
+            raise DeckUsageError("累计留影时序需要配合「最高」目标使用。")
+        if kind not in {"score", "challenge"} or metric not in {None, "score"}:
+            raise DeckUsageError("累计留影时序仅适用于自由 Live / 挑战 Live 的分数目标。")
+        play["cumulativeTiming"] = cumulative_timing
 
     if kind == "challengeSkip":
         if cp_cost is not None:
@@ -860,7 +1001,12 @@ def _safe_color(value: Any, fallback: str = "#0072c2") -> str:
 def _asset_prefix(region: str, script: str = "simplified") -> str:
     if region == "tw":
         return "zh-Hans" if script == "simplified" else "zh-Hant"
-    return {"jp": "jp/ja", "en": "en", "kr": "ko"}.get(region, "zh-Hans")
+    profile = REGIONS.get(region)
+    if profile is None:
+        return "zh-Hans"
+    if profile.asset_prefix:
+        return f"{profile.asset_prefix}/{profile.asset_language}"
+    return profile.asset_language
 
 
 def _asset_url(
@@ -875,6 +1021,18 @@ def _asset_url(
     return f"{base}/{prefix}/SupportCard/{card_id}/snap_thumbnail/snap_thumbnail.webp"
 
 
+def _asset_alternate(
+    asset_base: str, region: str, kind: str, card_id: Any, script: str = "simplified"
+) -> str | None:
+    if region != "tw" or not isinstance(card_id, int) or card_id <= 0:
+        return None
+    base = (asset_base or "https://assets.bdon.moe").rstrip("/")
+    other = "zh-Hant" if script == "simplified" else "zh-Hans"
+    if kind == "member":
+        return f"{base}/{other}/MemberCard/{card_id}/member_thumbnail/member_thumbnail.webp"
+    return f"{base}/{other}/SupportCard/{card_id}/snap_thumbnail/snap_thumbnail.webp"
+
+
 def _jacket_url(
     asset_base: str, region: str, asset_name: Any, script: str = "simplified"
 ) -> tuple[str | None, str | None]:
@@ -887,8 +1045,11 @@ def _jacket_url(
     prefix = _asset_prefix(region, script)
     safe = quote(name, safe="")
     webp = f"{base}/{prefix}/Image/Jacket/{safe}/{safe}.webp"
-    png = f"{base}/{prefix}/Image/Jacket/{safe}/{safe}.png"
-    return webp, png
+    fallback = None
+    if region == "tw":
+        other = "zh-Hant" if script == "simplified" else "zh-Hans"
+        fallback = f"{base}/{other}/Image/Jacket/{safe}/{safe}.webp"
+    return webp, fallback
 
 
 def _card_meta(cards: dict[str, Any], kind: str, card_id: Any) -> dict[str, Any]:
@@ -961,6 +1122,7 @@ def _member_view(
         "awake": awake,
         "color": character.get("color"),
         "art": _asset_url(asset_base, region, "member", card_id, script),
+        "artFallback": _asset_alternate(asset_base, region, "member", card_id, script),
         "leader": leader,
     }
 
@@ -1034,32 +1196,154 @@ def _snap_view(
         "skill": skill,
         "color": color,
         "art": _asset_url(asset_base, region, "support", card_id, script),
+        "artFallback": _asset_alternate(asset_base, region, "support", card_id, script),
     }
 
 
 def deck_early_text(data: dict[str, Any]) -> str | None:
     status = str(data.get("status") or "")
-    job_id = data.get("id")
     if status in {"queued", "running"}:
-        return f"组卡任务 {job_id} 还在计算（{status}），请稍后再发「组卡结果 {job_id}」。"
+        return "还在组卡，完成后会自动发送结果。"
     if status == "unavailable":
-        return "组卡服务尚未配置（HANEOKA_WORKER_URL 为空）。"
+        return "组卡服务暂不可用，请稍后重试。"
     if status == "failed":
-        return f"组卡任务 {job_id} 失败：{data.get('error') or '未知错误'}"
+        return "这次组卡失败了，请重新组卡；仍失败可缩短计算时间或减少限制。"
     envelope = data.get("result")
     if not isinstance(envelope, dict):
-        return f"组卡任务 {job_id}：{status or '未知状态'}"
+        return "暂时没有组卡结果，请稍后查询或重新组卡。"
     inner = envelope.get("result")
     if envelope.get("status") != "ok" or not isinstance(inner, dict):
-        errors = envelope.get("errors") or []
-        missing = envelope.get("missing") or []
-        detail = ""
-        if errors and isinstance(errors[0], dict):
-            detail = str(errors[0].get("message") or errors[0].get("code") or "")
-        elif missing and isinstance(missing[0], dict):
-            detail = f"存档缺少 {missing[0].get('path')}"
-        return f"组卡失败：{detail or envelope.get('status') or '未知错误'}"
+        if envelope.get("missing"):
+            return "存档数据不完整，请重新上传 MoeNotes 存档后再组卡。"
+        return "未能生成队伍，请调整组卡条件后重试。"
     return None
+
+
+def _metric_value_text(value: Any, metric_kind: str | None) -> str:
+    if not isinstance(value, (int, float)):
+        return "-"
+    if metric_kind in {"eventPoints", "challengePoints", "eventItems"}:
+        text = f"{value:,.2f}".rstrip("0").rstrip(".")
+        return text or "0"
+    return f"{value:,.0f}"
+
+
+def _interval_endpoint(value: Any) -> float | None:
+    if isinstance(value, (int, float)):
+        return float(value)
+    if isinstance(value, dict):
+        numerator = value.get("numerator")
+        denominator = value.get("denominator")
+        try:
+            denominator_value = float(denominator)
+            if denominator_value:
+                return float(numerator) / denominator_value
+        except (TypeError, ValueError):
+            return None
+    return None
+
+
+def _interval_text(interval: Any, metric_kind: str | None) -> str:
+    if not isinstance(interval, dict):
+        return ""
+    lower = _interval_endpoint(interval.get("lower"))
+    upper = _interval_endpoint(interval.get("upper"))
+    if lower is None or upper is None or upper - lower < 0.5:
+        return ""
+    return f"{_metric_value_text(lower, metric_kind)} – {_metric_value_text(upper, metric_kind)}"
+
+
+def _percent_text(value: Any) -> str:
+    if not isinstance(value, (int, float)):
+        return ""
+    percent = round(float(value) * 100, 2)
+    return f"{percent:g}%"
+
+
+def _play_texts(play: Any, venue: str) -> tuple[str, str]:
+    if not isinstance(play, dict):
+        return "", ""
+    summary = ""
+    judged = play.get("judged")
+    misses = play.get("misses")
+    if isinstance(judged, int) and isinstance(misses, int):
+        summary = f"指定演奏：{judged} 个判定音符 · {misses} 个 Miss"
+    parts: list[str] = []
+    miss_every = play.get("missEvery")
+    if isinstance(miss_every, int) and miss_every > 0:
+        parts.append(f"每 {miss_every} 个判定音符 Miss")
+    elif play.get("kind") == "pattern" and miss_every == 0:
+        parts.append("无 Miss")
+    frame_rate = play.get("frameRate")
+    if isinstance(frame_rate, int) and frame_rate != 60:
+        parts.append(f"帧率 {frame_rate} Hz")
+    timing = play.get("cumulativeTiming")
+    if timing in {"best", "worst"}:
+        parts.append("累计时序 最佳" if timing == "best" else "累计时序 最差")
+    great = play.get("greatFraction")
+    if isinstance(great, (int, float)) and great > 0:
+        parts.append(f"Great {_percent_text(great)}")
+    good = play.get("goodFraction")
+    if isinstance(good, (int, float)) and good > 0:
+        parts.append(f"Good {_percent_text(good)}")
+    bad = play.get("badFraction")
+    if isinstance(bad, (int, float)) and bad > 0:
+        parts.append(f"Bad {_percent_text(bad)}")
+    miss = play.get("missFraction")
+    if isinstance(miss, (int, float)) and miss > 0:
+        parts.append(f"Miss {_percent_text(miss)}")
+    if venue in {"battleLive", "missionLive", "arenaLive"}:
+        just = play.get("justFraction")
+        if isinstance(just, (int, float)) and just < 0.999:
+            parts.append(f"Just {_percent_text(just)}")
+    note = f"演奏条件：{' · '.join(parts)}" if parts else ""
+    return summary, note
+
+
+def _reward_texts(inner: dict[str, Any]) -> tuple[str, str]:
+    levels = inner.get("levels")
+    if not isinstance(levels, list) or not levels or not isinstance(levels[0], list):
+        return "", ""
+    labels = {"eventPoints": "PT", "challengePoints": "CP", "eventItems": "徽章"}
+    first = [term for term in levels[0] if isinstance(term, dict)]
+    if not first:
+        return "", ""
+    try:
+        base_weight = float(first[0].get("weight") or 1)
+    except (TypeError, ValueError):
+        base_weight = 1.0
+    terms = []
+    for term in first:
+        label = labels.get(str(term.get("kind")), str(term.get("kind") or "收益"))
+        try:
+            rate = float(term.get("weight") or 1) / base_weight
+        except (TypeError, ValueError):
+            rate = 1.0
+        terms.append(f"{label} ×{rate:g}")
+    formula = f"排序依据：{' + '.join(terms)}" if len(terms) > 1 or first[0].get("weight") != base_weight else ""
+    ties = []
+    for level in levels[1:]:
+        if isinstance(level, list):
+            kinds = [
+                labels.get(str(term.get("kind")), str(term.get("kind") or ""))
+                for term in level
+                if isinstance(term, dict)
+            ]
+            if kinds:
+                ties.append(" + ".join(kinds))
+    tie_text = f"同分再比：{' → '.join(ties)}" if ties else ""
+    return formula, tie_text
+
+
+def _order_names(order: Any, catalog: dict[str, Any]) -> str:
+    if not isinstance(order, list):
+        return ""
+    names: list[str] = []
+    for card_id in order:
+        card = (catalog.get("_memberCards") or {}).get(card_id) or {}
+        character = (catalog.get("_characters") or {}).get(card.get("characterId")) or {}
+        names.append(pick_name(character.get("name")) or f"#{card_id}")
+    return " → ".join(names)
 
 
 def build_deck_view(
@@ -1087,23 +1371,73 @@ def build_deck_view(
         band = (catalog.get("_bands") or {}).get(band_ids[0])
     band_name = pick_name((band or {}).get("name"))
     band_color = _safe_color((band or {}).get("mainColor"), "#0072c2") if band else ""
-    metric = (inner.get("metric") or {}).get("kind")
-    metric_label = {
-        "eventPoints": "PT",
-        "eventItems": "徽章",
-        "challengePoints": "CP",
-        "score": "得分",
-    }.get(str(metric), "收益")
     goal = data.get("goal") if isinstance(data.get("goal"), dict) else {}
-    goal_kind = str(goal.get("kind") or inner.get("goalKind") or "")
-    goal_text = goal_label(goal_kind, metric)
+    request_goal_kind = str(goal.get("kind") or "")
+    venue = str(inner.get("goalKind") or "")
+    goal_kind = request_goal_kind or venue
+    metric_kind = (inner.get("metric") or {}).get("kind")
+    if not metric_kind and goal_kind == "power":
+        metric_kind = "power"
+    metric_kind = str(metric_kind or "score")
+    is_power = goal_kind == "power" or venue == "power" or metric_kind == "power"
+    deterministic = (
+        venue in {"skip", "power"}
+        or goal_kind in {"skipScore", "eventPointsSkip", "challengeSkip", "power"}
+        or metric_kind == "power"
+    )
+    metric_label = (
+        "综合力"
+        if is_power
+        else {
+            "eventPoints": "PT",
+            "eventItems": "徽章",
+            "challengePoints": "CP",
+            "score": "得分",
+        }.get(metric_kind, "收益")
+    )
+    aggregation = str(inner.get("aggregation") or goal.get("aggregation") or "expected")
+    aggregation_label = "理论最高" if aggregation == "maximum" else "平均表现"
+    if is_power:
+        value_label = "综合力"
+    elif deterministic:
+        value_label = {
+            "eventPoints": "每局 PT",
+            "eventItems": "每局徽章",
+            "challengePoints": "每局新增 CP",
+            "score": "分数",
+        }.get(metric_kind, "分数")
+    elif aggregation == "maximum":
+        value_label = {
+            "eventPoints": "最佳顺序平均 PT",
+            "eventItems": "最佳顺序平均徽章",
+            "challengePoints": "最佳顺序平均新增 CP",
+            "score": "最佳顺序平均分数",
+        }.get(metric_kind, "最佳顺序平均分数")
+    else:
+        value_label = {
+            "eventPoints": "每局期望 PT",
+            "eventItems": "每局期望徽章",
+            "challengePoints": "每局期望新增 CP",
+            "score": "期望分数",
+        }.get(metric_kind, "期望分数")
+
+    goal_text = goal_label(goal_kind, metric_kind)
+    if goal_text == goal_kind:
+        goal_text = {
+            "freeLive": "自由 Live",
+            "battleLive": "激奏 Live 得分",
+            "missionLive": "单人 Mission",
+            "challengeLive": "挑战曲冲榜",
+            "skip": "Skip",
+            "power": "综合力",
+        }.get(venue, goal_text)
     music_ids = goal.get("musicIds") if isinstance(goal.get("musicIds"), list) else []
     compare = len(music_ids) > 1 and not song_id
     if compare:
         title = f"对比 {len(music_ids)} 首"
     consumption = goal.get("consumption") if isinstance(goal.get("consumption"), int) else 0
     if goal_kind == "challengeSkip" or (
-        goal_kind == "challenge" and metric in {"eventPoints", "eventItems"}
+        goal_kind == "challenge" and metric_kind in {"eventPoints", "eventItems"}
     ):
         consumption_text = f"{consumption} CP"
     elif consumption:
@@ -1111,8 +1445,6 @@ def build_deck_view(
     else:
         consumption_text = ""
 
-    aggregation = str(inner.get("aggregation") or goal.get("aggregation") or "expected")
-    aggregation_label = "最高" if aggregation == "maximum" else "平均"
     room = goal.get("room") if isinstance(goal.get("room"), dict) else {}
     room_label = ""
     if room.get("mode") == "solo":
@@ -1126,22 +1458,28 @@ def build_deck_view(
         if part
     ]
 
-    if goal_kind == "power":
+    if is_power:
         mode_label = "综合力组卡"
     elif compare:
         mode_label = "多曲对比"
+    elif venue == "skip" or goal_kind in {"skipScore", "eventPointsSkip", "challengeSkip"}:
+        mode_label = "Skip 组卡"
+    elif venue == "challengeLive" or goal_kind in {"challenge", "challengePoints", "challengeSkip"}:
+        mode_label = "挑战 Live 组卡"
+    elif venue == "battleLive" or goal_kind == "battle":
+        mode_label = "激奏 Live 组卡"
+    elif venue == "missionLive" or goal_kind == "mission":
+        mode_label = "单人 Mission 组卡"
     elif event_id:
         mode_label = f"活动 #{event_id} 组卡"
-    elif goal_kind in {"challenge", "challengePoints", "challengeSkip"}:
-        mode_label = "挑战 Live 组卡"
-    elif goal_kind == "battle":
-        mode_label = "撃奏 Live 组卡"
-    elif goal_kind == "mission":
-        mode_label = "单人 Mission 组卡"
     else:
         mode_label = "歌曲组卡"
 
+    play_summary, play_note = _play_texts(inner.get("play"), venue)
+    reward_formula, reward_tie = _reward_texts(inner)
+
     teams: list[dict[str, Any]] = []
+    raw_layouts: list[tuple[list[Any], list[Any]]] = []
     for team in (inner.get("teams") or [])[:5]:
         if not isinstance(team, dict):
             continue
@@ -1149,6 +1487,7 @@ def build_deck_view(
         layout = team.get("layout") or {}
         member_ids = layout.get("members") or team.get("members") or []
         snap_ids = layout.get("snaps") or team.get("snaps") or []
+        raw_layouts.append((list(member_ids[:5]), list(snap_ids[:5])))
         members = [
             _member_view(
                 catalog, card_id, card_id == leader, cards, region, asset_base, script
@@ -1184,27 +1523,125 @@ def build_deck_view(
             "members": members,
             "snaps": snaps,
             "slots": list(zip(members, snaps)),
+            "songLabel": "",
+            "intervalText": "",
+            "changedCount": 0,
+            "changedText": "",
+            "bestOrderText": "",
+            "orderSummary": "",
+            "orderRows": [],
+            "aggregateRows": [],
+            "rewardBreakdownText": "",
         }
-        if goal_kind == "power":
+        if is_power:
             team_view["metricText"] = team_view["powerText"]
         elif (
-            metric in {"eventPoints", "eventItems", "challengePoints"}
+            metric_kind in {"eventPoints", "eventItems", "challengePoints"}
             and team_view["payoffText"] != "-"
         ):
             team_view["metricText"] = team_view["payoffText"]
         else:
             team_view["metricText"] = team_view["scoreText"]
+        interval = team.get("payoffInterval") if metric_kind != "score" else team.get("interval")
+        team_view["intervalText"] = _interval_text(interval, metric_kind)
+        team_song = team.get("song") if isinstance(team.get("song"), dict) else None
+        if team_song:
+            song_meta = (catalog.get("_musics") or {}).get(team_song.get("musicId")) or {}
+            song_title = pick_name(song_meta.get("title")) or f"歌曲 {team_song.get('musicId')}"
+            team_difficulty = str(team_song.get("difficulty") or "").upper()
+            team_view["songLabel"] = (
+                f"{song_title} · {team_difficulty}" if team_difficulty else song_title
+            )
+        best_order = team.get("bestOrder")
+        if isinstance(best_order, dict) and best_order.get("order"):
+            order_text = _order_names(best_order.get("order"), catalog)
+            score_text = _format_int(best_order.get("score"))
+            team_view["bestOrderText"] = (
+                f"{order_text}（{score_text}）" if order_text else ""
+            )
+        orders = team.get("orders")
+        if isinstance(orders, dict):
+            rows = []
+            for key, label in (("min", "最低"), ("median", "中位"), ("max", "最高")):
+                stat = orders.get(key)
+                if not isinstance(stat, dict):
+                    continue
+                order_text = _order_names(stat.get("order"), catalog)
+                rows.append(
+                    {
+                        "key": key,
+                        "label": label,
+                        "scoreText": _format_int(stat.get("score")),
+                        "orderText": order_text,
+                    }
+                )
+            if rows:
+                team_view["orderRows"] = rows
+                count = orders.get("count")
+                team_view["orderSummary"] = (
+                    f"{count} 种顺序 · 最低 {rows[0]['scoreText']} / "
+                    f"中位 {rows[1]['scoreText'] if len(rows) > 1 else '-'} / "
+                    f"最高 {rows[-1]['scoreText']}"
+                )
+        aggregate = team.get("aggregate")
+        if isinstance(aggregate, dict) and isinstance(aggregate.get("songs"), list):
+            rows = []
+            for entry in aggregate["songs"]:
+                if not isinstance(entry, dict):
+                    continue
+                entry_song = entry.get("song") if isinstance(entry.get("song"), dict) else {}
+                entry_meta = (catalog.get("_musics") or {}).get(entry_song.get("musicId")) or {}
+                entry_title = pick_name(entry_meta.get("title")) or f"歌曲 {entry_song.get('musicId')}"
+                rows.append(
+                    {
+                        "title": entry_title,
+                        "difficulty": str(entry_song.get("difficulty") or "").upper(),
+                        "powerText": _format_int(entry.get("power")),
+                        "meanText": _format_int(entry.get("mean")),
+                        "rangeText": f"{_format_int(entry.get('min'))} – {_format_int(entry.get('max'))}",
+                    }
+                )
+            team_view["aggregateRows"] = rows
+        team_levels = team.get("levels")
+        if isinstance(team_levels, list) and team_levels and isinstance(team_levels[0], dict):
+            terms = team_levels[0].get("terms")
+            level_defs = inner.get("levels")
+            if isinstance(terms, list) and isinstance(level_defs, list) and level_defs:
+                labels = {"eventPoints": "PT", "challengePoints": "CP", "eventItems": "徽章"}
+                parts = []
+                for index, value in enumerate(terms):
+                    definition = (
+                        level_defs[0][index]
+                        if isinstance(level_defs[0], list) and index < len(level_defs[0])
+                        else {}
+                    )
+                    kind = str(definition.get("kind") or "收益") if isinstance(definition, dict) else "收益"
+                    parts.append(f"{labels.get(kind, kind)} {_format_number(value)}")
+                if len(parts) > 1:
+                    team_view["rewardBreakdownText"] = "构成：" + " · ".join(parts)
         teams.append(team_view)
 
     top = teams[0] if teams else {}
     others = teams[1:]
+    if raw_layouts:
+        top_pairs = {
+            (member_id, snap_id)
+            for member_id, snap_id in zip(raw_layouts[0][0], raw_layouts[0][1])
+        }
+        for index, candidate in enumerate(others, start=1):
+            if index >= len(raw_layouts):
+                continue
+            member_ids, snap_ids = raw_layouts[index]
+            pairs = list(zip(member_ids, snap_ids))
+            changed = sum(1 for pair in pairs if pair not in top_pairs)
+            candidate["changedCount"] = changed
+            candidate["changedText"] = f"与第 1 名有 {changed} 处不同" if changed else ""
     for candidate in others:
         candidate["behindText"] = _behind_text(top.get("metricText"), candidate.get("metricText"))
 
     metric_value = top.get("metricText", "-")
     power_value = top.get("powerText", "-")
-    if goal_kind == "power":
-        metric_label = "综合力"
+    if is_power:
         power_value = ""
     top_member: dict[str, Any] = {}
     for member in top.get("members") or []:
@@ -1218,7 +1655,7 @@ def build_deck_view(
         asset_base, region, (music or {}).get("jacket"), script
     )
 
-    show_power = metric_label != "综合力" and any(
+    show_power = not is_power and any(
         team.get("powerText") not in (None, "-") for team in others
     )
     show_score = metric_label != "得分" and any(
@@ -1233,10 +1670,12 @@ def build_deck_view(
     top_stats: list[tuple[str, str]] = []
     if top.get("bonusText") not in (None, "-"):
         top_stats.append(("加成", str(top.get("bonusText"))))
-    if metric_label != "综合力" and top.get("powerText") not in (None, "-"):
+    if not is_power and top.get("powerText") not in (None, "-"):
         top_stats.append(("综合力", str(top.get("powerText"))))
     if metric_label != "得分" and top.get("scoreText") not in (None, "-"):
         top_stats.append(("得分", str(top.get("scoreText"))))
+    if top.get("intervalText"):
+        top_stats.append(("目标值区间", str(top.get("intervalText"))))
 
     coverage = inner.get("coverage")
     coverage_text = ""
@@ -1249,6 +1688,28 @@ def build_deck_view(
     elapsed_text = f"{elapsed_ms / 1000:.1f}s" if isinstance(elapsed_ms, (int, float)) else ""
     proven = inner.get("proven") is True
     exit_reason = str(inner.get("exitReason") or "")
+    if proven:
+        proof_badge = "已证明最优"
+    elif exit_reason == "timeLimit":
+        proof_badge = "已到时间上限 · 当前最优（未证明）"
+    else:
+        proof_badge = "当前最优（未证明）"
+    lower_bound = inner.get("lowerBound")
+    upper_bound = inner.get("upperBound")
+    bounds_text = ""
+    gap_text = ""
+    if (
+        not proven
+        and isinstance(lower_bound, (int, float))
+        and isinstance(upper_bound, (int, float))
+    ):
+        bounds_text = (
+            f"当前最好 {_metric_value_text(lower_bound, metric_kind)}，"
+            f"最优不超过 {_metric_value_text(upper_bound, metric_kind)}"
+        )
+        if lower_bound > 0 and upper_bound >= lower_bound:
+            gap = (upper_bound - lower_bound) / lower_bound * 100
+            gap_text = f"差距 {gap:.2f}".rstrip("0").rstrip(".") + "%"
     empty_reason = {
         "timeLimit": "达到时间上限，未找到合法队伍",
         "complete": "搜索完成，没有合法队伍",
@@ -1273,7 +1734,16 @@ def build_deck_view(
     if not covers_all:
         notes.append({"text": "存档未覆盖全部持有卡，结果可能偏差。", "warn": True})
     if exit_reason == "timeLimit":
-        notes.append({"text": "达到时间上限，未证明最优。", "warn": False})
+        notes.append(
+            {
+                "text": "达到时间上限，当前结果未证明最优"
+                + (f"（{bounds_text}）" if bounds_text else "")
+                + "。",
+                "warn": False,
+            }
+        )
+    elif not proven and bounds_text:
+        notes.append({"text": f"{bounds_text}。", "warn": False})
 
     return {
         "title": title,
@@ -1291,6 +1761,7 @@ def build_deck_view(
         "jacket": jacket_webp,
         "jacketFallback": jacket_png,
         "goalKind": goal_kind,
+        "venue": venue,
         "goalLabel": goal_text,
         "goalSub": (
             "5 人合计"
@@ -1298,6 +1769,7 @@ def build_deck_view(
             else ("" if goal_text == metric_label else goal_text)
         ),
         "metricLabel": metric_label,
+        "valueLabel": value_label,
         "metricValue": metric_value or "-",
         "powerLabel": "综合力",
         "powerValue": power_value,
@@ -1306,6 +1778,10 @@ def build_deck_view(
         "aggregationLabel": aggregation_label,
         "roomLabel": room_label,
         "settings": settings,
+        "playSummary": play_summary,
+        "playNote": play_note,
+        "rewardFormula": reward_formula,
+        "rewardTie": reward_tie,
         "teamCount": len(teams),
         "teams": teams,
         "top": top,
@@ -1315,7 +1791,9 @@ def build_deck_view(
         "showScore": show_score,
         "candColumns": cand_columns,
         "proven": proven,
-        "proofBadge": "已证明最优" if proven else "未证明",
+        "proofBadge": proof_badge,
+        "boundsText": bounds_text,
+        "gapText": gap_text,
         "exitReason": exit_reason,
         "emptyReason": empty_reason,
         "elapsedMs": elapsed_ms,
@@ -1339,12 +1817,27 @@ def format_deck_text(view: dict[str, Any]) -> str:
     if view.get("proven"):
         state += " · 已证明最优"
     elif view.get("exitReason") == "timeLimit":
-        state += " · 达到时间上限，未证明最优"
+        state += " · 已到时间上限，未证明最优"
+    elif view.get("teams"):
+        state += " · 当前最优（未证明）"
     if view.get("elapsedText"):
         state += f" · {view['elapsedText']}"
     lines.append(f"状态：{state}")
+    if view.get("boundsText"):
+        bounds = view["boundsText"]
+        if view.get("gapText"):
+            bounds += f"（{view['gapText']}）"
+        lines.append(f"边界：{bounds}")
     if view.get("consumptionText"):
         lines.append(f"消耗：{view['consumptionText']}")
+    if view.get("playSummary"):
+        lines.append(view["playSummary"])
+    if view.get("playNote"):
+        lines.append(view["playNote"])
+    if view.get("rewardFormula"):
+        lines.append(view["rewardFormula"])
+    if view.get("rewardTie"):
+        lines.append(view["rewardTie"])
     coverage = view.get("coverage")
     if isinstance(coverage, dict) and coverage.get("total"):
         lines.append(
@@ -1357,14 +1850,26 @@ def format_deck_text(view: dict[str, Any]) -> str:
     teams = view.get("teams") or []
     if not teams:
         lines.append("没有找到合法队伍。")
-    for team in teams:
-        parts = [f"{team.get('rankBadge') or team.get('rank')}. 综合力 {team.get('powerText')}"]
-        if team.get("scoreText") != "-":
+        reason = str(view.get("emptyReason") or "").strip()
+        if reason:
+            lines.append(f"原因：{reason}")
+    for index, team in enumerate(teams):
+        parts = [
+            f"{team.get('rankBadge') or team.get('rank')}. "
+            f"{view.get('valueLabel') or view.get('metricLabel')} {team.get('metricText', '-')}"
+        ]
+        if view.get("metricLabel") != "综合力" and team.get("powerText") != "-":
+            parts.append(f"综合力 {team.get('powerText')}")
+        if view.get("metricLabel") != "得分" and team.get("scoreText") != "-":
             parts.append(f"得分 {team.get('scoreText')}")
-        if team.get("payoffText") != "-":
-            parts.append(f"{view.get('metricLabel')} {team.get('payoffText')}")
         if team.get("bonusText") != "-":
             parts.append(f"加成 {team.get('bonusText')}")
+        if team.get("intervalText"):
+            parts.append(f"区间 {team.get('intervalText')}")
+        if team.get("songLabel"):
+            parts.append(team.get("songLabel"))
+        if team.get("changedText"):
+            parts.append(team.get("changedText"))
         lines.append(" · ".join(parts))
         members = team.get("members") or []
         snaps = team.get("snaps") or []
@@ -1387,5 +1892,22 @@ def format_deck_text(view: dict[str, Any]) -> str:
                 for snap in snaps
             )
         )
+        if index == 0 and team.get("bestOrderText"):
+            lines.append(f"   最佳技能发动顺序：{team.get('bestOrderText')}")
+        if index == 0 and team.get("orderRows"):
+            lines.append(f"   技能发动顺序：{team.get('orderSummary')}")
+            for row in team.get("orderRows") or []:
+                lines.append(
+                    f"     {row.get('label')} {row.get('scoreText')}：{row.get('orderText')}"
+                )
+        if index == 0 and team.get("aggregateRows"):
+            lines.append("   多曲共用编队各曲得分：")
+            for row in team.get("aggregateRows") or []:
+                lines.append(
+                    f"     {row.get('title')} {row.get('difficulty')}：均分 {row.get('meanText')}"
+                    f"（{row.get('rangeText')}）综合力 {row.get('powerText')}"
+                )
+        if index == 0 and team.get("rewardBreakdownText"):
+            lines.append(f"   {team.get('rewardBreakdownText')}")
     lines.append(_deck_attribution(view.get("attribution")))
     return "\n".join(lines)

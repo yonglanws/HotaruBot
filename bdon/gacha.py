@@ -15,6 +15,7 @@ import random
 import re
 import time
 import unicodedata
+import uuid
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -73,7 +74,10 @@ def parse_sim_args(
         if token.startswith(("#", "＃")):
             query.append(token.lstrip("#＃"))
             continue
-        if token.isdigit():
+        if token.isascii() and token.isdigit():
+            if len(token) > 18:
+                query.append(token)
+                continue
             value = int(token)
             if index == len(tokens) - 1 and value in (1, 10):
                 count = value
@@ -425,20 +429,33 @@ class GachaStateStore:
         if not isinstance(users, dict):
             return {}
         return {
-            str(user): dict(bucket)
+            str(user): {
+                str(gacha_id): value
+                for gacha_id, value in bucket.items()
+                if isinstance(value, dict)
+            }
             for user, bucket in users.items()
             if isinstance(bucket, dict)
         }
 
     def _save_sync(self) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        temporary = self.path.with_suffix(self.path.suffix + ".part")
-        payload = {"version": 1, "users": self._users or {}}
-        temporary.write_text(
-            json.dumps(payload, ensure_ascii=False, separators=(",", ":")),
-            encoding="utf-8",
+        temporary = self.path.with_name(
+            f"{self.path.name}.{os.getpid()}.{uuid.uuid4().hex}.part"
         )
-        os.replace(temporary, self.path)
+        payload = {"version": 1, "users": self._users or {}}
+        try:
+            temporary.write_text(
+                json.dumps(payload, ensure_ascii=False, separators=(",", ":")),
+                encoding="utf-8",
+            )
+            os.replace(temporary, self.path)
+        except OSError:
+            try:
+                temporary.unlink()
+            except OSError:
+                pass
+            raise
 
     async def _ensure_loaded(self) -> dict[str, dict[str, dict[str, Any]]]:
         if self._users is None:
@@ -454,6 +471,7 @@ class GachaStateStore:
                 (
                     _to_float(value.get("updated"))
                     for value in pair[1].values()
+                    if isinstance(value, dict)
                 ),
                 default=0.0,
             ),

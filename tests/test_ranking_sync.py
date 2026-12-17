@@ -236,7 +236,7 @@ def test_cloud_client_posts_the_calendar_with_cloud_bearer() -> None:
         async def read(self):
             return b'{"upserted": 2}'
 
-    def request(method, url, *, params, json, headers):
+    def request(method, url, *, params, json, headers, **_options):
         calls.append((method, url, params, json, headers))
         return Response()
 

@@ -758,7 +758,7 @@ class SheetSvg:
         if dropped:
             self.parts.append(
                 f'<text x="{_f(event_x + 4)}" y="{_f(bottom + 31)}" class="anno-note" '
-                f'font-size="12" fill="{GRID["muted"]}">↳ NOTES</text>')
+                f'font-size="12" fill="{GRID["muted"]}">→ NOTES</text>')
 
     def _captions(self, column: Column) -> None:
         layout = self.layout
