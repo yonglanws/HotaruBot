@@ -121,7 +121,7 @@ def _save_state_hint(save_states: dict[int, str] | None, prefix: str = "") -> st
         return "存档核验暂不可用，请联系管理员。"
     parts: list[str] = []
     if SAVE_STATE_IMPORTED in values:
-        parts.append(f"可发送「{prefix}查歌曲进度」或「{prefix}组卡」")
+        parts.append(f"可发送「{prefix}查歌曲进度」「{prefix}查箱」或「{prefix}组卡」，更新游戏存档后可发「{prefix}更新存档」")
     if SAVE_STATE_AUTHORIZED in values:
         parts.append("确认已上传存档后，查询进度或组卡会自动导入")
     if SAVE_STATE_UNAUTHORIZED in values:

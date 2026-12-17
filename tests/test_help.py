@@ -321,7 +321,7 @@ def test_help_topic_and_page_routes_skip_masterdata(monkeypatch, tmp_path) -> No
     assert topic == [("plain", help_mod.help_text("deck", "jp "))]
     assert contexts == []
 
-    for text, full in (("帮助", False), ("帮助 全部", True)):
+    for text, full in (("帮助", True), ("帮助 全部", True), ("帮助 常用", False)):
         replies = asyncio.run(_collect(plugin.on_bdon_message(_FakeEvent(text))))
         assert replies == [("image", str(tmp_path / "help.png"))]
         context = contexts[-1]

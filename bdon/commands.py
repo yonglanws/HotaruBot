@@ -66,12 +66,12 @@ EVENT_SELECTORS_HELP = (
 
 _DECK_USAGE_TEXT = (
     "用法：{prefix}组卡 <歌曲名或ID | 挑战 | 综合力> [u1..uN] [条件]\n"
-    "例：{prefix}组卡 迷星叫\n"
+    "例：{prefix}组卡 迷星叫（可加「顶配」模拟全卡满练）\n"
     "默认主号（可用 u1..uN 指定槽位）、EX；有当期活动时按 PT，否则按得分。\n"
-    "{prefix}组卡 挑战 · 本期挑战曲\n"
-    "{prefix}组卡 综合力 · 综合力最高\n"
-    "{prefix}组卡结果 · 查看本人最近任务\n"
-    "更多条件：{prefix}组卡说明"
+    "· {prefix}组卡 挑战 · 本期挑战曲\n"
+    "· {prefix}组卡 综合力 · 综合力最高\n"
+    "· {prefix}组卡结果 · 查看本人最近任务\n"
+    "更多条件（场地/判定/时间/限制）：{prefix}组卡说明"
 )
 
 
@@ -1132,16 +1132,16 @@ COMMAND_SPECS: tuple[CommandSpec, ...] = (
         aliases=("說明", "说明", "幫助", "help"),
         category="总览与帮助",
         label="帮助",
-        usage="{prefix}帮助 [全部或指令名]",
-        description="常用指令速查；可查看全部指令或某条指令的说明。",
-        examples=("{prefix}帮助", "{prefix}帮助 全部", "{prefix}帮助 组卡"),
+        usage="{prefix}帮助 [指令名 | 常用]",
+        description="默认展示完整指令与别名图鉴；加「常用」看精简速查，加指令名看单条说明。",
+        examples=("{prefix}帮助", "{prefix}帮助 组卡", "{prefix}帮助 常用"),
         help_body=(
             "【帮助】指令指南\n"
-            "用法：{prefix}帮助 [全部或指令名]\n"
-            "{prefix}帮助 · 常用指令\n"
-            "{prefix}帮助 全部 · 完整列表与别名\n"
-            "{prefix}帮助 组卡 · 单条指令说明\n"
-            "也可发送「<指令> help」；高级组卡条件见「{prefix}组卡说明」。"
+            "用法：{prefix}帮助 [指令名 | 常用]\n"
+            "· {prefix}帮助 · 查看完整指令与别名图鉴（默认）\n"
+            "· {prefix}帮助 常用 · 查看核心指令精简速查\n"
+            "· {prefix}帮助 组卡 · 查看单条指令详细说明\n"
+            "也可在任意指令后加「help」看文字用法；高级组卡条件见「{prefix}组卡说明」。"
         ),
         icon="?",
     ),

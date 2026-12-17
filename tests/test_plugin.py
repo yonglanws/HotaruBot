@@ -569,7 +569,11 @@ def test_plugin() -> None:
                     900
                     if template
                     in {"stamp_list.html", "event_detail.html", "event_list.html"}
-                    else 1080
+                    else (
+                        1360
+                        if template == "help.html" and captured[-1][1].get("full_help")
+                        else 1080
+                    )
                 )
                 assert widths[-1] == expected_width, (text, widths[-1])
                 if template.endswith("_list.html") and template != "event_list.html":

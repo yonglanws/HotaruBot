@@ -2092,22 +2092,24 @@ class BdonPlugin(Star):
         # The help page describes every command and the region prefixes; it
         # needs no MasterData, so it renders even before the first sync.
         if kind == "help":
-            full_help = unicodedata.normalize("NFKC", args).strip().lower() in {"全部", "all"}
             topic = unicodedata.normalize("NFKC", args).strip()
-            if topic and not full_help:
+            topic_key = topic.lower()
+            quick_help = topic_key in {"常用", "精简", "精簡", "简版", "簡版", "快速", "quick", "short"}
+            full_aliases = topic_key in {"全部", "完整", "all", "full"}
+            full_help = not quick_help
+            prefix = _display_prefix(region_prefix)
+            if topic and not quick_help and not full_aliases:
                 topic_spec = resolve_command_spec(topic)
                 if topic_spec is None:
                     yield event.plain_result(
-                        f"没有找到指令「{topic}」。发送「{_display_prefix(region_prefix)}帮助 全部」"
-                        "查看全部指令，或发送「<指令> help」查看单条用法。"
+                        f"没有找到指令「{topic}」。直接发送「{prefix}帮助」可查看完整指令图鉴，"
+                        f"「{prefix}帮助 常用」看精简速查，或发送「<指令> help」查看单条用法。"
                     )
                     return
                 if topic_spec.is_art or topic_spec.is_admin_op:
-                    body = topic_spec.format_help().replace(
-                        "{prefix}", _display_prefix(region_prefix)
-                    )
+                    body = topic_spec.format_help().replace("{prefix}", prefix)
                 else:
-                    body = help_text(topic_spec.kind, _display_prefix(region_prefix))
+                    body = help_text(topic_spec.kind, prefix)
                 yield event.plain_result(
                     body or f"【{topic_spec.primary}】暂无帮助说明。"
                 )
@@ -2118,11 +2120,11 @@ class BdonPlugin(Star):
                 )
             except RenderError as exc:
                 logger.warning("[bdon] help render failed: %s", exc)
-                yield event.plain_result("帮助页渲染失败，请稍后重试。")
+                yield event.plain_result("帮助页渲染失败，请稍后重试（可用「<指令> help」查看纯文本说明）。")
                 return
             except Exception as exc:  # noqa: BLE001
                 logger.exception("[bdon] help render failed")
-                yield event.plain_result("帮助页渲染失败，请稍后重试。")
+                yield event.plain_result("帮助页渲染失败，请稍后重试（可用「<指令> help」查看纯文本说明）。")
                 return
             yield event.image_result(str(path))
             return
@@ -3524,10 +3526,10 @@ class BdonPlugin(Star):
         if exc.status in {408, 504} or getattr(exc, "code", "") == "timeout":
             return f"存档服务暂时超时，请稍后重试。{ref}"
         if exc.not_found:
-            return f"暂未取得可用存档：请私聊发送「绑定」配对，并确认已上传存档。{ref}"
+            return f"暂未取得可用存档：请先用 StarMoe Box 上传存档，再私聊发送「绑定」完成配对（已配对可发「更新存档」）。{ref}"
         code = str(getattr(exc, "code", "") or "")
         if code == "group_save_refresh_required":
-            return f"群聊仅显示已同步的存档进度；请私聊发送「查资料」更新存档。{ref}"
+            return f"群聊仅显示已同步的存档进度；请私聊发送「更新存档」（或「查资料」）刷新后再试。{ref}"
         if exc.status == 409:
             return f"绑定或存档已变更，请重新查询。{ref}"
         if exc.status == 401 or code in {"unauthorized", "forbidden"}:
@@ -3997,7 +3999,7 @@ class BdonPlugin(Star):
         target_input = raw or region_prefix.strip().lower()
         if target_input not in REGION_ALIASES:
             yield event.plain_result(
-                "不支持的区服。可选：tw（繁中服）、jp（日服）、en（国际服）、kr（韩服），"
+                "不支持的区服。可选：cn（繁中服·简体）、tw/hk（繁中服·繁体）、jp（日服）、kr（韩服）、en（国际服），"
                 f"或发送「{prefix}默认区服 清除」。"
             )
             return
@@ -4577,7 +4579,7 @@ class BdonPlugin(Star):
             "隐藏资料": ("已开启「隐藏资料」（禁止他人 @ 查询资料卡、名片与查箱）。", {"hide_profile": True}),
             "显示资料": ("已关闭「隐藏资料」。", {"hide_profile": False}),
             "隐藏sk": ("已开启「隐藏排行」（禁止他人 @ 查询个人激奏排行）。", {"hide_ranking": True}),
-            "隐藏排行": ("已开启「隐藏排行」（禁止他人 @ 查询个人激奏排行）。", {"hide_ranking": False if False else True}),
+            "隐藏排行": ("已开启「隐藏排行」（禁止他人 @ 查询个人激奏排行）。", {"hide_ranking": True}),
             "显示sk": ("已关闭「隐藏排行」。", {"hide_ranking": False}),
             "显示排行": ("已关闭「隐藏排行」。", {"hide_ranking": False}),
         }
@@ -4617,7 +4619,7 @@ class BdonPlugin(Star):
             return
         cloud = self._get_cloud_client()
         if cloud is None:
-            yield event.plain_result("当前未配置 ournotes-cloud 后端，无法同步 MoeNotes 存档。")
+            yield event.plain_result(self._missing_cloud_text())
             return
         preferred_default = self._user_default_regions.get(actor.storage_key, "")
         try:
@@ -4708,7 +4710,7 @@ class BdonPlugin(Star):
             )
             return
         if kind == "song_progress" and (actor is None or not actor.private or is_at_other):
-            yield event.plain_result("歌曲进度仅可在私聊查询本人账号；请私聊发送「绑定」完成 MoeNotes 存档配对。")
+            yield event.plain_result("「查歌曲进度」仅支持私聊查询本人账号；请私聊发送「查歌曲进度」（未绑定请先私聊发送「绑定」）。")
             return
         if not cooldown_checked:
             wait = self._profile_cooldown(user_key)
@@ -5764,7 +5766,7 @@ class BdonPlugin(Star):
         prefix = _display_prefix(region_prefix)
         actor = actor_from_event(event)
         if actor is None or not actor.private or client is not self._get_cloud_client():
-            yield event.plain_result("歌曲进度仅可在私聊查询；开放平台直连只支持公开查询，存档功能需要 ournotes-cloud。")
+            yield event.plain_result("「查歌曲进度」仅支持在私聊中使用；且开放平台直连只支持公开查询，存档同步与进度统计需要配置 ournotes-cloud。")
             return
         if binding is None:
             async for result in self._emit_unbound_prompt(
@@ -9169,7 +9171,7 @@ class BdonPlugin(Star):
         }
 
     async def _render_help(
-        self, region: str, script: str, region_prefix: str, *, full: bool = False,
+        self, region: str, script: str, region_prefix: str, *, full: bool = True,
     ) -> str | Path:
         """The command guide, passing registry-driven help groups in context."""
         prefix = _display_prefix(region_prefix)
@@ -9310,7 +9312,7 @@ class BdonPlugin(Star):
         prefix = _display_prefix(region_prefix)
         command = f"{prefix}{KIND_COMMANDS[kind]}"
         label = KIND_LABELS[kind]
-        no_data = f"{REGIONS[region].label}暂无{label}数据，请让管理员发送「同步数据」后重试。"
+        no_data = f"{REGIONS[region].label}暂无{label}数据，请稍等自动同步完成或联系管理员发送「同步数据」。"
         if not resolved.total and not list_label:
             if not items:
                 yield event.plain_result(no_data)

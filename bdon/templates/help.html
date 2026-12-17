@@ -106,8 +106,8 @@
   <header class="help-hero">
     <div class="help-hero-top">
       <div>
-        <div class="help-kicker">{% if full_help %}全部指令速查{% else %}快速上手{% endif %}</div>
-        <h1 class="help-title">{% if full_help %}完整指令帮助{% else %}常用指令{% endif %}</h1>
+        <div class="help-kicker">{% if full_help %}完整指令图鉴{% else %}精简速查{% endif %}</div>
+        <h1 class="help-title">{% if full_help %}指令帮助{% else %}常用指令{% endif %}</h1>
       </div>
     </div>
     {% if full_help %}
@@ -180,9 +180,19 @@
     </article>
     <p class="help-credit-note">MasterData、游戏素材与原图版权归 StarMoe 及游戏权利方所有；本插件代码采用 GPL-3.0。Deck search by ournotes-deck — https://github.com/StarMoe-org/ournotes-deck</p>
   </div>
+
+  <footer class="help-footer">
+    <span class="help-footer-label">其他查看方式</span>
+    <span class="help-footer-code">帮助 常用</span>
+    <span class="help-footer-code">&lt;指令&gt; help</span>
+    <span class="help-footer-code">组卡说明</span>
+    <span class="help-footer-code">默认区服</span>
+    <span class="help-footer-code">隐私设置</span>
+  </footer>
   {% else %}
   <footer class="help-footer">
     <span class="help-footer-label">更多帮助</span>
+    <span class="help-footer-code">帮助</span>
     <span class="help-footer-code">帮助 全部</span>
     <span class="help-footer-code">&lt;指令&gt; help</span>
     <span class="help-footer-code">组卡说明</span>

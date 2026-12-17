@@ -17,6 +17,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 from bdon.chart import load_score  # noqa: E402
+from bdon.help import help_groups  # noqa: E402
 from bdon.constants import (  # noqa: E402
     BROWSE_KINDS,
     BROWSE_LIMIT,
@@ -524,9 +525,11 @@ async def main(region: str) -> None:
     ctx["query"] = "不存在的歌zzz"
     await render_list("song_empty", "song_list.html", ctx, "song", dataset.songs)
 
-    # Help / command guide (static content, no dataset needed)
-    ctx = base_context(manager, region, "帮助", KIND_ACCENTS["help"])
-    await render("help", "help.html", ctx, image_type="jpeg", scale=LIST_SCALE)
+    # Help / command guide (static content, defaults to full view)
+    ctx = base_context(manager, region, "帮助", KIND_ACCENTS["help"], page_width=1360)
+    ctx["help_groups"] = help_groups("", full=True)
+    ctx["full_help"] = True
+    await render("help", "help.html", ctx, width=1360, image_type="jpeg", scale=LIST_SCALE)
 
 
 if __name__ == "__main__":

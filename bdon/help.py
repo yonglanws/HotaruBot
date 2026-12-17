@@ -1,9 +1,9 @@
 """Per-command help text and structured help-page data, driven by bdon/commands.py.
 
-``帮助`` renders a short command guide; ``帮助 全部`` shows the complete registry.
-``<指令> help`` answers in plain text so it works in any chat client and is cheap
-to read. Every command kind has an entry here — the test suite asserts that,
-so a new kind cannot ship without help.
+``帮助`` renders the complete command registry by default; ``帮助 常用`` renders
+a compact quick-start guide. ``<指令> help`` answers in plain text so it works
+in any chat client and is cheap to read. Every command kind has an entry here —
+the test suite asserts that, so a new kind cannot ship without help.
 """
 
 from __future__ import annotations
