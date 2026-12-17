@@ -77,7 +77,8 @@
   .card-mini-more{position:absolute;inset:0;display:grid;place-items:center;background:rgba(7,11,18,.62);font-size:15px;font-weight:800;color:#fff;letter-spacing:.02em}
 
   /* ---------------- right: frosted data panel ---------------- */
-  .right{position:absolute;right:0;top:0;width:720px;height:100%;z-index:3;padding:10px 16px;background:rgba(247,248,249,.90);backdrop-filter:blur(30px) saturate(1.12);border-left:1px solid rgba(255,255,255,.55);box-shadow:-24px 0 60px -30px rgba(7,11,18,.45);display:flex;flex-direction:column;gap:5px;overflow:hidden}
+  .right{position:absolute;right:0;top:0;width:720px;height:100%;z-index:3;padding:11px 16px;background:rgba(247,248,249,.90);backdrop-filter:blur(30px) saturate(1.12);border-left:1px solid rgba(255,255,255,.55);box-shadow:-24px 0 60px -30px rgba(7,11,18,.45);display:flex;flex-direction:column;gap:7px;overflow:hidden}
+  .right.fill{justify-content:space-between;gap:5px}
 
   .panel{background:rgba(255,255,255,.92);border:1px solid rgba(215,218,222,.9);border-radius:12px;padding:5px 11px;box-shadow:0 1px 2px rgba(20,26,38,.04);min-width:0}
   .panel-head{display:flex;align-items:center;gap:8px;margin-bottom:4px;min-width:0}
@@ -103,8 +104,8 @@
   .band-thead,.band-row{display:grid;grid-template-columns:138px repeat(3,minmax(0,1fr));gap:7px;align-items:center}
   .band-thead{padding:1px 6px 3px;font-size:11.5px;font-weight:800;letter-spacing:.04em;color:var(--faint)}
   .band-thead span:not(:first-child){text-align:center}
-  .band-row{padding:3px 6px;border-top:1px dashed rgba(215,218,222,.9);min-height:26px;min-width:0}
-  .band-name{display:flex;align-items:center;gap:6px;font-size:13px;font-weight:800;color:var(--text);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .band-row{padding:2.5px 6px;border-top:1px dashed rgba(215,218,222,.9);min-height:26px;min-width:0}
+  .band-name{display:flex;align-items:center;gap:6px;font-size:13.5px;font-weight:800;color:var(--text);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
   .band-name i{width:7px;height:7px;border-radius:2px;background:var(--band);flex:0 0 7px}
   .band-rank{display:flex;align-items:center;justify-content:center;gap:5px;min-width:0;font-variant-numeric:tabular-nums}
   .band-rank b{font-size:14.5px;font-weight:800;line-height:1;color:var(--text);padding:1px 6px;border-radius:4px;background:#eef0f3}
@@ -299,7 +300,8 @@
   </div>
 
   <!-- RIGHT: band progression, character ranks, song progress -->
-  <div class="right">
+  {% set row_count = [bands|length, band_rows|length] | max %}
+  <div class="right{% if row_count == 5 or row_count >= 8 %} fill{% endif %}">
     <div class="panel">
       <div class="overview">
         <div class="ov-cell">
