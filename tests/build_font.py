@@ -6,6 +6,7 @@ full 17 MB variable face would bloat every render request, so this script keeps
 only the glyphs the plugin can actually display:
 
 * every literal character in the Jinja2 templates,
+* command registry text supplied to the quick and complete help pages,
 * every string that can reach a page from masterdata (titles, names, skill text),
 * the character alias table,
 * the punctuation, symbols and full-width forms the UI draws itself.
@@ -37,6 +38,7 @@ static variants described above).
 from __future__ import annotations
 
 import argparse
+import ast
 import base64
 import json
 import os
@@ -45,6 +47,11 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from bdon.help import help_groups
+
 DEFAULT_OUT_DIR = ROOT / "res"
 
 SOURCE_CANDIDATES = [
@@ -78,7 +85,8 @@ BASE_CHARACTERS = (
     "abcdefghijklmnopqrstuvwxyz"
     "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
     " .,:;!?'\"()[]{}/\\|-_=+*&%$#@~`^<>"
-    "★☆♪♫✦✧▣◈▤●○◎※†‡§¶©®™°±×÷←→↑↓āīūēō…—‘’“”"
+    "★☆♪♫♬♯✦✧✶✷▣▤◆◈◉○◎●※☰⌖↺⇄→←↑↓❖⚠✓✗•·…–—−×÷≤≥"
+    "†‡§¶©®™°±āīūēō‘’“”"
 )
 
 
@@ -93,14 +101,36 @@ def _walk(value: object, into: set[str]) -> None:
             _walk(item, into)
 
 
+def _collect_python_strings(into: set[str]) -> None:
+    """Adds every string literal from user-facing plugin modules.
+
+    Help specs, constants, prompt builders and main.py messages all carry
+    display text that never appears in a template; missing a glyph renders it
+    as tofu in the detached t2i page.
+    """
+    sources = [ROOT / "main.py", *sorted((ROOT / "bdon").rglob("*.py"))]
+    for path in sources:
+        if not path.is_file():
+            continue
+        try:
+            tree = ast.parse(path.read_text(encoding="utf-8"))
+        except (OSError, SyntaxError, ValueError):
+            continue
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Constant) and isinstance(node.value, str):
+                into.update(node.value)
+
+
 def collect_characters(regions: list[str] | None = None) -> set[str]:
     characters: set[str] = set(BASE_CHARACTERS)
+    for full in (False, True):
+        _walk(help_groups(full=full), characters)
+    _collect_python_strings(characters)
 
     for template in TEMPLATE_DIR.glob("*.html"):
         source = template.read_text(encoding="utf-8")
-        # Drop Jinja syntax so only display text contributes glyphs.
-        source = re.sub(r"\{%.*?%\}", "", source, flags=re.DOTALL)
-        source = re.sub(r"\{\{.*?\}\}", "", source, flags=re.DOTALL)
+        # Keep Jinja expressions too: they can contain display literals such as
+        # labels in conditionals, and their ASCII syntax is already covered.
         characters.update(source)
 
     if ALIAS_FILE.is_file():

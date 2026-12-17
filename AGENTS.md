@@ -13,7 +13,7 @@
 - 云端在本仓库之外：`D:/Users/桌面/mzkbot/HotaruBot`（Go）。插件优先通过
   `cloud_base` + `cloud_api_key` 调 cloud 的 `/v1/*`，契约见
   `D:/Users/桌面/mzkbot/HotaruBot/docs/api.md`；未配置 cloud 时，资料/进度/查卡组可直连
-  Open Platform（`moenotes_client_secret`），榜线/公告/组卡/导入存档仍需要 cloud。
+  Open Platform（`moenotes_client_secret`），榜线/公告/组卡/存档自动导入仍需要 cloud。
 - 插件是**独立 git 仓库**，版本在 `metadata.yaml`（当前 `v1.12.0`），
   变更记录在 `CHANGELOG.md`；不要把它当成云端仓库的子目录。
 - 渲染依赖 AstrBot 自带的 `html_render`（转发到 AstrBot 主配置的 `t2i_endpoint`）；
@@ -57,7 +57,7 @@ astrbot_plugin_bdon/
 │   ├── deck.py                 # 组卡参数、视图、文本兜底
 │   ├── qq_buttons.py           # QQ 官机 Markdown + Keyboard 发送与多级降级
 │   ├── binding_ui.py           # 绑定引导、槽位面板、默认区服与报错交互按钮构建
-│   └── templates/              # 3 个共享模板 + 19 个页面模板
+│   └── templates/              # 4 个共享模板 + 20 个页面模板
 └── tests/                      # pytest 单测 + 渲染/字重脚本
 ```
 
@@ -65,7 +65,10 @@ astrbot_plugin_bdon/
 `<AstrBot data>/plugin_data/astrbot_plugin_bdon`，旧版回退到 `StarTools.get_data_dir()`，
 测试/直调回退到插件目录下的 `data/`。启动时会创建 `images/`、`charts/`、`profile_cards/`；
 配置了 `render_endpoint` 时直连回退还会创建 `renders/`。运行中会写入 `gacha_state.json`
-（抽卡记录）与 `profile_bindings.json`（绑定）。`data/` 已被 `.gitignore` 忽略，不要提交。
+（抽卡记录）与 `profile_bindings.json`（旧绑定）。云端模式绑定以 cloud 为准。
+`deck_history.json` 只保存最近任务引用（云端地址 + 发送者身份的摘要、区服、任务 ID、时间），
+每个作用域/区服一条，最多 10,000 条、保留 7 天；插件重启后可继续查询，不能作为权限凭据。
+`data/` 已被 `.gitignore` 忽略，不要提交。
 
 ---
 
@@ -117,7 +120,6 @@ UI/帮助里的规范名（`KIND_COMMANDS`；模拟抽卡/重置/绑定等没有
 | 名片原图 | `profile_card_raw` | 名片原圖、资料卡图、資料卡圖、profilecard |
 | 绑定存档 | `bind_save` | 綁定存檔、绑定、綁定、bind |
 | 解绑存档 | `unbind_save` | 解綁存檔、解绑、解綁 |
-| 导入存档 | `import_save` | 導入存檔、导入卡池、導入卡池、import-save |
 | 查歌曲进度 | `song_progress` | 查歌曲進度、歌曲进度、歌曲進度、打歌进度、打歌進度、打歌信息、progress |
 | 查榜 | `ranking` | 榜线、榜線、查线、查線、sk线、sk線、ranking |
 | 榜线历史 | `ranking_history` | 榜線歷史、查线历史、查線歷史、ranking-history |
@@ -128,6 +130,7 @@ UI/帮助里的规范名（`KIND_COMMANDS`；模拟抽卡/重置/绑定等没有
 | 长草组卡 | `deck_power` | 長草組卡、长草组队、長草組隊、综合力组卡、綜合力組卡、deck-power |
 | 组卡歌曲 | `deck_songs` | 組卡歌曲、deck-songs |
 | 组卡活动 | `deck_events` | 組卡活動、deck-events |
+| 组卡说明 | `deck_guide` | 組卡說明、组卡帮助、組卡幫助、deck-guide |
 | 组卡结果 | `deck_result` | 組卡結果、组卡查询、組卡查詢、deck-result |
 | 帮助 | `help` | 說明、说明、help |
 | card / scard | `card` / `support`（原图） | 卡面、支援卡面（`ART_COMMANDS`） |
@@ -142,19 +145,25 @@ UI/帮助里的规范名（`KIND_COMMANDS`；模拟抽卡/重置/绑定等没有
 
 1. **同步**：`SYNC_COMMANDS` → `_handle_sync`；非管理员直接拒绝（`main.py:725-728`）。
 2. **绑定/解绑**：只碰绑定存储/cloud，不依赖 MasterData（`main.py:550-555`）。
-3. **导入存档**：`_handle_import_save`（`main.py:557-562`）。
-4. **名片原图**：`_handle_profile_card_raw`（`main.py:564-569`）。
-5. **在线查询**：`ranking` / `announcements` 走 cloud；`event_deck` 走
+3. **名片原图**：`_handle_profile_card_raw`（`main.py:564-569`）。
+4. **在线查询**：`ranking` / `announcements` 走 cloud；`event_deck` 走
    `_get_online_client()`（cloud 或 Open Platform），输出纯文本
    （`main.py:571-576`、`main.py:2625-2629`、`bdon/profile.py:452-458`）。
-6. **组卡**：`deck` / `deck_songs` / `deck_events` / `deck_result`（`main.py:578-583`）。
-7. **帮助**：不需要 MasterData，首次同步前也能出图（`main.py:585-599`）。
-8. **原图**：`card` / `scard` / `卡面` / `支援卡面`（`main.py:601-606`）。
-9. **资料/进度**：需要 cloud 或 Open Platform Secret；两者都没配时直接提示
+5. **组卡**：`deck` / `deck_challenge` / `deck_power` / `deck_songs` / `deck_events` / `deck_result` / `deck_guide`（`main.py` 的组卡分派）。
+6. **帮助**：不需要 MasterData，首次同步前也能出图（`main.py:585-599`）。
+7. **原图**：`card` / `scard` / `卡面` / `支援卡面`（`main.py:601-606`）。
+8. **资料/进度**：需要 cloud 或 Open Platform Secret；两者都没配时直接提示
    （`main.py:608-612`）。
-10. **依赖 MasterData 的查询**：其余 kind 先 `manager.get_dataset(region, script)`，
-    再分派到 chart / jacket / gacha / event_list / catalog / 通用 `_render_query`
-    （`main.py:614-722`）。
+9. **依赖 MasterData 的查询**：其余 kind 先 `manager.get_dataset(region, script)`，
+   再分派到 chart / jacket / gacha / event_list / catalog / 通用 `_render_query`
+   （`main.py:614-722`）。
+
+### 3.3.1 组卡与群聊作用域
+
+`组卡` / `挑战组卡` / `长草组卡` / `组卡结果` 支持私聊与群聊：群聊事件由
+`bdon/owner.py` 标记为 `Actor.group=True`，请求头发送 `X-BDON-Audience: group`；
+云端只对 `save-access` 与 `/v1/deck/*` 接受 `group`，且仍按发送者本人校验属主与快照。
+存档自动导入、`查歌曲进度` 等私有路径仍要求 `private`，群聊调用会在插件侧直接拒绝。
 
 ### 3.4 输出形态
 
@@ -162,7 +171,7 @@ UI/帮助里的规范名（`KIND_COMMANDS`；模拟抽卡/重置/绑定等没有
 |---|---|
 | 渲染图（JPEG/PNG） | 查歌、查卡、查支援卡、查贴纸、查漫画、查活动、活动一览、查图鉴、查卡池、模拟抽卡、查谱面、查资料、查歌曲进度、帮助、组卡结果（图片开启且渲染成功） |
 | 原图直发 | `card` / `scard` / `卡面` / `支援卡面`；单条结果的贴纸/漫画/曲绘也会直发 |
-| 纯文本 | 查榜、公告、查卡组、组卡歌曲、组卡活动、组卡提交/排队/失败、绑定/解绑/导入、错误提示 |
+| 纯文本 | 查榜、公告、查卡组、组卡歌曲、组卡活动、组卡提交/排队/失败、绑定/解绑、错误提示 |
 
 - 列表**不分页**：`LIST_PAGE_SIZE = 10_000` 仍是不分页的开关，但渲染前统一按
   `LIST_ITEM_LIMIT = 40` 截断（`search.cap_items`，`bdon/constants.py`），超出时
@@ -265,6 +274,7 @@ python -m pytest tests -q
 | `tests/test_params.py` | 榜线名次解析（`1-10` / `1k` / `1w` / `#1` / 上限） |
 | `tests/test_ranking_command.py` | `查榜` 路由、默认档位、文本输出 |
 | `tests/test_deck_variants.py` | `挑战组卡` / `长草组卡` 默认 goal 与别名 |
+| `tests/test_deck_ux.py` | 组卡参数/视图/说明指令的 MoeNotes UX 回归 |
 | `tests/test_difficulty_and_script.py` | `ma` / `apd` 不支持提示、推断区服脚本 |
 | `tests/test_help.py` | 单指令 help 覆盖与帮助图 Haruki 分组 |
 | `tests/test_render_budget.py` | 渲染体积、图标去重、列表上限、超时回退、字体告警、事件循环阻塞 |
@@ -290,9 +300,9 @@ python tests/build_font.py
 
 - 需要 `fontTools` 和 Noto Sans SC 可变字体；源字体查找顺序：`$NOTO_SANS_SC` →
   `res/NotoSansSC-VF.ttf`（若存在）→ Windows/Linux 字体目录（`tests/build_font.py:40-48`）。
-- 收集字符：模板字面量、`res/character_aliases.json`、`tests/.data/masterdata` 与
-  `data/masterdata`（不存在则跳过）下所有 JSON、UI 自带符号，再补 CJK 标点/假名/全角段
-  （`tests/build_font.py:83-111`）。
+- 收集字符：模板字面量、快捷/完整帮助页的指令注册表文案、`res/character_aliases.json`、
+  `tests/.data/masterdata` 与 `data/masterdata`（不存在则跳过）下所有 JSON、UI 自带符号，
+  再补 CJK 标点/假名/全角段（`tests/build_font.py` 的 `collect_characters`）。
 - 输出 `res/noto-subset.woff2`（忽略）和 `res/noto-subset.b64.txt`（**提交**）。
 - 模板或 MasterData 出现新字符后必须重建；否则新字会回退到通用 sans，和页面字体不一致。
 
@@ -300,13 +310,13 @@ python tests/build_font.py
 
 ## 6. 配置 schema
 
-`_conf_schema.json` 是 AstrBot WebUI 的唯一来源，当前 30 个键。`README.md` 的配置表
-已覆盖全部 30 个键；改 schema 时两边同步，并以 `_conf_schema.json` 为准。
+`_conf_schema.json` 是 AstrBot WebUI 的唯一来源，当前 32 个键。`README.md` 的配置表
+已覆盖全部 32 个键；改 schema 时两边同步，并以 `_conf_schema.json` 为准。
 
 | 分组 | 键（默认值） |
 |---|---|
-| 同步 | `auto_sync`（true）、`sync_on_startup`（true）、`sync_check_interval_minutes`（30）、`sync_hour`（4） |
-| 渲染 | `render_endpoint`（空）、`render_timeout`（120）、`render_metrics_enabled`（false）、`render_metrics_port`（9101）、`image_timeout`（120）、`sync_timeout`（60） |
+| 同步 | `auto_sync`（true）、`sync_on_startup`（true）、`sync_check_interval_minutes`（30）、`sync_hour`（4）、`default_region`（cn） |
+| 渲染 | `render_endpoint`（空）、`render_timeout`（120）、`render_metrics_enabled`（false）、`render_metrics_port`（9469）、`image_timeout`（120）、`sync_timeout`（60） |
 | Open Platform | `moenotes_client_id`（空）、`moenotes_client_secret`（空）、`moenotes_api_base`（`https://passport.bdon.moe/api/open/v1`）、`moenotes_timeout`（25） |
 | 缓存/冷却 | `profile_cache_minutes`（10）、`save_cache_minutes`（10）、`profile_cooldown_seconds`（10）、`profile_public_card_fallback`（true） |
 | 素材/数据源 | `asset_base`（`https://assets.bdon.moe`）、`data_source_bases`（GitHub API → Raw → jsDelivr ×3） |

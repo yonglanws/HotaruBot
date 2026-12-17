@@ -6,6 +6,7 @@ The rank syntax mirrors Haruki (``1-10`` closed ranges) plus moebot's ``1k`` /
 
 from __future__ import annotations
 
+import math
 import re
 
 # The cloud endpoint accepts at most 100 ranks per request
@@ -38,7 +39,7 @@ _RANGE = re.compile(rf"^(?P<first>.+?)\s*[{_RANGE_CHARS}]\s*(?P<last>.+)$")
 # Spaces hugging a range separator are noise ("1 - 10" means "1-10"); spaces
 # between plain ranks are separators and must survive.
 _TIGHTEN_RANGE = re.compile(rf"\s*([{_RANGE_CHARS}])\s*")
-_NUMBER = re.compile(r"^(?P<value>\d+(?:\.\d+)?)\s*(?P<unit>[kKwW万]?)$")
+_NUMBER = re.compile(r"^(?P<value>[0-9]{1,12}(?:\.[0-9]{1,6})?)\s*(?P<unit>[kKwW万]?)$")
 _UNIT_MULTIPLIER = {"": 1, "k": 1_000, "K": 1_000, "w": 10_000, "W": 10_000, "万": 10_000}
 
 
@@ -55,6 +56,8 @@ def _parse_single(token: str) -> int:
     if match is None:
         raise RankSpecError(f"无法识别的名次「{token}」。可用写法：1、1-10、1k、1w、#1。")
     value = float(match.group("value")) * _UNIT_MULTIPLIER[match.group("unit")]
+    if not math.isfinite(value):
+        raise RankSpecError(f"名次「{token}」超出上限 {MAX_RANK_VALUE}。")
     rank = int(value)
     if rank <= 0:
         raise RankSpecError("名次必须是正整数。")

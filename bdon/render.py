@@ -27,6 +27,7 @@ from jinja2 import Environment, FileSystemLoader, select_autoescape
 from markupsafe import Markup
 
 from .assets import is_public_http_url
+from .bounded import ResponseTooLargeError, read_limited
 from .constants import REGIONS
 from .icons import (
     IconSnapshot,
@@ -532,8 +533,25 @@ def _webp_or_original(data: bytes, quality: int) -> tuple[bytes, str]:
         raise RenderError("渲染服务返回的图片无法解码") from exc
 
 
+# Private pages (profile with save data, song progress, deck results) are
+# rendered into a separate directory and pruned after 30 minutes instead of
+# lingering in the shared render cache for three days.
+PRIVATE_RENDER_DIR = "private"
+PRIVATE_RENDER_MAX_AGE = 30 * 60.0
+PRIVATE_RENDER_KEEP_FILES = 40
+
+
+def _render_output_dir(output_dir: Path, private: bool) -> Path:
+    return Path(output_dir) / PRIVATE_RENDER_DIR if private else Path(output_dir)
+
+
 def _save_render(
-    output_dir: Path, data: bytes, content_type: str, keep_files: int
+    output_dir: Path,
+    data: bytes,
+    content_type: str,
+    keep_files: int,
+    *,
+    max_age_seconds: float = 3 * 24 * 3600,
 ) -> Path:
     output_dir.mkdir(parents=True, exist_ok=True)
     extension = {
@@ -549,18 +567,21 @@ def _save_render(
         temporary.replace(path)
     finally:
         temporary.unlink(missing_ok=True)
+    stamped: list[tuple[float, Path]] = []
     try:
-        files = sorted(
-            output_dir.glob("bdon-*"),
-            key=lambda item: item.stat().st_mtime,
-            reverse=True,
-        )
+        candidates = list(output_dir.glob("bdon-*"))
     except OSError:
         return path
-    cutoff = time.time() - 3 * 24 * 3600
-    for index, old in enumerate(files):
+    for item in candidates:
         try:
-            if old != path and (index >= keep_files or old.stat().st_mtime < cutoff):
+            stamped.append((item.stat().st_mtime, item))
+        except OSError:
+            continue
+    stamped.sort(key=lambda pair: pair[0], reverse=True)
+    cutoff = time.time() - max(60.0, float(max_age_seconds))
+    for index, (mtime, old) in enumerate(stamped):
+        try:
+            if old != path and (index >= keep_files or mtime < cutoff):
                 old.unlink()
         except OSError:
             continue
@@ -602,15 +623,21 @@ class RenderService:
         image_type: str = "png",
         quality: int = 90,
         scale: str = "high",
+        *,
+        private: bool = False,
     ) -> Path:
         options = screenshot_options(width, image_type, quality, scale, self.timeout)
         payload = {"html": html, "options": options}
         data, _ = await self._post(payload)
         if not data:
             raise RenderError("渲染服务没有返回图片")
-        return await asyncio.to_thread(self._save_capture, data, image_type, quality)
+        return await asyncio.to_thread(
+            self._save_capture, data, image_type, quality, private
+        )
 
-    def _save_capture(self, data: bytes, image_type: str, quality: int) -> Path:
+    def _save_capture(
+        self, data: bytes, image_type: str, quality: int, private: bool = False
+    ) -> Path:
         if image_type.lower() == "webp":
             data, content_type = _webp_or_original(data, quality)
         else:
@@ -618,7 +645,7 @@ class RenderService:
             with io.BytesIO(data) as image:
                 if content_type is None or not _verified_image(image):
                     raise RenderError("渲染服务没有返回可用图片")
-        return self._save(data, content_type)
+        return self._save(data, content_type, private=private)
 
     async def _post(self, payload: dict[str, Any]) -> tuple[bytes | None, str]:
         timeout = aiohttp.ClientTimeout(total=self.timeout)
@@ -638,16 +665,22 @@ class RenderService:
         for url in urls:
             try:
                 async with session.post(
-                    url, json=payload, headers=headers, timeout=timeout
+                    url,
+                    json=payload,
+                    headers=headers,
+                    timeout=timeout,
+                    allow_redirects=False,
                 ) as response:
                     if response.status == 404:
-                        last_error = RenderError(f"HTTP 404: {url}")
+                        last_error = RenderError("渲染服务端点不可用（HTTP 404）")
                         continue
+                    try:
+                        raw = await read_limited(response, 64 * 1024 * 1024)
+                    except ResponseTooLargeError as exc:
+                        raise RenderError("渲染服务响应超过大小上限") from exc
                     if response.status >= 400:
-                        body = (await response.text())[:300]
-                        raise RenderError(f"HTTP {response.status}: {body}")
+                        raise RenderError(f"渲染服务返回 HTTP {response.status}")
                     content_type = response.headers.get("Content-Type", "")
-                    raw = await response.read()
                     if content_type.startswith("image/"):
                         return raw, content_type
                     return await self._decode_json(raw)
@@ -655,7 +688,7 @@ class RenderService:
                 raise
             except Exception as exc:  # noqa: BLE001 - try the next endpoint shape
                 last_error = exc
-        raise RenderError(f"无法连接渲染服务 {self.endpoint}: {last_error}")
+        raise RenderError("无法连接渲染服务") from last_error
 
     async def _decode_json(self, raw: bytes) -> tuple[bytes | None, str]:
         try:
@@ -681,7 +714,7 @@ class RenderService:
             if isinstance(value, str) and value.startswith("http"):
                 raw = await self._download(value)
                 return raw, _image_type(raw) or "image/png"
-        raise RenderError(f"渲染服务返回了未知格式: {str(payload)[:200]}")
+        raise RenderError("渲染服务返回了未知格式")
 
     def _same_endpoint_origin(self, url: str) -> bool:
         endpoint = urlsplit(self.endpoint)
@@ -702,9 +735,20 @@ class RenderService:
         async with session.get(url, allow_redirects=False, timeout=timeout) as response:
             if response.status != 200:
                 raise RenderError(f"下载渲染图片失败: HTTP {response.status}")
-            return await response.read()
+            try:
+                return await read_limited(response, 32 * 1024 * 1024)
+            except ResponseTooLargeError as exc:
+                raise RenderError("渲染图片超过大小上限") from exc
 
-    def _save(self, data: bytes, content_type: str) -> Path:
+    def _save(self, data: bytes, content_type: str, *, private: bool = False) -> Path:
+        if private:
+            return _save_render(
+                _render_output_dir(self.output_dir, True),
+                data,
+                content_type,
+                PRIVATE_RENDER_KEEP_FILES,
+                max_age_seconds=PRIVATE_RENDER_MAX_AGE,
+            )
         return _save_render(self.output_dir, data, content_type, self.keep_files)
 
 
@@ -732,7 +776,9 @@ class AstrBotRenderService:
         self.scale = scale if scale in {"normal", "high", "ultra"} else "high"
         self.output_dir = output_dir
 
-    def _finish_webp(self, result: str | Path, quality: int) -> str | Path:
+    def _finish_webp(
+        self, result: str | Path, quality: int, *, private: bool = False
+    ) -> str | Path:
         # The original belongs to AstrBot and may still be in use. Never
         # rewrite, rename or unlink it, even if its extension is wrong.
         path = Path(result)
@@ -745,9 +791,39 @@ class AstrBotRenderService:
         if self.output_dir is None:
             return result
         try:
+            if private:
+                return _save_render(
+                    _render_output_dir(self.output_dir, True),
+                    data,
+                    mime,
+                    PRIVATE_RENDER_KEEP_FILES,
+                    max_age_seconds=PRIVATE_RENDER_MAX_AGE,
+                )
             return _save_render(self.output_dir, data, mime, keep_files=200)
         except OSError:
             return result
+
+    def _finish_private_capture(self, result: str | Path) -> str | Path:
+        """Copy a private AstrBot capture into the short-lived private directory."""
+        if self.output_dir is None:
+            return result
+        path = Path(result)
+        try:
+            if path.is_symlink() or not path.is_file():
+                raise RenderError("AstrBot 内置生图没有返回本地图片")
+            data = path.read_bytes()
+            mime = _image_type(data)
+            if mime is None or not _verified_image(io.BytesIO(data)):
+                raise RenderError("AstrBot 内置生图没有返回可用图片")
+            return _save_render(
+                _render_output_dir(self.output_dir, True),
+                data,
+                mime,
+                PRIVATE_RENDER_KEEP_FILES,
+                max_age_seconds=PRIVATE_RENDER_MAX_AGE,
+            )
+        except OSError as exc:
+            raise RenderError("AstrBot 内置生图无法读取图片") from exc
 
     @staticmethod
     def _escape_jinja(html: str) -> str:
@@ -778,6 +854,8 @@ class AstrBotRenderService:
         image_type: str = "png",
         quality: int = 90,
         scale: str | None = None,
+        *,
+        private: bool = False,
     ) -> str | Path:
         requested = str(scale or self.scale).lower()
         if requested not in {"normal", "high", "ultra"}:
@@ -787,13 +865,15 @@ class AstrBotRenderService:
                 raise RenderError(
                     "当前 AstrBot 版本不支持内置 html_render，且未配置回退渲染服务"
                 )
-            return await self.fallback.render(
-                html,
-                width=width,
-                image_type=image_type,
-                quality=quality,
-                scale=requested,
-            )
+            fallback_kwargs: dict[str, Any] = {
+                "width": width,
+                "image_type": image_type,
+                "quality": quality,
+                "scale": requested,
+            }
+            if private:
+                fallback_kwargs["private"] = True
+            return await self.fallback.render(html, **fallback_kwargs)
 
         escaped = await asyncio.to_thread(self._escape_jinja, html)
         last_error: Exception | None = None
@@ -816,7 +896,11 @@ class AstrBotRenderService:
                 if result and self.output_dir is not None:
                     if image_type.lower() == "webp":
                         result = await asyncio.to_thread(
-                            self._finish_webp, result, quality
+                            self._finish_webp, result, quality, private=private
+                        )
+                    elif private:
+                        result = await asyncio.to_thread(
+                            self._finish_private_capture, result
                         )
                     elif not await asyncio.to_thread(_verified_image, Path(result)):
                         # AstrBot can save a non-2xx response body with a .jpg
@@ -837,7 +921,7 @@ class AstrBotRenderService:
                         exc,
                     )
                     if self.fallback is None:
-                        raise RenderError(f"AstrBot 内置生图超时：{exc}") from exc
+                        raise RenderError("AstrBot 内置生图超时") from exc
                     last_error = exc
                     break
                 last_error = exc
@@ -855,14 +939,16 @@ class AstrBotRenderService:
             # Keep the requested scale: the fallback used to pin "normal", so a
             # page could change resolution just because the primary backend
             # failed (R-09).
-            return await self.fallback.render(
-                html,
-                width=width,
-                image_type=image_type,
-                quality=quality,
-                scale=requested,
-            )
-        raise RenderError(f"AstrBot 内置生图失败：{last_error}") from last_error
+            fallback_kwargs: dict[str, Any] = {
+                "width": width,
+                "image_type": image_type,
+                "quality": quality,
+                "scale": requested,
+            }
+            if private:
+                fallback_kwargs["private"] = True
+            return await self.fallback.render(html, **fallback_kwargs)
+        raise RenderError("AstrBot 内置生图失败") from last_error
 
     async def close(self) -> None:
         fallback = self.fallback
@@ -1076,11 +1162,14 @@ class PageRenderer:
         quality: int = 90,
         scale: str | None = None,
         cache_ttl: float | None = None,
+        *,
+        private: bool = False,
     ) -> str | Path:
         started = time.perf_counter()
         try:
             result = await self._render(
-                template_name, context, width, image_type, quality, scale, cache_ttl
+                template_name, context, width, image_type, quality, scale, cache_ttl,
+                private=private,
             )
         except Exception:
             self.metrics.observe(False, time.perf_counter() - started)
@@ -1097,12 +1186,16 @@ class PageRenderer:
         quality: int,
         scale: str | None,
         cache_ttl: float | None,
+        *,
+        private: bool = False,
     ) -> str | Path:
         ttl = (
             RENDER_CACHE_TTL.get(template_name, 0.0)
             if cache_ttl is None
             else float(cache_ttl)
         )
+        if private:
+            ttl = 0.0
         assets, key, hit = await asyncio.to_thread(
             self._prepare_render,
             template_name,
@@ -1117,13 +1210,15 @@ class PageRenderer:
             return hit
         # Use the same resource snapshot for Jinja/injection and the cache key.
         html = await asyncio.to_thread(self.html, template_name, context, assets=assets)
-        result = await self.service.render(
-            html,
-            width=width,
-            image_type=image_type,
-            quality=quality,
-            scale=scale,
-        )
+        render_kwargs: dict[str, Any] = {
+            "width": width,
+            "image_type": image_type,
+            "quality": quality,
+            "scale": scale,
+        }
+        if private:
+            render_kwargs["private"] = True
+        result = await self.service.render(html, **render_kwargs)
         if not result:
             raise RenderError("渲染服务没有返回图片")
         if key is not None and isinstance(result, (str, Path)):

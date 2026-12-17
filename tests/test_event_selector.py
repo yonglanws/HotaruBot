@@ -474,7 +474,7 @@ def test_selector_errors_are_helpful_and_never_use_the_token_as_an_id(calendar, 
     ([], "当期", "活动日历不可用"),
     (RuntimeError("backend detail"), "当期", "活动日历不可用"),
     (_events(), "-2", "超出活动日历范围"),
-    (RuntimeError("no data"), "活动2", "组卡任务 test-job 还在计算"),
+    (RuntimeError("no data"), "活动2", "正在组卡"),
 ])
 def test_deck_calendar_error_and_explicit_worker_id_compatibility(calendar, token, expected) -> None:
     plugin = plugin_main.BdonPlugin(None, {"auto_sync": False, "deck_wait_seconds": 0})

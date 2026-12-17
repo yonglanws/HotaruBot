@@ -13,7 +13,7 @@
   </div>
   <div class="page-side">
     <div class="count-block"><b>{{ resolved.total }}</b><span>张贴纸</span></div>
-    <div class="page-hint"><b>{{ region_prefix }}查贴纸 关键词</b> 搜索 · <b>#ID</b> 直接发送原图</div>
+    <div class="page-hint"><b>{{ region_prefix }}查贴纸 关键词</b> 搜索 · <b>{{ region_prefix }}查贴纸 #ID</b> 直接发送原图</div>
   </div>
 </header>
 
@@ -23,7 +23,7 @@
   <div class="item-card">
     <div class="item-cover square">
       <span class="id-tag">#{{ stamp.display_id }}</span>
-      {{ picture(stamp.image_url, stamp.image_fallback, stamp.name, '', '✦') }}
+      {{ picture(stamp.image_url, stamp.image_fallback, stamp.name, '', '★') }}
     </div>
     <div class="item-body">
       <div class="item-title" title="{{ stamp.name }}">{{ stamp.name }}</div>

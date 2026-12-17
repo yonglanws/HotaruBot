@@ -25,6 +25,12 @@
     "slider": { "min": 0, "max": 23, "step": 1 },
     "hint": "固定在每天该小时的第 30 分钟执行，同步繁中服（港澳台）、日服、韩服、国际服。"
   },
+  "default_region": {
+    "description": "未指定区服前缀时的全局默认区服",
+    "type": "string",
+    "default": "cn",
+    "hint": "可选 cn/tw/hk（繁中服，cn 为简体数据、tw/hk 为繁体）、jp（日服）、kr（韩服）、en（国际服）。用户通过「默认区服」设置的个人偏好优先于此处；「默认区服 tw」选择的简繁脚本会保存在插件数据目录。"
+  },
   "render_endpoint": {
     "description": "可选：直连 t2i 回退地址",
     "type": "string",
@@ -139,7 +145,7 @@
     "description": "ournotes-cloud 后端地址（可选）",
     "type": "string",
     "default": "",
-    "hint": "填写 HotaruBot / ournotes-cloud 地址（如 http://127.0.0.1:8081）后，查资料/绑定存档改为走云端网关与加密存档，并解锁查榜、公告、查卡组与 Haneoka 组卡；留空则使用插件直连 Open Platform。"
+    "hint": "填写 HotaruBot / ournotes-cloud 地址（如 http://127.0.0.1:8081）后，查资料/绑定存档改为走云端网关与加密存档，并解锁查榜、公告、查卡组与 ournotes-deck 组卡；留空则使用插件直连 Open Platform。"
   },
   "cloud_api_key": {
     "description": "ournotes-cloud API Key",
@@ -152,7 +158,7 @@
     "type": "int",
     "default": 20,
     "slider": { "min": 3, "max": 120, "step": 1 },
-    "hint": "单次 ournotes-cloud 请求超时；导入存档与组卡建议不低于 15 秒。"
+    "hint": "单次 ournotes-cloud 请求超时；存档自动导入与组卡建议不低于 15 秒。"
   },
   "ranking_show_names": {
     "description": "榜线图显示玩家名",
@@ -171,7 +177,7 @@
     "type": "int",
     "default": 1,
     "slider": { "min": 1, "max": 21, "step": 1 },
-    "hint": "存档不含 VIP Rank；Haneoka 组卡需要它计算加成，默认 1。"
+    "hint": "存档不含 VIP Rank；ournotes-deck 组卡需要它计算加成，默认 1。"
   },
   "deck_image": {
     "description": "组卡结果用图片发送",
@@ -184,7 +190,7 @@
     "type": "int",
     "default": 20,
     "slider": { "min": 0, "max": 120, "step": 5 },
-    "hint": "提交后最多等待这么久，完成就直接发结果图；0 表示不等待，只返回任务 ID。"
+    "hint": "提交后最多等待这么久，完成就直接发结果图；0 表示立即返回，未完成时后台继续等待并自动发送结果。"
   },
   "deck_render_width": {
     "description": "组卡结果图宽度（像素）",

@@ -65,15 +65,13 @@ EVENT_SELECTORS_HELP = (
 )
 
 _DECK_USAGE_TEXT = (
-    "用法：{prefix}组卡 [u1..uN] [活动] [歌曲] [难度] [类型] [条件]\n"
-    "活动：当前 / 当期 / 上期 / 下期 / 活动4 / 4（-1、+1 也可）；歌曲：ID 或标题；难度：ez/nm/hd/ex\n"
-    "类型：pt（默认）/ 徽章 / 得分 / 跳过 / 跳过pt / 综合力 / 撃奏 / 单人 / 挑战 / cp / 挑战跳过\n"
-    "条件：加成3 / 30s / 最高 / great5 just95 / #卡ID / -#卡ID / #s支援ID / 无支援 / 名次1 / 房间5人 / 对比 歌1 歌2\n"
-    "槽位：多账号可加 u1 / u2 指定，缺省使用当前主号。\n"
-    "例：{prefix}组卡 当前 迷星叫 ex pt 加成3\n"
-    "例：{prefix}组卡 u2 100109 ex 挑战 60s\n"
-    "查歌曲：{prefix}组卡歌曲 <关键词>；查活动：{prefix}组卡活动\n"
-    + EVENT_SELECTORS_HELP
+    "用法：{prefix}组卡 <歌曲名或ID>\n"
+    "例：{prefix}组卡 迷星叫\n"
+    "默认主号、EX；有当期活动时按 PT，否则按得分。\n"
+    "{prefix}组卡 挑战 · 本期挑战曲\n"
+    "{prefix}组卡 综合力 · 综合力最高\n"
+    "{prefix}组卡结果 · 查看本人最近任务\n"
+    "更多条件：{prefix}组卡说明"
 )
 
 
@@ -131,7 +129,7 @@ COMMAND_SPECS: tuple[CommandSpec, ...] = (
             "用法：{prefix}查支援卡 [关键词 | #ID]\n"
             "例：{prefix}查支援卡 #51"
         ),
-        icon="◈",
+        icon="◆",
     ),
     CommandSpec(
         id="stamp",
@@ -149,7 +147,7 @@ COMMAND_SPECS: tuple[CommandSpec, ...] = (
             "唯一命中时直接发送贴纸图片，多个命中时返回列表。\n"
             "例：{prefix}查贴纸 1"
         ),
-        icon="✧",
+        icon="☆",
     ),
     CommandSpec(
         id="comic",
@@ -184,7 +182,7 @@ COMMAND_SPECS: tuple[CommandSpec, ...] = (
             "例：{prefix}查活动 上期\n"
             "例：{prefix}查活动 4"
         ),
-        icon="✦",
+        icon="★",
     ),
     # -- 原图与谱面 ------------------------------------------------------------
     CommandSpec(
@@ -275,7 +273,7 @@ COMMAND_SPECS: tuple[CommandSpec, ...] = (
             "不填关键词时打开当前卡池。\n"
             "例：{prefix}查卡池 招募"
         ),
-        icon="✶",
+        icon="★",
         wide=True,
     ),
     CommandSpec(
@@ -300,7 +298,7 @@ COMMAND_SPECS: tuple[CommandSpec, ...] = (
             "例：{prefix}十连"
         ),
         include_in_kind_maps=False,
-        icon="✧",
+        icon="☆",
     ),
     CommandSpec(
         id="gacha_reset",
@@ -309,13 +307,17 @@ COMMAND_SPECS: tuple[CommandSpec, ...] = (
         aliases=("重置抽数", "重置抽數", "重置招募", "清空抽卡", "清空抽数", "清空抽數"),
         category="招募与模拟",
         label="重置抽卡",
-        usage="{prefix}重置抽卡",
+        usage="{prefix}重置抽卡 [卡池关键词 | #ID]",
+        description="清空指定卡池（不填为当前卡池）的模拟抽卡计数。",
+        examples=("{prefix}重置抽卡", "{prefix}重置抽卡 招募"),
         help_body=(
             "【重置抽卡】清空模拟抽卡计数\n"
-            "用法：{prefix}重置抽卡"
+            "用法：{prefix}重置抽卡 [卡池关键词 | #ID]\n"
+            "不填卡池时清空当前卡池的累计抽数。\n"
+            "例：{prefix}重置抽卡"
         ),
         include_in_kind_maps=False,
-        icon="↺",
+        icon="清",
     ),
     # -- 玩家资料与账号 --------------------------------------------------------
     CommandSpec(
@@ -369,15 +371,15 @@ COMMAND_SPECS: tuple[CommandSpec, ...] = (
         aliases=("綁定存檔", "绑定", "綁定", "bind"),
         category="玩家资料",
         label="绑定存档",
-        usage="{prefix}绑定存档 [资料ID] [主号]",
-        description="不填参数显示绑定引导或当前账号；同区支持多槽位（u1..uN），加「主号」可设为当前主号。",
-        examples=("{prefix}绑定", "{prefix}绑定存档 21119987976", "{prefix}jp 绑定存档 123456789 主号"),
+        usage="{prefix}绑定存档 [资料ID] [主号] 或私聊 绑定",
+        description="私聊直接发「绑定」获取 MoeNotes 一次性链接和六位验证码，网页选档确认后自动绑定并尝试导入。不要转发链接或验证码。查看已有槽位用「绑定列表」；手动绑定资料 ID 只保存公开书签。",
+        examples=("绑定", "绑定 MoeNotes", "{prefix}绑定存档 21119987976", "jp 绑定存档 123456789 主号"),
         help_body=(
-            "【绑定存档】把资料 ID 绑定到当前账号\n"
-            "用法：{prefix}绑定存档 [资料ID] [主号]\n"
-            "不填参数时展示绑定引导（未绑定）或已绑账号列表；区服按 ID 自动判断，"
-            "同区支持多账号槽位，绑定只记录公开资料书签。\n"
-            "例：{prefix}绑定\n"
+            "【绑定存档】私聊配对或保存公开资料\n"
+            "用法：私聊发送「绑定」（或「绑定 MoeNotes」）。\n"
+            "5 分钟内打开一次性链接，在网页输入六位验证码，选择自己的存档并确认。云端自动绑定并尝试导入，结果会发到原私聊。不要转发链接或验证码。\n"
+            "查看已有槽位与存档状态请发送「绑定列表」。\n"
+            "群聊或私聊可发「{prefix}绑定存档 资料ID [主号]」只保存公开书签；存档进度与组卡需要私聊发送「绑定」完成配对。\n"
             "例：{prefix}绑定存档 21119987976"
         ),
         include_in_kind_maps=False,
@@ -390,13 +392,14 @@ COMMAND_SPECS: tuple[CommandSpec, ...] = (
         aliases=("解綁存檔", "解绑", "解綁"),
         category="玩家资料",
         label="解绑存档",
-        usage="{prefix}解绑存档 [u1..uN | 资料ID]",
-        description="指定槽位或资料 ID 时仅解绑对应账号（若删主号自动递补）；不填则解绑范围内全部绑定。",
-        examples=("{prefix}解绑存档 u2", "{prefix}解绑存档"),
+        usage="{prefix}解绑存档 [u1..uN | 资料ID | 全部]",
+        description="指定槽位或资料 ID 时仅解绑对应账号（若删主号自动递补）；不指定且有多账号时列出槽位供选择，「全部」解绑当前范围内所有绑定。",
+        examples=("{prefix}解绑存档 u2", "{prefix}解绑存档 全部"),
         help_body=(
             "【解绑存档】解除当前账号的绑定\n"
-            "用法：{prefix}解绑存档 [u1..uN | 资料ID]\n"
-            "同时删除云端已导入的存档快照；删除主号时同区其余槽位自动递补。"
+            "用法：{prefix}解绑存档 [u1..uN | 资料ID | 全部]\n"
+            "同时删除云端已导入的存档快照；删除主号时同区其余槽位自动递补。\n"
+            "不指定槽位且有多个账号时会列出槽位供选择；发送「解绑存档 全部」才清空当前范围。"
         ),
         supports_multi_account=True,
         include_in_kind_maps=False,
@@ -418,7 +421,7 @@ COMMAND_SPECS: tuple[CommandSpec, ...] = (
             "显示各区服的 u1..uN 槽位、主号标记与当前默认区服。\n"
             "例：{prefix}绑定列表"
         ),
-        icon="☰",
+        icon="≡",
     ),
     CommandSpec(
         id="switch_binding",
@@ -460,30 +463,7 @@ COMMAND_SPECS: tuple[CommandSpec, ...] = (
             "例：{prefix}默认区服 jp\n"
             "例：{prefix}默认区服 清除"
         ),
-        icon="⌖",
-    ),
-    CommandSpec(
-        id="import_save",
-        kind="import_save",
-        primary="导入存档",
-        aliases=("導入存檔", "导入卡池", "導入卡池", "import-save"),
-        category="玩家资料",
-        label="导入存档",
-        usage="{prefix}导入存档 [u1..uN]",
-        description=(
-            "仅可在私聊操作；需先用同一 StarMoe 通行证在 bdon.moe 账号页授权存档"
-            "（saves:read），并由云端核验归属；多账号可带 u1 / u2 指定槽位。"
-        ),
-        examples=("{prefix}导入存档", "{prefix}导入存档 u2"),
-        help_body=(
-            "【导入存档】从授权页拉取并解析存档\n"
-            "用法：{prefix}导入存档 [u1..uN]\n"
-            "仅可在私聊操作；需先用同一 StarMoe 通行证在 bdon.moe 账号页授权存档"
-            "（saves:read），并由云端核验归属；当前部署未配置核验来源时暂不可用。"
-        ),
-        requires_binding=True,
-        supports_multi_account=True,
-        icon="⇩",
+        icon="◎",
     ),
     CommandSpec(
         id="song_progress",
@@ -493,12 +473,13 @@ COMMAND_SPECS: tuple[CommandSpec, ...] = (
         category="玩家资料",
         label="歌曲进度",
         usage="{prefix}查歌曲进度 [u1..uN]",
-        description="读取已导入的存档，统计各难度通关 / FC / AP 与谱面等级明细。",
+        description="读取存档并统计各难度通关 / FC / AP 与谱面等级明细；已授权但未导入时自动导入。",
         examples=("{prefix}查歌曲进度", "{prefix}查歌曲进度 u2"),
         help_body=(
             "【查歌曲进度】打歌进度统计\n"
             "用法：{prefix}查歌曲进度 [u1..uN]\n"
-            "读取已导入的存档，统计各难度通关 / FC / AP 与谱面等级明细。"
+            "仅私聊可用；需先私聊发送「绑定」完成 MoeNotes 存档配对，查询时会自动导入当前存档，"
+            "统计各难度通关 / FC / AP 与谱面等级明细。"
         ),
         requires_binding=True,
         supports_multi_account=True,
@@ -570,9 +551,10 @@ COMMAND_SPECS: tuple[CommandSpec, ...] = (
         aliases=("組卡", "组队", "組隊", "deck"),
         category="榜线、公告与组卡",
         label="智能组卡",
-        usage="{prefix}组卡 [u1..uN] [活动] [歌曲] [难度] [类型] [条件]",
-        examples=("{prefix}组卡 当前 迷星叫 ex pt 加成3", "{prefix}组卡 u2 100109 ex 挑战 60s"),
-        help_body="【组卡】Haneoka 智能组卡\n" + _DECK_USAGE_TEXT,
+        usage="{prefix}组卡 <歌名或ID> [条件]",
+        description="默认主号、EX；有当期活动时按 PT，否则按得分。",
+        examples=("{prefix}组卡 迷星叫", "{prefix}组卡 挑战", "{prefix}组卡 综合力"),
+        help_body="【组卡】ournotes-deck 智能组卡\n" + _DECK_USAGE_TEXT,
         requires_binding=True,
         supports_multi_account=True,
         icon="★",
@@ -585,18 +567,17 @@ COMMAND_SPECS: tuple[CommandSpec, ...] = (
         aliases=("挑戰組卡", "挑战组队", "挑戰組隊", "deck-challenge"),
         category="榜线、公告与组卡",
         label="挑战组卡",
-        usage="{prefix}挑战组卡 [u1..uN] [活动] [歌曲] [难度] [条件]",
-        examples=("{prefix}挑战组卡 当前", "{prefix}挑战组卡 u2 100109 ex 60s"),
+        usage="{prefix}组卡 挑战 [歌曲或条件]",
+        description="按本期挑战曲组卡；若本期只有一首曲目会自动选择。",
+        examples=("{prefix}组卡 挑战", "{prefix}组卡 挑战 迷星叫"),
         help_body=(
-            "【挑战组卡】默认按挑战曲冲榜\n"
-            "用法：{prefix}挑战组卡 [u1..uN] [活动] [歌曲] [难度] [条件]\n"
-            "默认按挑战曲冲榜（goal.kind=challenge）；不写歌曲时，本期只有一首挑战曲会自动选中。\n"
-            "例：{prefix}挑战组卡 当前\n"
-            "例：{prefix}挑战组卡 100109 ex 60s"
+            "【挑战组卡】按本期挑战曲组队\n"
+            "用法：{prefix}组卡 挑战 [歌曲或条件]\n"
+            "若本期只有一首挑战曲会自动选择；也可直接发送「{prefix}挑战组卡」。"
         ),
         requires_binding=True,
         supports_multi_account=True,
-        icon="✦",
+        icon="★",
     ),
     CommandSpec(
         id="deck_power",
@@ -605,14 +586,13 @@ COMMAND_SPECS: tuple[CommandSpec, ...] = (
         aliases=("長草組卡", "长草组队", "長草組隊", "综合力组卡", "綜合力組卡", "deck-power"),
         category="榜线、公告与组卡",
         label="长草组卡",
-        usage="{prefix}长草组卡 [u1..uN] [活动] [歌曲] [难度] [条件]",
-        examples=("{prefix}长草组卡", "{prefix}长草组卡 u2 无支援"),
+        usage="{prefix}组卡 综合力 [条件]",
+        description="按最高综合力组队，无需歌曲。",
+        examples=("{prefix}组卡 综合力", "{prefix}组卡 综合力 无支援"),
         help_body=(
-            "【长草组卡】默认按综合力最高组卡\n"
-            "用法：{prefix}长草组卡 [u1..uN] [活动] [歌曲] [难度] [条件]\n"
-            "默认按综合力最高组卡（goal.kind=power）；不需要歌曲。\n"
-            "例：{prefix}长草组卡\n"
-            "例：{prefix}长草组卡 无支援"
+            "【综合力组卡】按最高综合力组队\n"
+            "用法：{prefix}组卡 综合力 [条件]\n"
+            "不需要歌曲；也可发送「{prefix}长草组卡」。"
         ),
         requires_binding=True,
         supports_multi_account=True,
@@ -650,17 +630,37 @@ COMMAND_SPECS: tuple[CommandSpec, ...] = (
         icon="♪",
     ),
     CommandSpec(
+        id="deck_guide",
+        kind="deck_guide",
+        primary="组卡说明",
+        aliases=("組卡說明", "组卡帮助", "組卡幫助", "deck-guide"),
+        category="榜线、公告与组卡",
+        label="组卡说明",
+        usage="{prefix}组卡说明",
+        description="解释组卡目标、场地、演奏条件与「已证明最优 / 未证明」的结果判读。",
+        examples=("{prefix}组卡说明",),
+        help_body=(
+            "【组卡说明】ournotes-deck 组卡怎么写、怎么看\n"
+            "用法：{prefix}组卡说明\n"
+            "说明目标、场地、演奏条件、卡牌限制与「已证明最优 / 当前最优（未证明）」的含义。\n"
+            "例：{prefix}组卡说明"
+        ),
+        icon="?",
+    ),
+    CommandSpec(
         id="deck_result",
         kind="deck_result",
         primary="组卡结果",
         aliases=("組卡結果", "组卡查询", "組卡查詢", "deck-result"),
         category="榜线、公告与组卡",
         label="组卡结果",
-        usage="{prefix}组卡结果 <任务ID>",
-        examples=("{prefix}组卡结果 <任务ID>",),
+        usage="{prefix}组卡结果 [任务ID]",
+        examples=("{prefix}组卡结果", "{prefix}组卡结果 <任务ID>"),
         help_body=(
-            "【组卡结果】在私聊查询通过归属核验的任务\n"
-            "用法：{prefix}组卡结果 <任务ID>"
+            "【组卡结果】查看本人最近一次组卡\n"
+            "用法：{prefix}组卡结果 [任务ID]\n"
+            "不填 ID 查看最近提交；区服前缀可限定区服。\n"
+            "也可写：{prefix}组卡 结果"
         ),
         requires_binding=True,
         icon="♪",
@@ -706,17 +706,19 @@ COMMAND_SPECS: tuple[CommandSpec, ...] = (
         id="help",
         kind="help",
         primary="帮助",
-        aliases=("說明", "说明", "help"),
+        aliases=("說明", "说明", "幫助", "help"),
         category="总览与帮助",
         label="帮助",
-        usage="{prefix}帮助",
-        description="发送完整指令图；「<指令> help」返回该指令的文字说明。",
-        examples=("{prefix}查榜 help",),
+        usage="{prefix}帮助 [全部或指令名]",
+        description="常用指令速查；可查看全部指令或某条指令的说明。",
+        examples=("{prefix}帮助", "{prefix}帮助 全部", "{prefix}帮助 组卡"),
         help_body=(
             "【帮助】指令指南\n"
-            "用法：{prefix}帮助\n"
-            "发送完整指令图；「<指令> help」返回该指令的文字说明。\n"
-            "例：{prefix}查榜 help"
+            "用法：{prefix}帮助 [全部或指令名]\n"
+            "{prefix}帮助 · 常用指令\n"
+            "{prefix}帮助 全部 · 完整列表与别名\n"
+            "{prefix}帮助 组卡 · 单条指令说明\n"
+            "也可发送「<指令> help」；高级组卡条件见「{prefix}组卡说明」。"
         ),
         icon="?",
         wide=True,
@@ -729,6 +731,9 @@ COMMAND_SPECS: tuple[CommandSpec, ...] = (
         aliases=("同步masterdata",),
         category="管理",
         label="同步数据",
+        usage="同步数据",
+        description="仅管理员可强制同步全部区服的 MasterData。",
+        examples=("同步数据",),
         is_admin_op=True,
         include_in_kind_maps=False,
     ),
@@ -888,8 +893,8 @@ HELP_GROUP_META: tuple[tuple[str, str, str], ...] = (
     ("资料查询", "关键词、别名或 ID 都能搜", "#0072C2"),
     ("原图与谱面", "单张图片直发或整谱渲染", "#4F51BE"),
     ("招募与模拟", "卡池概率、Pick Up 与模拟抽卡", "#8F57B6"),
-    ("玩家资料", "公开资料卡、多账号槽位、存档导入与默认区服", "#0072C2"),
-    ("榜线、公告与组卡", "实时榜线、游戏公告、活动卡组与 Haneoka 组卡", "#006D38"),
+    ("玩家资料", "公开资料卡、多账号槽位、存档自动导入与默认区服", "#0072C2"),
+    ("榜线、公告与组卡", "实时榜线、游戏公告、活动卡组与 ournotes-deck 组卡", "#006D38"),
     ("总览与帮助", "资料库统计、活动归档与说明", "#006D38"),
 )
 
@@ -902,8 +907,6 @@ def build_help_groups(
     """Builds structured help-page card groups directly from ``CommandSpec``."""
     by_category: dict[str, list[dict[str, Any]]] = {}
     for spec in specs:
-        if spec.is_admin_op and spec.kind != "ranking_sync":
-            continue
         desc = (spec.description or "").replace("{prefix}", prefix)
         if not desc and spec.help_body:
             lines = [
@@ -912,7 +915,10 @@ def build_help_groups(
                 if line.strip() and not line.startswith("【") and not line.startswith("用法：") and not line.startswith("例：")
             ]
             desc = " ".join(lines)
+        usage = spec.usage.replace("{prefix}", prefix)
         examples = [ex.replace("{prefix}", prefix) for ex in spec.examples]
+        # Do not repeat the usage line as the only example in full help.
+        examples = [ex for ex in examples if ex.strip() != usage.strip()]
         item: dict[str, Any] = {
             "id": spec.id,
             "kind": spec.kind,
@@ -920,7 +926,7 @@ def build_help_groups(
             "command": spec.primary,
             "aliases": list(spec.aliases),
             "desc": desc,
-            "usage": spec.usage.replace("{prefix}", prefix),
+            "usage": usage,
             "examples": examples,
             "wide": spec.wide,
         }
@@ -1030,6 +1036,24 @@ def parse_command(
         slot, stripped_args = extract_account_slot(raw_args)
     else:
         slot, stripped_args = None, raw_args
+
+    if spec.kind == "deck":
+        shortcut, separator, remainder = stripped_args.partition(" ")
+        shortcut = unicodedata.normalize("NFKC", shortcut).strip().lower()
+        target = {
+            "结果": "组卡结果", "結果": "组卡结果",
+            "歌曲": "组卡歌曲",
+            "活动": "组卡活动", "活動": "组卡活动",
+            "说明": "组卡说明", "說明": "组卡说明",
+        }.get(shortcut)
+        if shortcut in {"活动", "活動"} and remainder.strip():
+            target = None
+        shortcut_spec = resolve_command_spec(target) if target else None
+        if shortcut_spec is not None:
+            spec = shortcut_spec
+            stripped_args = remainder.strip() if separator else ""
+            is_help = bool(help_checker(stripped_args)) if help_checker is not None else False
+
     return ParsedCommand(
         spec=spec,
         raw_command=raw_command,

@@ -17,6 +17,7 @@ import os
 import re
 import threading
 import time
+import uuid
 from collections import OrderedDict, deque
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
@@ -27,6 +28,7 @@ from zoneinfo import ZoneInfo
 
 import aiohttp
 
+from .bounded import ResponseTooLargeError, read_limited
 from .owner import Actor
 
 DEFAULT_API_BASE = "https://passport.bdon.moe/api/open/v1"
@@ -38,11 +40,15 @@ PUBLIC_API_BASE = "https://api.bdon.moe/api/v1"
 # int64.  A mismatched id is almost always a missing region prefix, so callers
 # validate before spending an API call.
 PROFILE_ID_PATTERNS: dict[str, re.Pattern[str]] = {
-    "tw": re.compile(r"^2\d{10}$"),
-    "en": re.compile(r"^3\d{10}$"),
-    "kr": re.compile(r"^4\d{10}$"),
-    "jp": re.compile(r"^\d+$"),
+    "tw": re.compile(r"^2[0-9]{10}$"),
+    "en": re.compile(r"^3[0-9]{10}$"),
+    "kr": re.compile(r"^4[0-9]{10}$"),
+    "jp": re.compile(r"^[0-9]{1,19}$"),
 }
+
+# Upper bound for one Open Platform response.  Saves are capped at 8 MiB by
+# the platform; profile JSON and card images are far smaller.
+MAX_PROFILE_RESPONSE_BYTES = 16 * 1024 * 1024
 
 SAVE_SERVERS: dict[str, str] = {
     "tw": "intl",
@@ -91,26 +97,34 @@ def validate_profile_id(region: str, value: str) -> str | None:
     Only the digit shape is checked; whether the player exists (or is public)
     is what the API's 404 answers.
     """
-    profile_id = (value or "").strip().lstrip("#＃").strip()
-    if not profile_id.isdigit():
+    profile_id = (value or "").strip()
+    if profile_id[:1] in {"#", "＃"}:
+        profile_id = profile_id[1:].strip()
+    # ASCII digits only: str.isdigit() also accepts full-width and other
+    # Unicode numerals that the game API never issues.
+    if not profile_id or not profile_id.isascii() or not profile_id.isdigit():
+        return None
+    if len(profile_id) > 19:
         return None
     if region == "jp":
         number = int(profile_id)
         return str(number) if 0 < number < 2**63 else None
     pattern = PROFILE_ID_PATTERNS.get(region)
-    return profile_id if pattern and pattern.match(profile_id) else None
+    return profile_id if pattern and pattern.fullmatch(profile_id) else None
 
 
 def infer_profile_region(value: str) -> str | None:
     """The server a bare 11-digit profile id belongs to, if its prefix says so."""
-    profile_id = (value or "").strip().lstrip("#＃").strip()
-    if not profile_id.isdigit():
+    profile_id = (value or "").strip()
+    if profile_id[:1] in {"#", "＃"}:
+        profile_id = profile_id[1:].strip()
+    if not profile_id or not profile_id.isascii() or not profile_id.isdigit():
         return None
-    if re.fullmatch(r"2\d{10}", profile_id):
+    if re.fullmatch(r"2[0-9]{10}", profile_id):
         return "tw"
-    if re.fullmatch(r"3\d{10}", profile_id):
+    if re.fullmatch(r"3[0-9]{10}", profile_id):
         return "en"
-    if re.fullmatch(r"4\d{10}", profile_id):
+    if re.fullmatch(r"4[0-9]{10}", profile_id):
         return "kr"
     return None
 
@@ -246,6 +260,7 @@ class ProfileBundle:
     fetched_at: float
     avatar_id: int | None = None
     event_id: int | None = None
+    complete: bool = True
 
 
 class _RateLimiter:
@@ -344,14 +359,21 @@ class MoeNotesClient:
         async with self._semaphore:
             try:
                 async with self._get_session().get(
-                    url, params=params, headers=headers
+                    url,
+                    params=params,
+                    headers=headers,
+                    allow_redirects=False,
                 ) as response:
-                    raw = await response.read()
+                    raw = await read_limited(response, MAX_PROFILE_RESPONSE_BYTES)
                     if response.status == 200:
                         return raw
                     raise self._error(response.status, raw, response.headers)
             except ProfileError:
                 raise
+            except ResponseTooLargeError as exc:
+                raise ProfileError(
+                    "Open Platform 响应超过大小上限", code="too_large"
+                ) from exc
             except (asyncio.TimeoutError, TimeoutError) as exc:
                 raise ProfileError(
                     "Open Platform 请求超时，请稍后重试", code="timeout"
@@ -509,9 +531,11 @@ class BindingStore:
         return self._data
 
     def _write(self, data: dict[str, dict[str, str]]) -> None:
-        temporary = self.path.with_suffix(self.path.suffix + ".part")
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        temporary = self.path.with_name(
+            f"{self.path.name}.{os.getpid()}.{uuid.uuid4().hex}.part"
+        )
         try:
-            self.path.parent.mkdir(parents=True, exist_ok=True)
             temporary.write_text(
                 json.dumps({"users": data}, ensure_ascii=False, indent=2),
                 encoding="utf-8",
@@ -522,6 +546,7 @@ class BindingStore:
                 temporary.unlink()
             except OSError:
                 pass
+            raise
 
     async def get(self, user_key: str) -> SaveBinding | None:
         async with self._lock:
@@ -569,16 +594,72 @@ class ScopedBindingStore:
         self.legacy_path = legacy_path
         self._lock = threading.Lock()
 
-    def _read(self) -> dict[str, Any]:
-        try:
-            data = json.loads(self.path.read_text(encoding="utf-8"))
-        except FileNotFoundError:
-            return self._migrate_legacy()
+    @staticmethod
+    def _normalize(data: Any) -> dict[str, Any] | None:
+        """Returns a sanitized v2 store, or ``None`` when the top level is invalid.
+
+        Malformed per-actor rows are dropped instead of failing every user's
+        reads; profile ids are re-validated against the region's shape.
+        """
         if (
             not isinstance(data, dict) or data.get("version") != 2
             or not isinstance(data.get("bookmarks"), dict)
             or not isinstance(data.get("unbound"), dict)
         ):
+            return None
+        bookmarks: dict[str, dict[str, dict[str, str]]] = {}
+        for key, rows in data["bookmarks"].items():
+            if not isinstance(key, str) or not isinstance(rows, dict):
+                continue
+            cleaned_rows: dict[str, dict[str, str]] = {}
+            for region, row in rows.items():
+                if region not in SAVE_SERVERS or not isinstance(row, dict):
+                    continue
+                profile_id = validate_profile_id(region, str(row.get("profile_id") or ""))
+                if not profile_id:
+                    continue
+                bound_at = row.get("bound_at")
+                cleaned_rows[region] = {
+                    "profile_id": profile_id,
+                    "bound_at": bound_at if isinstance(bound_at, str) else "",
+                }
+            if cleaned_rows:
+                bookmarks[key] = cleaned_rows
+        unbound: dict[str, list[str]] = {}
+        for key, regions in data["unbound"].items():
+            if not isinstance(key, str) or not isinstance(regions, (list, tuple, set)):
+                continue
+            cleaned = sorted(
+                {region for region in regions if isinstance(region, str) and region in SAVE_SERVERS}
+            )
+            if cleaned:
+                unbound[key] = cleaned
+        legacy: list[dict[str, str]] = []
+        raw_legacy = data.get("legacyBookmarks")
+        if isinstance(raw_legacy, list):
+            seen: set[tuple[str, str]] = set()
+            for entry in raw_legacy:
+                if not isinstance(entry, dict):
+                    continue
+                region = str(entry.get("region") or "")
+                profile_id = validate_profile_id(region, str(entry.get("profile_id") or ""))
+                if region in SAVE_SERVERS and profile_id and (region, profile_id) not in seen:
+                    seen.add((region, profile_id))
+                    legacy.append({"region": region, "profile_id": profile_id})
+        return {
+            "version": 2,
+            "bookmarks": bookmarks,
+            "unbound": unbound,
+            "legacyBookmarks": legacy,
+        }
+
+    def _read(self) -> dict[str, Any]:
+        try:
+            raw = json.loads(self.path.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            return self._migrate_legacy()
+        data = self._normalize(raw)
+        if data is None:
             raise ValueError("invalid scoped binding store")
         return data
 
@@ -609,13 +690,22 @@ class ScopedBindingStore:
         return data
 
     def _write(self, data: dict[str, Any]) -> None:
-        temporary = self.path.with_suffix(self.path.suffix + ".part")
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        with temporary.open("w", encoding="utf-8") as output:
-            json.dump(data, output, ensure_ascii=False, indent=2)
-            output.flush()
-            os.fsync(output.fileno())
-        os.replace(temporary, self.path)
+        temporary = self.path.with_name(
+            f"{self.path.name}.{os.getpid()}.{uuid.uuid4().hex}.part"
+        )
+        try:
+            with temporary.open("w", encoding="utf-8") as output:
+                json.dump(data, output, ensure_ascii=False, indent=2)
+                output.flush()
+                os.fsync(output.fileno())
+            os.replace(temporary, self.path)
+        except OSError:
+            try:
+                temporary.unlink()
+            except OSError:
+                pass
+            raise
 
     def _apply(self, change):
         with self._lock:
@@ -627,17 +717,10 @@ class ScopedBindingStore:
     def _read_existing_readonly(self) -> dict[str, Any] | None:
         """Reads ``profile_bindings_v2.json`` without ever creating or writing files."""
         try:
-            data = json.loads(self.path.read_text(encoding="utf-8"))
+            raw = json.loads(self.path.read_text(encoding="utf-8"))
         except (FileNotFoundError, OSError, ValueError):
             return None
-        if (
-            not isinstance(data, dict)
-            or data.get("version") != 2
-            or not isinstance(data.get("bookmarks"), dict)
-            or not isinstance(data.get("unbound"), dict)
-        ):
-            return None
-        return data
+        return self._normalize(raw)
 
     async def peek_actor_bookmarks(self, actor: Actor) -> list[SaveBinding]:
         """Returns valid local bookmarks for ``actor`` without mutating disk."""
@@ -687,21 +770,34 @@ class ScopedBindingStore:
     async def get(self, actor: Actor, region: str | None = None) -> SaveBinding | None:
         def select(data):
             rows = data["bookmarks"].get(actor.storage_key, {})
-            unbound = data["unbound"].get(actor.storage_key, [])
+            unbound = set(data["unbound"].get(actor.storage_key, ()))
             regions = (region,) if region else ("tw", "jp", "en", "kr")
             for candidate in regions:
                 row = rows.get(candidate)
-                if candidate in SAVE_SERVERS and row and candidate not in unbound:
-                    return SaveBinding(candidate, row["profile_id"], SAVE_SERVERS[candidate], row["bound_at"])
+                if candidate in SAVE_SERVERS and isinstance(row, dict) and candidate not in unbound:
+                    profile_id = validate_profile_id(candidate, str(row.get("profile_id") or ""))
+                    if profile_id:
+                        return SaveBinding(
+                            candidate,
+                            profile_id,
+                            SAVE_SERVERS[candidate],
+                            str(row.get("bound_at") or ""),
+                        )
             return None
 
         return await asyncio.to_thread(self._apply, select)
 
     async def set(self, actor: Actor, binding: SaveBinding) -> None:
+        if binding.region not in SAVE_SERVERS:
+            raise ValueError("invalid binding region")
+        profile_id = validate_profile_id(binding.region, binding.profile_id)
+        if not profile_id:
+            raise ValueError("invalid profile id")
+
         def put(data):
             key = actor.storage_key
             data["bookmarks"].setdefault(key, {})[binding.region] = {
-                "profile_id": binding.profile_id, "bound_at": binding.bound_at,
+                "profile_id": profile_id, "bound_at": binding.bound_at,
             }
             removed = data["unbound"].get(key, [])
             if binding.region in removed:

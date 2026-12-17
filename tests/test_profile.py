@@ -761,7 +761,7 @@ def test_profile_template_renders() -> None:
     assert "编队综合力" not in html
     assert "FAVORITE CARD" not in html
     assert "Set1" not in html
-    assert "羁绊2" not in html
+    assert "羁绊2" in html
     assert "当前编队" in html
     assert "PROFILE CARD" in html
     assert "共 9 页" in html
@@ -924,3 +924,157 @@ def test_song_progress_template_renders() -> None:
     assert "Lv.30" in html
     assert "360" in html
     assert "{{" not in html
+
+
+def test_song_progress_live_save_shape_and_high_scores() -> None:
+    player = {
+        "_liveMusicResults": [
+            {
+                "_mLiveMusicId": 100001,
+                "_easyClearedStatus": 0,
+                "_normalClearedStatus": 10,
+                "_hardClearedStatus": 15,
+                "_expertClearedStatus": 20,
+                "_highScoreOnExpert": 900000,
+            },
+            {
+                "_mLiveMusicId": 100002,
+                "_easyClearedStatus": 0,
+                "_normalClearedStatus": 0,
+                "_hardClearedStatus": 0,
+                "_expertClearedStatus": 30,
+                "_highScoreOnExpert": 1000000,
+            },
+            {
+                "_mLiveMusicId": 100003,
+                "_easyClearedStatus": 0,
+                "_normalClearedStatus": 0,
+                "_hardClearedStatus": 0,
+                "_expertClearedStatus": 5,
+            },
+        ]
+    }
+    progress = extract_song_progress(player)
+    assert progress == {
+        (100001, "normal"): 1,
+        (100001, "hard"): 1,
+        (100001, "expert"): 2,
+        (100002, "expert"): 3,
+    }
+    from astrbot_plugin_bdon.bdon.save import extract_high_scores
+
+    assert extract_high_scores(player) == {100001: 900000, 100002: 1000000}
+    charts = [
+        (100001, "normal", "20", 20),
+        (100001, "hard", "25", 25),
+        (100001, "expert", "29", 29),
+        (100002, "expert", "30", 30),
+    ]
+    summary = summarize_songs(progress, charts)
+    assert summary.cleared == 4
+    assert summary.full_combo == 2
+    assert summary.all_perfect == 1
+
+
+def test_extract_deck_live_and_progression_fallback() -> None:
+    from astrbot_plugin_bdon.bdon.save import (
+        SaveDeck,
+        extract_deck,
+        summary_from_progression,
+    )
+
+    player = {
+        "_lastLiveDeck": None,
+        "_lastLiveDeckLeaderMemberCardId": 0,
+        "_decks": [
+            {"_id": 2, "_name": "Sub", "_memberCardIDs": [9], "_supportCardIDs": []},
+            {
+                "_id": 1,
+                "_name": "Main",
+                "_memberCardIDs": [101, 102, 103],
+                "_supportCardIDs": [201, 202],
+                "_performanceOrderIndexes": [],
+            },
+        ],
+    }
+    deck = extract_deck(player)
+    assert isinstance(deck, SaveDeck)
+    assert deck.name == "Main" and deck.source == "main"
+    assert deck.member_card_ids == (101, 102, 103, 0, 0)
+    assert deck.support_card_ids == (201, 202, 0, 0, 0)
+    assert deck.leader_member_card_id == 103
+
+    player["_lastLiveDeck"] = {
+        "_name": "Live",
+        "_memberCardIDs": [301, 302],
+        "_supportCardIDs": [401],
+    }
+    player["_lastLiveDeckLeaderMemberCardId"] = 301
+    live = extract_deck(player)
+    assert live is not None and live.source == "last_live" and live.name == "Live"
+    assert live.member_card_ids == (301, 302, 0, 0, 0)
+    assert live.leader_member_card_id == 301
+    assert extract_deck({"_decks": [{"_name": "empty"}]}) is None
+
+    summary = summary_from_progression(
+        {
+            "characterExps": {"1": 100},
+            "songProgress": [{"musicId": 100001, "difficulty": "expert", "status": 3}],
+            "highScores": {"100001": 1000000},
+            "deck": {
+                "name": "Main",
+                "memberCardIds": [101, 102, 103],
+                "supportCardIds": [201],
+                "leaderMemberCardId": 103,
+                "source": "main",
+            },
+        },
+        [],
+        [1],
+    )
+    assert summary.deck is not None and summary.deck.name == "Main"
+    assert summary.deck.member_card_ids == (101, 102, 103, 0, 0)
+    assert summary.deck.leader_member_card_id == 103
+
+
+def test_explicit_own_profile_id_attaches_bound_save(tmp_path, monkeypatch) -> None:
+    from astrbot_plugin_bdon import main as plugin_main
+
+    monkeypatch.setattr(plugin_main, "_data_dir", lambda _: tmp_path)
+    plugin = plugin_main.BdonPlugin(
+        None, {"cloud_base": "http://127.0.0.1:8081", "cloud_api_key": "fixture"}
+    )
+
+    class Cloud:
+        async def list_bindings_with_preferences(self, _p, _u, *, region=None, **_):
+            return ([{"id": 7, "region": "tw", "profileId": "21119987976"}], "")
+
+    cloud = Cloud()
+    plugin._cloud_client = cloud
+    plugin._cloud_client_key = ("http://127.0.0.1:8081", "fixture")
+    monkeypatch.setattr(plugin, "_get_cloud_client", lambda: cloud)
+    monkeypatch.setattr(plugin, "_get_online_client", lambda: cloud)
+    seen = []
+
+    async def fake_profile(*args, **kwargs):
+        seen.append((args[3], args[4]))
+        if False:
+            yield None
+
+    monkeypatch.setattr(plugin, "_handle_profile", fake_profile)
+    results = asyncio.run(
+        _collect(
+            plugin._handle_profile_command(
+                _Event("查资料 21119987976"),
+                "tw",
+                "simplified",
+                "",
+                object(),
+                "profile",
+                "21119987976",
+            )
+        )
+    )
+    assert not results and seen and seen[0][0] is not None
+    assert seen[0][0].profile_id == "21119987976"
+    assert seen[0][1] == 7

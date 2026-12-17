@@ -337,3 +337,28 @@ def test_missing_font_renders_and_warns_once_across_two_requests(
     assert (
         sum("embedded font payload not found" in line for line in caplog.messages) == 1
     )
+
+
+def test_private_renders_use_separate_short_lived_directory(tmp_path: Path) -> None:
+    png = _screenshot_png()
+    service = RenderService("http://127.0.0.1:9", tmp_path / "renders")
+
+    async def post(_payload):
+        return png, "image/png"
+
+    service._post = post  # type: ignore[method-assign]
+    public_path = asyncio.run(service.render("<p>public</p>", image_type="jpeg"))
+    private_path = asyncio.run(
+        service.render("<p>private</p>", image_type="jpeg", private=True)
+    )
+    assert public_path.parent == tmp_path / "renders"
+    assert private_path.parent == tmp_path / "renders" / "private"
+    assert public_path.exists() and private_path.exists()
+
+    async def primary(_html, _data, return_url, options):
+        return str(public_path)
+
+    wrapped = AstrBotRenderService(primary, output_dir=tmp_path / "wrapped")
+    private_copy = asyncio.run(wrapped.render("<p>private</p>", private=True))
+    assert Path(private_copy).parent == tmp_path / "wrapped" / "private"
+    assert Path(private_copy).read_bytes() == png

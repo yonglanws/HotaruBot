@@ -9,7 +9,9 @@ small summary.
 from __future__ import annotations
 
 import gzip
+import io
 import json
+import zlib
 from dataclasses import dataclass, field
 from typing import Any, Iterable
 
@@ -46,8 +48,17 @@ SONG_LIST_KEYS: tuple[str, ...] = (
     "_musicResults",
 )
 SONG_SUB_LIST_KEYS: tuple[str, ...] = ("_difficulties", "_results", "_scores")
-SONG_ID_KEYS: tuple[str, ...] = ("_liveMusicId", "_musicId", "_masterId", "_id")
+SONG_ID_KEYS: tuple[str, ...] = ("_liveMusicId", "_mLiveMusicId", "_musicId", "_masterId", "_id")
 DIFFICULTY_KEYS: tuple[str, ...] = ("_difficulty", "_liveDifficulty")
+CLEARED_STATUS_KEYS: dict[str, tuple[str, ...]] = {
+    difficulty: (
+        f"_{difficulty}ClearedStatus",
+        f"{difficulty}ClearedStatus",
+        f"_{difficulty}ClearStatus",
+        f"{difficulty}ClearStatus",
+    )
+    for difficulty in DIFFICULTY_ORDER
+}
 
 
 class SaveError(RuntimeError):
@@ -70,6 +81,15 @@ def _first_present(row: dict[str, Any], *keys: str) -> Any:
     return None
 
 
+def _sub_lists(entry: dict[str, Any]) -> list[list[Any]]:
+    """All nested per-difficulty result lists carried by one song row."""
+    return [
+        value
+        for key in SONG_SUB_LIST_KEYS
+        if isinstance((value := entry.get(key)), list)
+    ]
+
+
 def extract_player(raw: bytes) -> dict[str, Any]:
     """Decompresses one gzip save and returns its ``_player`` object.
 
@@ -81,12 +101,25 @@ def extract_player(raw: bytes) -> dict[str, Any]:
         raise SaveError("存档为空")
     if len(raw) > MAX_GZIP_BYTES:
         raise SaveError("存档超过 8 MiB 上限")
+    # Stream the decompression so a gzip bomb is stopped at 32 MiB instead of
+    # being expanded into memory first.
     try:
-        data = gzip.decompress(raw)
-    except (OSError, EOFError) as exc:
+        with gzip.GzipFile(fileobj=io.BytesIO(raw)) as stream:
+            chunks: list[bytes] = []
+            total = 0
+            while True:
+                chunk = stream.read(64 * 1024)
+                if not chunk:
+                    break
+                total += len(chunk)
+                if total > MAX_JSON_BYTES:
+                    raise SaveError("存档解压后超过 32 MiB 上限")
+                chunks.append(chunk)
+            data = b"".join(chunks)
+    except SaveError:
+        raise
+    except (OSError, EOFError, zlib.error) as exc:
         raise SaveError("存档不是有效的 gzip 文件") from exc
-    if len(data) > MAX_JSON_BYTES:
-        raise SaveError("存档解压后超过 32 MiB 上限")
     try:
         payload = json.loads(data.decode("utf-8"))
     except (UnicodeDecodeError, ValueError) as exc:
@@ -177,6 +210,22 @@ def _resolve_difficulty(raw: Any, index: int | None = None) -> str | None:
     return None
 
 
+def _cleared_status_rank(value: Any) -> int:
+    """Map LiveClearedStatus (0/5/10/15/20/30) to 0..3.
+
+    15 is an assisted Full Combo and counts as cleared; this matches the
+    official site extractor and the cloud progression parser.
+    """
+    status = _int(value)
+    if status >= 30:
+        return 3
+    if status >= 20:
+        return 2
+    if status >= 10:
+        return 1
+    return 0
+
+
 def _row_status(row: dict[str, Any]) -> int:
     """0 not cleared / 1 cleared / 2 Full Combo / 3 All Perfect.
 
@@ -229,23 +278,27 @@ def extract_song_progress(player: dict[str, Any]) -> dict[tuple[int, str], int]:
             song_id = _int(_first_present(entry, *SONG_ID_KEYS))
             if song_id <= 0:
                 continue
-            sub_list = next(
-                (
-                    entry.get(key)
-                    for key in SONG_SUB_LIST_KEYS
-                    if isinstance(entry.get(key), list)
-                ),
-                None,
-            )
-            if isinstance(sub_list, list):
-                for index, sub_row in enumerate(sub_list):
-                    if not isinstance(sub_row, dict):
-                        continue
-                    difficulty = _resolve_difficulty(
-                        _first_present(sub_row, *DIFFICULTY_KEYS), index
-                    )
-                    if difficulty:
-                        put(song_id, difficulty, _row_status(sub_row))
+            # The live save stores one row per song with a status field for
+            # each difficulty (for example _expertClearedStatus: 10/15/20/30).
+            for difficulty, keys in CLEARED_STATUS_KEYS.items():
+                raw = _first_present(entry, *keys)
+                if raw is not None:
+                    put(song_id, difficulty, _cleared_status_rank(raw))
+            sub_lists = _sub_lists(entry)
+            if sub_lists:
+                for sub_list in sub_lists:
+                    for index, sub_row in enumerate(sub_list):
+                        if not isinstance(sub_row, dict):
+                            continue
+                        difficulty = _resolve_difficulty(
+                            _first_present(sub_row, *DIFFICULTY_KEYS), index
+                        )
+                        if difficulty:
+                            put(song_id, difficulty, _row_status(sub_row))
+                        for name, keys in CLEARED_STATUS_KEYS.items():
+                            raw = _first_present(sub_row, *keys)
+                            if raw is not None:
+                                put(song_id, name, _cleared_status_rank(raw))
             else:
                 difficulty = _resolve_difficulty(
                     _first_present(entry, *DIFFICULTY_KEYS)
@@ -263,6 +316,60 @@ class OwnedCard:
     exp: int
     awake: int = 0
     rank: int = 0
+
+
+@dataclass(frozen=True)
+class SaveDeck:
+    """One saved deck from the player's own save (card master IDs only)."""
+
+    name: str
+    member_card_ids: tuple[int, ...]
+    support_card_ids: tuple[int, ...]
+    leader_member_card_id: int = 0
+    source: str = ""
+
+
+def _valid_deck_row(row: Any, player: dict[str, Any], source: str) -> SaveDeck | None:
+    if not isinstance(row, dict):
+        return None
+    members = [_int(value) for value in (row.get("_memberCardIDs") or [])]
+    supports = [_int(value) for value in (row.get("_supportCardIDs") or [])]
+    if not any(value > 0 for value in members):
+        return None
+    members = (members + [0] * 5)[:5]
+    supports = (supports + [0] * 5)[:5]
+    leader = _int(row.get("_leaderMemberCardId"))
+    if leader <= 0 and source == "last_live":
+        leader = _int(player.get("_lastLiveDeckLeaderMemberCardId"))
+    if leader <= 0 and len(members) > 2:
+        leader = members[2]
+    return SaveDeck(
+        name=str(row.get("_name") or "").strip(),
+        member_card_ids=tuple(members),
+        support_card_ids=tuple(supports),
+        leader_member_card_id=leader,
+        source=source,
+    )
+
+
+def extract_deck(player: dict[str, Any]) -> SaveDeck | None:
+    """The last-used or default main deck from a raw ``_player`` object."""
+    last = _valid_deck_row(player.get("_lastLiveDeck"), player, "last_live")
+    if last is not None:
+        return last
+    decks = player.get("_decks")
+    if not isinstance(decks, list):
+        return None
+    first: SaveDeck | None = None
+    for row in decks:
+        deck = _valid_deck_row(row, player, "main")
+        if deck is None:
+            continue
+        if _int(row.get("_id")) == 1:
+            return deck
+        if first is None:
+            first = deck
+    return first
 
 
 HIGH_SCORE_KEYS: dict[str, tuple[str, ...]] = {
@@ -289,6 +396,13 @@ def extract_high_scores(player: dict[str, Any]) -> dict[int, int]:
             score = _int(_first_present(entry, "_highScore", "highScore"))
             for keys in HIGH_SCORE_KEYS.values():
                 score = max(score, _int(_first_present(entry, *keys)))
+            for sub_list in _sub_lists(entry):
+                for sub_row in sub_list:
+                    if not isinstance(sub_row, dict):
+                        continue
+                    score = max(score, _int(_first_present(sub_row, "_highScore", "highScore")))
+                    for keys in HIGH_SCORE_KEYS.values():
+                        score = max(score, _int(_first_present(sub_row, *keys)))
             if score > 0:
                 result[song_id] = max(result.get(song_id, 0), score)
     return result
@@ -348,15 +462,7 @@ def extract_song_high_score_ratings(player: dict[str, Any]) -> dict[int, int]:
             if song_id <= 0:
                 continue
             rating = _int(_first_present(entry, *RATING_KEYS))
-            sub_list = next(
-                (
-                    entry.get(key)
-                    for key in SONG_SUB_LIST_KEYS
-                    if isinstance(entry.get(key), list)
-                ),
-                None,
-            )
-            if isinstance(sub_list, list):
+            for sub_list in _sub_lists(entry):
                 for sub_row in sub_list:
                     if isinstance(sub_row, dict):
                         rating = max(
@@ -504,6 +610,7 @@ class SaveSummary:
     arena_lp: dict[int, int] = field(default_factory=dict)
     arena_present: bool = False
     mission_stage_counts: dict[int, int] = field(default_factory=dict)
+    deck: SaveDeck | None = None
     fetched_at: float = 0.0
     issues: list[str] = field(default_factory=list)
 
@@ -540,6 +647,7 @@ def build_summary(
         arena_lp=arena_lp,
         arena_present=has_arena_block(player),
         mission_stage_counts=extract_mission_stage_counts(player),
+        deck=extract_deck(player),
     )
 
 
@@ -601,6 +709,28 @@ def summary_from_progression(
         for row in payload.get("supportCards") or []
         if isinstance(row, dict) and _int(row.get("masterId")) > 0
     ]
+    deck_raw = payload.get("deck")
+    deck: SaveDeck | None = None
+    if isinstance(deck_raw, dict):
+        members = tuple(
+            _int(value) for value in (deck_raw.get("memberCardIds") or [])
+        )
+        supports = tuple(
+            _int(value) for value in (deck_raw.get("supportCardIds") or [])
+        )
+        if any(value > 0 for value in members):
+            members = (members + (0,) * 5)[:5]
+            supports = (supports + (0,) * 5)[:5]
+            leader = _int(deck_raw.get("leaderMemberCardId"))
+            if leader <= 0 and len(members) > 2:
+                leader = members[2]
+            deck = SaveDeck(
+                name=str(deck_raw.get("name") or "").strip(),
+                member_card_ids=members,
+                support_card_ids=supports,
+                leader_member_card_id=leader,
+                source=str(deck_raw.get("source") or "").strip(),
+            )
     return SaveSummary(
         character_exps=exps,
         character_ranks=ranks,
@@ -626,6 +756,7 @@ def summary_from_progression(
         arena_lp={k: v for k, v in _int_dict(payload.get("arenaLp")).items() if k > 0},
         arena_present=bool(payload.get("arenaPresent")),
         mission_stage_counts=_int_dict(payload.get("missionStageCounts")),
+        deck=deck,
     )
 
 
