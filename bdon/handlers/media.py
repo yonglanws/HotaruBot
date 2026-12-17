@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 import unicodedata
+from contextlib import nullcontext
 from pathlib import Path
 from typing import Any
 
@@ -115,9 +116,10 @@ async def handle_jacket(
             )
             return
 
-    path = await plugin._fetch_image(song.jacket_url)
-    if path is None and song.jacket_fallback:
-        path = await plugin._fetch_image(song.jacket_fallback)
+    with plugin._delivery_jpeg_context(True) if hasattr(plugin, "_delivery_jpeg_context") else nullcontext():
+        path = await plugin._fetch_image(song.jacket_url)
+        if path is None and song.jacket_fallback:
+            path = await plugin._fetch_image(song.jacket_fallback)
     if path is not None:
         yield event.image_result(str(path))
     elif song.jacket_url or song.jacket_fallback:
@@ -208,9 +210,10 @@ async def handle_art(
 
     primary = getattr(item, "art_url", "")
     fallback = getattr(item, "art_fallback", "")
-    path = await plugin._fetch_image(primary)
-    if path is None and fallback:
-        path = await plugin._fetch_image(fallback)
+    with plugin._delivery_jpeg_context(True) if hasattr(plugin, "_delivery_jpeg_context") else nullcontext():
+        path = await plugin._fetch_image(primary)
+        if path is None and fallback:
+            path = await plugin._fetch_image(fallback)
     if path is not None:
         yield event.image_result(str(path))
     elif primary or fallback:

@@ -199,6 +199,19 @@ class Character:
     sub_color: str = "#FFFFFF"
     display_order: int = 0
     is_non_playable: bool = False
+    birthday_month: int = 0
+    birthday_day: int = 0
+    part: str = ""
+    voice_actor: str = ""
+    catch_copy: str = ""
+    bio: str = ""
+    blood_type: str = ""
+    height: str = ""
+    constellation: str = ""
+    school: str = ""
+    school_class: str = ""
+    favorite_food: str = ""
+    hobby: str = ""
 
 
 @dataclass
@@ -1736,6 +1749,19 @@ class DatasetBuilder:
                     f"{self.all_text(name_text_id)} {self.all_text(short_text_id)}"
                     f" {' '.join(character_aliases(character_id))}"
                 ).strip(),
+                birthday_month=int(row.get("_birthdayMonth") or 0),
+                birthday_day=int(row.get("_birthdayDay") or 0),
+                part=str(row.get("_bandPart") or "").strip(),
+                voice_actor=self.opt_text(str(row.get("_voiceActorTextId") or "")),
+                catch_copy=self.opt_text(str(row.get("_catchCopyTextId") or "")),
+                bio=self.opt_text(str(row.get("_descriptionTextId") or "")),
+                blood_type=self.opt_text(str(row.get("_bloodTypeTextId") or "")),
+                height=self.opt_text(str(row.get("_heightTextId") or "")),
+                constellation=self.opt_text(str(row.get("_constellationTextId") or "")),
+                school=self.opt_text(str(row.get("_schoolTextId") or "")),
+                school_class=self.opt_text(str(row.get("_schoolClassTextId") or "")),
+                favorite_food=self.opt_text(str(row.get("_favoriteFoodTextId") or "")),
+                hobby=self.opt_text(str(row.get("_hobbyTextId") or "")),
             )
         return result
 

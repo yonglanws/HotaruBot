@@ -1,0 +1,69 @@
+{% extends "base.html" %}
+{% from "_macros.html" import card_thumb, empty_state, section_title %}
+{% block styles %}
+  .box-stats{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;margin:0 0 14px}
+  .box-stat{background:var(--surface);border:1px solid var(--outline);border-radius:var(--radius-md);padding:11px 15px;box-shadow:var(--shadow-soft)}
+  .box-stat span{display:block;font-size:15px;color:var(--muted)}
+  .box-stat b{font-size:25px;font-weight:700;color:var(--primary);font-variant-numeric:tabular-nums}
+  .box-grid{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:12px}
+  .box-card{background:var(--surface);border:1px solid var(--outline);border-radius:var(--radius-md);overflow:hidden;box-shadow:var(--shadow-soft);display:flex;flex-direction:column}
+  .box-card.is-missing{opacity:.54}
+  .box-cover{position:relative;background:var(--surface-3);border-bottom:1px solid var(--outline-soft)}
+  .box-body{padding:8px 10px 10px;min-width:0}
+  .box-name{font-size:16px;font-weight:600;line-height:1.35;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;min-height:2.7em}
+  .box-meta{display:flex;align-items:center;justify-content:space-between;gap:4px;margin-top:4px;font-size:13.5px;color:var(--muted);font-variant-numeric:tabular-nums}
+{% endblock %}
+{% block content %}
+<header class="page-head">
+  <div class="head-main">
+    <h1 class="page-title">我的{{ box.kind_label }}</h1>
+    <div class="page-sub">{{ box.mode_label }}{% if box.query %} · 筛选「{{ box.query }}」{% endif %}</div>
+  </div>
+  <div class="page-side">
+    <div class="count-block"><b>{{ box.total_owned }}/{{ box.total_catalog }}</b><span>收集率 {{ box.completion_pct }}%</span></div>
+  </div>
+</header>
+
+<div class="box-stats">
+  <div class="box-stat"><span>{{ box.kind_label }}持有</span><b>{{ box.total_owned | num }}</b></div>
+  <div class="box-stat"><span>图鉴总计</span><b>{{ box.total_catalog | num }}</b></div>
+  <div class="box-stat"><span>SSR 持有</span><b>{{ box.ssr_owned }}/{{ box.ssr_total }}</b></div>
+  <div class="box-stat"><span>本次筛选结果</span><b>{{ box.matched_total | num }}</b></div>
+</div>
+
+{% if box['items'] %}
+{{ section_title(box.mode_label ~ '列表', '显示前 ' ~ box.shown_count ~ ' / ' ~ box.matched_total ~ ' 张') }}
+<div class="box-grid">
+  {% for entry in box['items'] %}
+  {% set card = entry.card %}
+  <article class="box-card{% if not entry.owned %} is-missing{% endif %}">
+    <div class="box-cover">
+      {% set ck = 'support' if box.is_support else 'card' %}
+      {% set asp = 'wide' if box.is_support else 'square' %}
+      {% set frame = resolve_frame_icon(ck, asp, frame=card.frame_icon|default(''), rarity=card.rarity, rarity_label=card.rarity_label, rarity_icon_uri=card.rarity_icon) %}
+      {{ card_thumb(
+          src=card.thumb_url|default(card.art_url|default('')),
+          fb=card.thumb_fallback|default(card.art_fallback|default('')),
+          alt=card.title,
+          aspect=asp,
+          frame=frame,
+          attr=card.type_icon|default(''),
+          attr_label=card.type_label|default(''),
+          level=entry.level,
+          art_top=true
+      ) }}
+    </div>
+    <div class="box-body">
+      <div class="box-name">{{ card.title }}</div>
+      <div class="box-meta">
+        <span>#{{ card.display_id }} · {{ entry.sub_name or card.band_name }}</span>
+        <span>{% if entry.owned %}{% if entry.skill %}Sk{{ entry.skill }}{% else %}持有{% endif %}{% else %}未持有{% endif %}</span>
+      </div>
+    </div>
+  </article>
+  {% endfor %}
+</div>
+{% else %}
+{{ empty_state('暂无符合条件的卡牌', '可尝试「查箱 未持有 4星」或「查箱 支援卡」。') }}
+{% endif %}
+{% endblock %}

@@ -1,0 +1,37 @@
+{% extends "base.html" %}
+{% from "_macros.html" import band_pill, empty_state %}
+{% block styles %}
+  .bi-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+  .bi-card{background:var(--surface);border:1px solid var(--outline);border-radius:var(--radius-lg);padding:14px 16px;box-shadow:var(--shadow-soft)}
+  .bi-head{display:flex;align-items:center;justify-content:space-between;gap:8px}
+  .bi-name{font-size:19px;font-weight:700;color:var(--text)}
+  .bi-meta{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}
+  .bi-desc{font-size:15.5px;color:var(--muted);margin-top:8px;line-height:1.55}
+{% endblock %}
+{% block content %}
+<header class="page-head">
+  <div class="head-main">
+    <h1 class="page-title">乐队道具图鉴</h1>
+    <div class="page-sub">{% if bi.query %}筛选「{{ bi.query }}」 · {% endif %}共 {{ bi.total }} 项</div>
+  </div>
+</header>
+{% if bi['items'] %}
+<div class="bi-grid">
+  {% for item in bi['items'] %}
+  <article class="bi-card">
+    <div class="bi-head">
+      <div class="bi-name">{{ item.name }}</div>
+      {{ band_pill(item.band_name, item.band_color) }}
+    </div>
+    <div class="bi-meta">
+      <span class="chip">最高 Lv.{{ item.max_level }}</span>
+      {% if item.effect_label %}<span class="chip is-primary">效果 {{ item.effect_label }}</span>{% endif %}
+    </div>
+    {% if item.desc %}<div class="bi-desc">{{ item.desc }}</div>{% endif %}
+  </article>
+  {% endfor %}
+</div>
+{% else %}
+{{ empty_state('暂无乐队道具数据', '') }}
+{% endif %}
+{% endblock %}

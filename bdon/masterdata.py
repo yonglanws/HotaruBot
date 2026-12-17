@@ -194,6 +194,10 @@ class MasterDataManager:
         # direct raw mirror takes over until GitHub's reset time; sending
         # requests that are certain to 403 would only slow the sync down.
         self._api_blocked_until = 0.0
+        cached_meta = self.local_repo_meta()
+        blocked = cached_meta.get("api_blocked_until")
+        if isinstance(blocked, (int, float)) and blocked > time.time():
+            self._api_blocked_until = float(blocked)
         self._api_quota_warned = False
         # Bounded LRU cache keyed by (server key, script) to prevent keeping
         # up to 8 region x script MasterData datasets pinned in RAM simultaneously.
@@ -1097,7 +1101,14 @@ class MasterDataManager:
             reset_at = 0.0
         if reset_at <= time.time():
             reset_at = time.time() + 60
-        self._api_blocked_until = max(self._api_blocked_until, reset_at)
+        if reset_at > time.time():
+            self._api_blocked_until = max(self._api_blocked_until, reset_at)
+            repo_meta = self.local_repo_meta()
+            repo_meta["api_blocked_until"] = self._api_blocked_until
+            try:
+                _write_json_atomic(self.repo_meta_path(), repo_meta)
+            except OSError:
+                pass
         if not self._api_quota_warned:
             self._api_quota_warned = True
             logger.info(

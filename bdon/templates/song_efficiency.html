@@ -1,0 +1,53 @@
+{% extends "base.html" %}
+{% from "_macros.html" import img, empty_state %}
+{% block styles %}
+  .se-table{background:var(--surface);border:1px solid var(--outline);border-radius:var(--radius-lg);overflow:hidden;box-shadow:var(--shadow-soft)}
+  .se-head,.se-row{display:grid;grid-template-columns:56px 50px minmax(0,1fr) 92px 84px 96px 104px;gap:10px;align-items:center;padding:10px 16px}
+  .se-head{background:var(--surface-low);border-bottom:1px solid var(--outline);font-size:15px;font-weight:600;color:var(--faint)}
+  .se-row{border-bottom:1px solid var(--outline-soft);font-size:16px}
+  .se-row:last-child{border-bottom:0}
+  .se-rank{font-size:19px;font-weight:700;color:var(--primary);text-align:center;font-variant-numeric:tabular-nums}
+  .se-jack{width:46px;height:46px;border-radius:8px;overflow:hidden;background:var(--surface-3)}
+  .se-jack img{width:100%;height:100%;object-fit:cover;display:block}
+  .se-title{font-size:17.5px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .se-sub{font-size:14px;color:var(--muted)}
+  .se-num{text-align:right;font-variant-numeric:tabular-nums;font-weight:600}
+  .se-num.hi{color:var(--primary-deep);font-size:18px}
+{% endblock %}
+{% block content %}
+<header class="page-head">
+  <div class="head-main">
+    <h1 class="page-title">曲目效率排行榜</h1>
+    <div class="page-sub">{{ eff.region_label }} · {{ eff.mode_label }} · 排序：<b>{{ eff.sort_label }}</b> · {{ eff.filter_label }}</div>
+  </div>
+</header>
+{% if eff.rows %}
+<div class="se-table">
+  <div class="se-head">
+    <span style="text-align:center">#</span>
+    <span></span>
+    <span>曲目与难度</span>
+    <span style="text-align:right">时长 / 物量</span>
+    <span style="text-align:right">技能占比</span>
+    <span style="text-align:right">得分指数</span>
+    <span style="text-align:right">效率</span>
+  </div>
+  {% for r in eff.rows %}
+  <div class="se-row">
+    <div class="se-rank">{{ r.rank }}</div>
+    <div class="se-jack">{% if r.jacket or r.jacket_fallback %}{{ img(r.jacket, r.jacket_fallback, r.title, '') }}{% endif %}</div>
+    <div style="min-width:0">
+      <div class="se-title">#{{ r.display_id }} {{ r.title }}</div>
+      <div class="se-sub">{{ r.difficulty_label }} Lv.{{ r.level_label }}{% if r.band_name %} · {{ r.band_name }}{% endif %}</div>
+    </div>
+    <div class="se-num">{{ r.duration }}s<div class="se-sub">{{ r.note_count }}n</div></div>
+    <div class="se-num">{{ r.skill_pct }}%</div>
+    <div class="se-num">{{ r.score_index }}%</div>
+    <div class="se-num hi">{{ r.efficiency }}</div>
+  </div>
+  {% endfor %}
+</div>
+{% else %}
+{{ empty_state('暂无谱面效率数据', '') }}
+{% endif %}
+{% endblock %}

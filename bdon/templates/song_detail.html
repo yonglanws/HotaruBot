@@ -27,6 +27,19 @@
       </div>
     </div>
     {% endif %}
+    {% if another_vocals %}
+    <div class="side-panel">
+      <div class="side-title">ANVO（Another Vocal）</div>
+      <div style="display:flex;flex-direction:column;gap:8px;margin-top:8px">
+        {% for av in another_vocals %}
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:15px">
+          <span style="font-weight:600;color:var(--text)">{{ av.label }}</span>
+          {% if av.vocalist_names %}<span style="color:var(--muted)">{{ av.vocalist_names }}</span>{% endif %}
+        </div>
+        {% endfor %}
+      </div>
+    </div>
+    {% endif %}
   </div>
 
   <div class="info-panel">

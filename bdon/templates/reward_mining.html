@@ -1,0 +1,43 @@
+{% extends "base.html" %}
+{% from "_macros.html" import section_title, empty_state %}
+{% block styles %}
+  .rm-stats{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;margin:0 0 14px}
+  .rm-stat{background:var(--surface);border:1px solid var(--outline);border-radius:var(--radius-md);padding:11px 15px;box-shadow:var(--shadow-soft)}
+  .rm-stat span{display:block;font-size:15px;color:var(--muted)}
+  .rm-stat b{font-size:26px;font-weight:700;color:var(--primary);font-variant-numeric:tabular-nums}
+  .rm-list{display:flex;flex-direction:column;gap:8px}
+  .rm-row{display:flex;align-items:center;justify-content:space-between;gap:14px;background:var(--surface);border:1px solid var(--outline);border-radius:var(--radius-md);padding:11px 16px;box-shadow:var(--shadow-soft)}
+  .rm-title{font-size:18px;font-weight:600}
+  .rm-sub{font-size:14.5px;color:var(--muted);margin-top:2px}
+  .rm-stars{font-size:21px;font-weight:700;color:#d97706;font-variant-numeric:tabular-nums;white-space:nowrap}
+{% endblock %}
+{% block content %}
+<header class="page-head">
+  <div class="head-main">
+    <h1 class="page-title">歌曲未领奖励测算</h1>
+    <div class="page-sub">范围：{{ mining.diff_filter }} · 共统计 {{ mining.total_charts }} 个谱面</div>
+  </div>
+</header>
+<div class="rm-stats">
+  <div class="rm-stat"><span>可挖剩余星石</span><b>{{ mining.remaining_stars | num }}</b></div>
+  <div class="rm-stat"><span>未 Clear 谱面</span><b>{{ mining.unclear_charts | num }}</b></div>
+  <div class="rm-stat"><span>未 FC 谱面</span><b>{{ mining.unfc_charts | num }}</b></div>
+  <div class="rm-stat"><span>未 AP 谱面</span><b>{{ mining.unap_charts | num }}</b></div>
+</div>
+{% if mining.songs %}
+{{ section_title('待补档高收益曲目', '共 ' ~ mining.songs_total ~ ' 首可领奖励') }}
+<div class="rm-list">
+  {% for s in mining.songs %}
+  <article class="rm-row">
+    <div>
+      <div class="rm-title">#{{ s.display_id }} {{ s.title }}{% if s.band_name %} <small style="color:var(--muted)">· {{ s.band_name }}</small>{% endif %}</div>
+      <div class="rm-sub">{{ s.preview }} · 最高分 {{ s.high_score | num }}</div>
+    </div>
+    <div class="rm-stars">{% if s.stars > 0 %}+{{ s.stars | num }} 星石{% else %}{{ s.tiers }} 项待领{% endif %}</div>
+  </article>
+  {% endfor %}
+</div>
+{% else %}
+{{ empty_state('全部奖励已领完！', '') }}
+{% endif %}
+{% endblock %}

@@ -1,0 +1,43 @@
+{% extends "base.html" %}
+{% from "_macros.html" import img, section_title %}
+{% block styles %}
+  .bd-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px}
+  .bd-card{display:flex;align-items:center;gap:12px;background:var(--surface);border:1px solid var(--outline);border-radius:var(--radius-lg);padding:12px 14px;box-shadow:var(--shadow-soft)}
+  .bd-card.is-today{border-color:#d3487a;background:#fff4f8}
+  .bd-card.is-soon{border-color:var(--primary)}
+  .bd-avatar{width:62px;height:62px;flex:0 0 62px;border-radius:14px;overflow:hidden;border:2px solid var(--outline)}
+  .bd-avatar img{width:100%;height:100%;object-fit:cover;display:block}
+  .bd-main{min-width:0;flex:1}
+  .bd-name{font-size:19px;font-weight:700;color:var(--text)}
+  .bd-band{font-size:14.5px;color:var(--muted)}
+  .bd-date{text-align:right;flex:0 0 auto}
+  .bd-date b{display:block;font-size:18px;color:var(--text);font-variant-numeric:tabular-nums}
+  .bd-date span{font-size:14px;color:var(--primary);font-weight:600}
+  .bd-card.is-today .bd-date span{color:#d3487a}
+{% endblock %}
+{% block content %}
+<header class="page-head">
+  <div class="head-main">
+    <h1 class="page-title">角色生日日历</h1>
+    <div class="page-sub">当前区服日期：<b>{{ bday.today_label }}</b></div>
+  </div>
+  {% if bday.next_birthday %}
+  <div class="page-side">
+    <div class="count-block"><b>{{ bday.next_birthday.char.short_name or bday.next_birthday.char.name }}</b><span>{{ bday.next_birthday.days_label }}（{{ bday.next_birthday.date_label }}）</span></div>
+  </div>
+  {% endif %}
+</header>
+
+<div class="bd-grid">
+  {% for row in bday.rows %}
+  <article class="bd-card{% if row.is_today %} is-today{% elif row.is_soon %} is-soon{% endif %}">
+    <div class="bd-avatar" style="border-color:{{ row.char.color or 'var(--outline)' }}">{{ img(row.char.face_url, row.char.face_fallback, row.char.name, '') }}</div>
+    <div class="bd-main">
+      <div class="bd-name">{{ row.char.name }}</div>
+      <div class="bd-band">{{ row.char.band_name }}</div>
+    </div>
+    <div class="bd-date"><b>{{ row.date_label }}</b><span>{{ row.days_label }}</span></div>
+  </article>
+  {% endfor %}
+</div>
+{% endblock %}

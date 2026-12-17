@@ -132,6 +132,7 @@ DECK_GUIDE_TEXT = (
     "   · 名次1 / 第1名；房间5人；队友均分900000；solo / 协力。\n"
     "4. 卡牌限制\n"
     "   · 队长#卡ID；#卡ID 必选；-#卡ID 排除；#s支援ID 必选支援；-#s支援ID 排除支援；无支援。\n"
+    "   · 阵容切换：顶配 / 满练 / 满破（假设已持有卡全部满级/满觉/满破/满技能测试上限）。\n"
     "   · 这些限制只影响本次组卡，不改变已导入的存档。\n"
     "5. 结果判读\n"
     "   · 已证明最优：在合法候选与声明条件下，返回的队伍就是前 5 名。\n"
@@ -200,6 +201,10 @@ DECK_OTHERS_RE = re.compile(r"^(?:队友|隊友)(?:均分|平均)(\d+)$")
 DECK_RANK_RE = re.compile(r"^(?:名次|第)(\d)(?:名)?$")
 DECK_MISS_EVERY_RE = re.compile(r"^每(\d+)(?:个)?miss$")
 DECK_FRAME_RE = re.compile(r"^(?:(?:帧率|幀率)(\d{2,3})|(\d{2,3})(?:hz|fps|帧|幀))$")
+_MALFORMED_FLAG_RE = re.compile(
+    r"^(?:(?:great|good|bad|miss|just|boost|加成|消耗|cp|房间|房間|队友|隊友|名次|帧率|幀率|队长|隊長|roster)(?:[=:：]|\d|%|[-+].*)|[-+].*|.*%$|.*[=：].*)$",
+    re.IGNORECASE,
+)
 _COLOR_RE = re.compile(r"^#[0-9a-fA-F]{6}$")
 
 DECK_ATTRIBUTION = "Deck search by ournotes-deck — https://github.com/StarMoe-org/ournotes-deck"
@@ -471,6 +476,7 @@ def parse_deck_args(
     rank: int | None = None
     multi_song = "individual"
     compare = False
+    roster_preset: str | None = None
 
     def set_goal(value: str, token: str) -> None:
         nonlocal goal_choice
@@ -530,6 +536,9 @@ def parse_deck_args(
         if low in {"无支援", "無支援", "nosnap", "no-snap"}:
             constraints["noSnaps"] = True
             continue
+        if low in {"顶配", "頂配", "满练", "滿練", "满破", "滿破", "ownedmax", "owned-max"}:
+            roster_preset = "ownedMax"
+            continue
         if low in {"solo", "单人房间", "單人房間"}:
             room = {**(room or {}), "mode": "solo"}
             continue
@@ -554,7 +563,10 @@ def parse_deck_args(
             continue
         m = DECK_ROOM_RE.fullmatch(token)
         if m:
-            room = {**(room or {}), "mode": "battle", "players": _safe_int(m.group(1), label="人数")}
+            players = _safe_int(m.group(1), label="人数")
+            if players < 1 or players > 5:
+                raise DeckUsageError("协力房间人数支持 1–5 人（例如 房间5人）。")
+            room = {**(room or {}), "mode": "battle", "players": players}
             continue
         m = DECK_OTHERS_RE.fullmatch(token)
         if m:
@@ -562,15 +574,24 @@ def parse_deck_args(
             continue
         m = DECK_RANK_RE.fullmatch(token)
         if m:
-            rank = _safe_int(m.group(1), label="排名")
+            rank_num = _safe_int(m.group(1), label="排名")
+            if rank_num < 1 or rank_num > 5:
+                raise DeckUsageError("房间名次支持 1–5（例如 名次1）。")
+            rank = rank_num
             continue
         m = DECK_CP_COST_RE.fullmatch(low)
         if m:
-            cp_cost = _safe_int(m.group(1), label="CP")
+            cp_val = _safe_int(m.group(1), label="CP")
+            if cp_val not in {200, 400, 800, 1600}:
+                raise DeckUsageError("挑战消耗 CP 仅支持 200 / 400 / 800 / 1600（例如 消耗800）。")
+            cp_cost = cp_val
             continue
         m = DECK_BOOST_RE.fullmatch(low)
         if m:
-            consumption = _safe_int(m.group(1), label="加成")
+            boost_val = _safe_int(m.group(1), label="加成")
+            if boost_val < 0 or boost_val > 10:
+                raise DeckUsageError("演出加成支持 0–10（例如 加成3）。")
+            consumption = boost_val
             continue
         m = DECK_TIME_RE.fullmatch(low)
         if m:
@@ -639,6 +660,8 @@ def parse_deck_args(
         if token.isascii() and token.isdigit():
             numbers.append(_safe_int(token, label="歌曲 ID"))
             continue
+        if _MALFORMED_FLAG_RE.fullmatch(low):
+            raise DeckUsageError(f"无法识别的参数或格式有误：「{token}」。发送「组卡说明」查看支持条件。")
         text_tokens.append(token)
 
     event: dict[str, Any] | None = None
@@ -939,6 +962,8 @@ def parse_deck_args(
         goal_payload["room"] = room
     if rank is not None:
         goal_payload["rank"] = max(1, min(5, rank))
+    if roster_preset:
+        goal_payload["rosterPreset"] = roster_preset
 
     if compare:
         subject = f"对比 {len(songs)} 首"
@@ -1454,7 +1479,14 @@ def build_deck_view(
         room_label = f"多人 Live {players} 人" if isinstance(players, int) else "多人 Live"
     settings = [
         part
-        for part in (f"技能顺序 {aggregation_label}", room_label, consumption_text)
+        for part in (
+            f"技能顺序 {aggregation_label}",
+            room_label,
+            consumption_text,
+            "所持顶配（满级/满觉/满破）"
+            if goal.get("rosterPreset") == "ownedMax" or inner.get("rosterPreset") == "ownedMax"
+            else "",
+        )
         if part
     ]
 
@@ -1810,10 +1842,75 @@ def build_deck_view(
     }
 
 
+def compare_deck_with_save(
+    view: dict[str, Any],
+    current_deck: Any,
+    catalog: dict[str, Any] | None = None,
+) -> dict[str, Any] | None:
+    """Compare the Top 1 recommended deck with the user's current equipped deck."""
+    top = view.get("top") if isinstance(view, dict) else None
+    if not isinstance(top, dict) or not top.get("members"):
+        return None
+    if not current_deck:
+        return None
+    raw_slots = getattr(current_deck, "slots", None)
+    if raw_slots is None and isinstance(current_deck, dict):
+        raw_slots = current_deck.get("slots") or current_deck.get("members") or []
+    current_ids: list[int] = []
+    for slot in raw_slots or ():
+        cid = (
+            getattr(slot, "card_id", None)
+            or getattr(slot, "member_card_id", None)
+            if not isinstance(slot, dict)
+            else slot.get("card_id") or slot.get("member_card_id") or slot.get("id")
+        )
+        if isinstance(cid, int) and cid > 0:
+            current_ids.append(cid)
+    if not current_ids:
+        return None
+    top_ids = [
+        int(m["id"]) for m in top.get("members") or [] if isinstance(m.get("id"), int)
+    ]
+    current_set = set(current_ids)
+    top_set = set(top_ids)
+    added = [cid for cid in top_ids if cid not in current_set]
+    removed = [cid for cid in current_ids if cid not in top_set]
+    current_power = getattr(current_deck, "total_power", None)
+    if current_power is None and isinstance(current_deck, dict):
+        current_power = current_deck.get("total_power")
+    top_power = top.get("power")
+    power_delta_text = ""
+    if isinstance(current_power, int) and current_power > 0 and isinstance(top_power, (int, float)):
+        delta = int(round(top_power)) - current_power
+        sign = "+" if delta > 0 else ""
+        power_delta_text = f"综合力 {sign}{delta:,}"
+    if not added and not removed:
+        summary = "与当前主编制成员完全一致"
+    else:
+        add_tags = " ".join(f"#{cid}" for cid in added[:5])
+        rem_tags = " ".join(f"#{cid}" for cid in removed[:5])
+        summary = f"对比当前编制需替换 {len(added)} 张（换下 {rem_tags or '-'} → 换入 {add_tags or '-'}）"
+    if power_delta_text:
+        summary += f" · {power_delta_text}"
+    return {
+        "changed_count": len(added),
+        "added_ids": added,
+        "removed_ids": removed,
+        "power_delta_text": power_delta_text,
+        "summary": summary,
+    }
+
+
 def format_deck_text(view: dict[str, Any]) -> str:
     prefix = f"活动 {view.get('eventId')} · " if view.get("eventId") else ""
     lines = [f"组卡结果 · {prefix}{view.get('subject')} · {view.get('goalLabel')}"]
-    state = "已完成" if view.get("proven") or view.get("exitReason") == "complete" else "搜索中"
+    exit_reason = str(view.get("exitReason") or "")
+    done = bool(
+        view.get("proven")
+        or exit_reason in {"complete", "timeLimit", "cancelled", "noSolution", "noLegalTeam", "infeasible"}
+        or view.get("teams")
+    )
+    state = "已完成" if done else "搜索中"
     if view.get("proven"):
         state += " · 已证明最优"
     elif view.get("exitReason") == "timeLimit":
@@ -1823,6 +1920,8 @@ def format_deck_text(view: dict[str, Any]) -> str:
     if view.get("elapsedText"):
         state += f" · {view['elapsedText']}"
     lines.append(f"状态：{state}")
+    if view.get("settings"):
+        lines.append(f"条件：{' · '.join(str(s) for s in view['settings'] if s)}")
     if view.get("boundsText"):
         bounds = view["boundsText"]
         if view.get("gapText"):
@@ -1838,6 +1937,9 @@ def format_deck_text(view: dict[str, Any]) -> str:
         lines.append(view["rewardFormula"])
     if view.get("rewardTie"):
         lines.append(view["rewardTie"])
+    compare_info = view.get("currentDeckCompare")
+    if isinstance(compare_info, dict) and compare_info.get("summary"):
+        lines.append(compare_info["summary"])
     coverage = view.get("coverage")
     if isinstance(coverage, dict) and coverage.get("total"):
         lines.append(
@@ -1858,6 +1960,8 @@ def format_deck_text(view: dict[str, Any]) -> str:
             f"{team.get('rankBadge') or team.get('rank')}. "
             f"{view.get('valueLabel') or view.get('metricLabel')} {team.get('metricText', '-')}"
         ]
+        if team.get("behindText"):
+            parts.append(f"差第1 {team['behindText']}")
         if view.get("metricLabel") != "综合力" and team.get("powerText") != "-":
             parts.append(f"综合力 {team.get('powerText')}")
         if view.get("metricLabel") != "得分" and team.get("scoreText") != "-":

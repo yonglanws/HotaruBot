@@ -15,7 +15,7 @@ from dataclasses import dataclass, field, replace
 from typing import Any
 
 PAGE_RE = re.compile(
-    r"(?:^|\s)(?:-p\s*(\d+)|第\s*(\d+)\s*页|页\s*(\d+)|#p(\d+))\s*$",
+    r"(?:^|\s)(?:-?p\s*(\d+)|第\s*(\d+)\s*页|页\s*(\d+)|#p(\d+))\s*$",
     re.IGNORECASE,
 )
 
@@ -96,9 +96,12 @@ def _display_id(item: Any) -> str:
 
 def _terms(item: Any) -> list[str]:
     """Every searchable word for one entry: title, aliases, band, role, ID."""
+    from .aliases import extra_search_terms
+
     title = getattr(item, "title_for_search", "")
     haystack = getattr(item, "search_text", "")
-    raw = f"{title} {haystack} {_display_id(item)} {getattr(item, 'id', '')}"
+    extras = " ".join(extra_search_terms(item))
+    raw = f"{title} {haystack} {extras} {_display_id(item)} {getattr(item, 'id', '')}"
     words = [normalise(word) for word in re.split(r"[\s,、/|]+", raw) if word.strip()]
     # Deduplicate while keeping the first (title) occurrence first.
     seen: set[str] = set()
@@ -269,6 +272,223 @@ def _list_result(items: Sequence[Any], query: str, page: int, page_size: int) ->
     )
 
 
+_CARD_RARITY_TOKENS: dict[str, int] = {
+    "1星": 1, "一星": 1, "1★": 1,
+    "2星": 2, "二星": 2, "两星": 2, "r": 2, "r卡": 2, "2★": 2,
+    "3星": 3, "三星": 3, "sr": 3, "sr卡": 3, "3★": 3,
+    "4星": 4, "四星": 4, "ssr": 4, "ssr卡": 4, "4★": 4,
+}
+
+_CARD_ATTR_ALIASES: dict[str, tuple[str, ...]] = {
+    "powerful": ("power", "powerful", "红", "紅", "火", "力量"),
+    "pure": ("pure", "绿", "綠", "风", "纯粹", "純粹"),
+    "cool": ("cool", "蓝", "藍", "冰", "冷静", "冷靜"),
+    "happy": ("happy", "橙", "黄", "黃", "光", "快乐", "快樂", "开心", "開心"),
+    "cute": ("cute", "粉", "甜美", "可爱", "可愛"),
+}
+
+_ATTR_TOKEN_TO_TERMS: dict[str, tuple[str, ...]] = {
+    alias: terms
+    for terms in _CARD_ATTR_ALIASES.values()
+    for alias in terms
+}
+
+_LIMITED_TOKENS: dict[str, tuple[str, ...]] = {
+    "限定": ("限定", "limited"),
+    "常驻": ("常驻", "常駐", "permanent"),
+    "常駐": ("常驻", "常駐", "permanent"),
+    "活动": ("活动", "活動", "event", "报酬", "報酬"),
+    "活動": ("活动", "活動", "event", "报酬", "報酬"),
+    "生日": ("生日", "birthday"),
+    "fes": ("fes", "梦幻祭", "夢幻祭"),
+}
+
+_SONG_DIFF_TOKENS: dict[str, str] = {
+    "ez": "easy", "easy": "easy",
+    "nm": "normal", "normal": "normal",
+    "hd": "hard", "hard": "hard",
+    "ex": "expert", "expert": "expert",
+}
+
+
+def _match_card_filters(
+    items: Sequence[Any], tokens: list[str]
+) -> tuple[list[Any], list[str]] | None:
+    rarities: set[int] = set()
+    attr_terms: set[str] = set()
+    limited_mode: str = ""
+    years: set[int] = set()
+    remaining: list[str] = []
+
+    for tok in tokens:
+        low = tok.lower()
+        if low in _CARD_RARITY_TOKENS:
+            rarities.add(_CARD_RARITY_TOKENS[low])
+            continue
+        if low in _ATTR_TOKEN_TO_TERMS:
+            attr_terms.update(_ATTR_TOKEN_TO_TERMS[low])
+            continue
+        if low in _LIMITED_TOKENS:
+            limited_mode = low
+            continue
+        ym = re.fullmatch(r"(20[123]\d)年?", low)
+        if ym:
+            years.add(int(ym.group(1)))
+            continue
+        remaining.append(tok)
+
+    if not (rarities or attr_terms or limited_mode or years):
+        return None
+
+    filtered: list[Any] = []
+    for item in items:
+        if rarities and getattr(item, "rarity", None) not in rarities:
+            continue
+        if attr_terms:
+            tlabel = normalise(str(getattr(item, "type_label", "") or ""))
+            hay = normalise(str(getattr(item, "search_text", "") or ""))
+            if not any(term in tlabel or term in hay for term in attr_terms):
+                continue
+        if years:
+            sdt = getattr(item, "start_dt", None)
+            if sdt is None or sdt.year not in years:
+                continue
+        if limited_mode:
+            hay = normalise(
+                f"{getattr(item, 'title_for_search', '')} {getattr(item, 'search_text', '')} "
+                f"{getattr(item, 'gacha_voice', '')}"
+            )
+            if limited_mode == "常驻" or limited_mode == "常駐":
+                if any(word in hay for word in ("限定", "limited", "生日", "birthday")):
+                    continue
+            else:
+                want_words = _LIMITED_TOKENS[limited_mode]
+                if not any(word in hay for word in want_words):
+                    continue
+        filtered.append(item)
+    return filtered, remaining
+
+
+def _match_song_filters(
+    items: Sequence[Any], tokens: list[str]
+) -> tuple[list[Any], list[str]] | None:
+    diff_key: str = ""
+    min_lv: float | None = None
+    max_lv: float | None = None
+    min_bpm: float | None = None
+    max_bpm: float | None = None
+    category_kw: str = ""
+    remaining: list[str] = []
+
+    for tok in tokens:
+        low = tok.lower()
+        if low in _SONG_DIFF_TOKENS:
+            diff_key = _SONG_DIFF_TOKENS[low]
+            continue
+        m_diff_lv = re.fullmatch(r"(ez|nm|hd|ex|easy|normal|hard|expert)(>=|<=|>|<|=)?(\d{1,2})(?:-(\d{1,2}))?", low)
+        if m_diff_lv:
+            diff_key = _SONG_DIFF_TOKENS[m_diff_lv.group(1)]
+            op = m_diff_lv.group(2) or ""
+            v1 = float(m_diff_lv.group(3))
+            v2 = m_diff_lv.group(4)
+            if v2:
+                lo, hi = min(v1, float(v2)), max(v1, float(v2))
+                min_lv = lo if min_lv is None else max(min_lv, lo)
+                max_lv = hi if max_lv is None else min(max_lv, hi)
+            elif op in {">=", ">"}:
+                bound = v1 + (0.1 if op == ">" else 0.0)
+                min_lv = bound if min_lv is None else max(min_lv, bound)
+            elif op in {"<=", "<"}:
+                bound = v1 - (0.1 if op == "<" else 0.0)
+                max_lv = bound if max_lv is None else min(max_lv, bound)
+            else:
+                min_lv = v1
+                max_lv = v1
+            continue
+        m_lv = re.fullmatch(r"(?:lv)?(>=|<=|>|<|=)(\d{1,2})|(?:lv)?(\d{1,2})-(\d{1,2})|lv(\d{1,2})", low)
+        if m_lv:
+            if m_lv.group(1):
+                op, val = m_lv.group(1), float(m_lv.group(2))
+                if op in {">=", ">"}:
+                    bound = val + (0.1 if op == ">" else 0.0)
+                    min_lv = bound if min_lv is None else max(min_lv, bound)
+                elif op in {"<=", "<"}:
+                    bound = val - (0.1 if op == "<" else 0.0)
+                    max_lv = bound if max_lv is None else min(max_lv, bound)
+                else:
+                    min_lv = val
+                    max_lv = val
+            elif m_lv.group(3):
+                lo, hi = min(float(m_lv.group(3)), float(m_lv.group(4))), max(float(m_lv.group(3)), float(m_lv.group(4)))
+                min_lv = lo if min_lv is None else max(min_lv, lo)
+                max_lv = hi if max_lv is None else min(max_lv, hi)
+            elif m_lv.group(5):
+                val = float(m_lv.group(5))
+                min_lv = val
+                max_lv = val
+            continue
+        m_bpm = re.fullmatch(r"bpm(>=|<=|>|<|=)?(\d{2,3})(?:-(\d{2,3}))?", low)
+        if m_bpm:
+            op = m_bpm.group(1) or ""
+            b1 = float(m_bpm.group(2))
+            b2 = m_bpm.group(3)
+            if b2:
+                min_bpm, max_bpm = min(b1, float(b2)), max(b1, float(b2))
+            elif op in {">=", ">"}:
+                min_bpm = b1 + (0.1 if op == ">" else 0.0)
+            elif op in {"<=", "<"}:
+                max_bpm = b1 - (0.1 if op == "<" else 0.0)
+            else:
+                min_bpm = b1 - 2.0
+                max_bpm = b1 + 2.0
+            continue
+        if low in {"原创", "原創", "original"}:
+            category_kw = "original"
+            continue
+        if low in {"翻唱", "cover"}:
+            category_kw = "cover"
+            continue
+        remaining.append(tok)
+
+    if not (diff_key or min_lv is not None or max_lv is not None or min_bpm is not None or max_bpm is not None or category_kw):
+        return None
+
+    filtered: list[Any] = []
+    for song in items:
+        if category_kw:
+            cats = " ".join(str(c) for c in (getattr(song, "categories", ()) or ())) + " " + str(getattr(song, "type_label", "") or "")
+            cats_low = cats.lower()
+            if category_kw == "original" and not any(k in cats_low for k in ("original", "原创", "原創")):
+                continue
+            if category_kw == "cover" and not any(k in cats_low for k in ("cover", "翻唱")):
+                continue
+        if min_bpm is not None or max_bpm is not None:
+            bpm_val = getattr(song, "bpm", None)
+            if not isinstance(bpm_val, (int, float)):
+                # Skip BPM filter match if BPM metadata absent on item
+                continue
+            if min_bpm is not None and float(bpm_val) < min_bpm:
+                continue
+            if max_bpm is not None and float(bpm_val) > max_bpm:
+                continue
+        if diff_key or min_lv is not None or max_lv is not None:
+            matched_diff = False
+            for d in getattr(song, "difficulties", ()) or ():
+                if diff_key and getattr(d, "key", "").lower() != diff_key:
+                    continue
+                lv = float(getattr(d, "level", 0) or 0)
+                if min_lv is not None and lv < min_lv:
+                    continue
+                if max_lv is not None and lv > max_lv:
+                    continue
+                matched_diff = True
+                break
+            if not matched_diff:
+                continue
+        filtered.append(song)
+    return filtered, remaining
+
+
 def resolve(
     items: Sequence[Any],
     raw_query: str,
@@ -330,6 +550,36 @@ def resolve(
         return _list_result(items, query, page, page_size)
 
     tokens = normalise(query).split()
+    if kind in {"card", "support"}:
+        filtered_res = _match_card_filters(items, tokens)
+    elif kind == "song":
+        filtered_res = _match_song_filters(items, tokens)
+    else:
+        filtered_res = None
+
+    if filtered_res is not None:
+        pool, remaining_tokens = filtered_res
+        if not remaining_tokens:
+            ordered = sorted(pool, key=lambda item: -int(getattr(item, "id", 0) or 0))
+            if len(ordered) == 1:
+                return Resolved(mode="detail", query=query, item=ordered[0], total=1, exact=False)
+            return _list_result(ordered, query, page, page_size)
+        if not pool:
+            return Resolved(mode="list", query=query)
+        rivals = _rival_vocabulary(pool)
+        rem_query = " ".join(remaining_tokens)
+        scored = []
+        for item in pool:
+            value = _score(item, rem_query, remaining_tokens, rivals)
+            if value > 0:
+                scored.append((value, item))
+        scored.sort(key=lambda pair: (-pair[0], -int(getattr(pair[1], "id", 0) or 0)))
+        if not scored:
+            return Resolved(mode="list", query=query)
+        if len(scored) == 1:
+            return Resolved(mode="detail", query=query, item=scored[0][1], total=1, exact=False)
+        return _list_result([item for _, item in scored], query, page, page_size)
+
     # Build the candidate vocabulary per resolve call so concurrent queries
     # never share or race on rival terms.
     rivals = _rival_vocabulary(items)

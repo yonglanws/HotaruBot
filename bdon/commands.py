@@ -65,9 +65,9 @@ EVENT_SELECTORS_HELP = (
 )
 
 _DECK_USAGE_TEXT = (
-    "用法：{prefix}组卡 <歌曲名或ID>\n"
+    "用法：{prefix}组卡 <歌曲名或ID | 挑战 | 综合力> [u1..uN] [条件]\n"
     "例：{prefix}组卡 迷星叫\n"
-    "默认主号、EX；有当期活动时按 PT，否则按得分。\n"
+    "默认主号（可用 u1..uN 指定槽位）、EX；有当期活动时按 PT，否则按得分。\n"
     "{prefix}组卡 挑战 · 本期挑战曲\n"
     "{prefix}组卡 综合力 · 综合力最高\n"
     "{prefix}组卡结果 · 查看本人最近任务\n"
@@ -287,14 +287,16 @@ COMMAND_SPECS: tuple[CommandSpec, ...] = (
         ),
         category="招募与模拟",
         label="模拟抽卡",
-        usage="{prefix}模拟抽卡 [卡池关键词 | #ID] [1|10]",
-        description="抽数会累计；发送「重置抽卡」清零。",
-        examples=("{prefix}模拟抽卡 10", "{prefix}十连"),
+        usage="{prefix}模拟抽卡 [卡池关键词 | #ID] [1|10|20|50|100|200]",
+        description="按游戏概率与十连保底规则模拟抽卡（支持 1/10/20/50/100/200 连）；抽数会累计，发送「重置抽卡」清零。",
+        examples=("{prefix}模拟抽卡 10", "{prefix}模拟抽卡 100", "{prefix}十连"),
         help_body=(
             "【模拟抽卡】按真实权重模拟招募\n"
-            "用法：{prefix}模拟抽卡 [卡池关键词 | #ID] [1|10]\n"
+            "用法：{prefix}模拟抽卡 [卡池关键词 | #ID] [1|10|20|50|100|200]\n"
+            "10 连及以上自动应用十连保底；50/100/200 连展示高光 SSR/Pick Up 汇总。\n"
             "抽数会累计；发送「重置抽卡」清零。\n"
             "例：{prefix}模拟抽卡 10\n"
+            "例：{prefix}模拟抽卡 100\n"
             "例：{prefix}十连"
         ),
         include_in_kind_maps=False,
@@ -331,13 +333,13 @@ COMMAND_SPECS: tuple[CommandSpec, ...] = (
         ),
         category="玩家资料",
         label="玩家资料",
-        usage="{prefix}查资料 [资料ID | u1..uN]",
-        description="不填参数时使用当前区服主号；多账号可用 u1 / u2 指定槽位。",
+        usage="{prefix}查资料 [资料ID | u1..uN | @群友]",
+        description="不填参数时使用当前区服主号；多账号可用 u1 / u2 指定槽位，群内可 @群友 查询其公开资料。",
         examples=("{prefix}查资料 21119987976", "{prefix}查资料 u2"),
         help_body=(
             "【查资料】玩家综合资料卡\n"
-            "用法：{prefix}查资料 [资料ID | u1..uN]\n"
-            "不填资料 ID 时使用已绑定的主号；多账号可用 u1 / u2 指定槽位。\n"
+            "用法：{prefix}查资料 [资料ID | u1..uN | @群友]\n"
+            "不填资料 ID 时使用已绑定的主号；多账号可用 u1 / u2 指定槽位，群内可 @群友 查询其公开资料（受对方隐私设置控制）。\n"
             "例：{prefix}查资料 21119987976\n"
             "例：{prefix}查资料 u2"
         ),
@@ -352,11 +354,11 @@ COMMAND_SPECS: tuple[CommandSpec, ...] = (
         aliases=("名片原圖", "资料卡图", "資料卡圖", "profilecard"),
         category="玩家资料",
         label="名片原图",
-        usage="{prefix}名片原图 [资料ID | u1..uN] [页码]",
+        usage="{prefix}名片原图 [资料ID | u1..uN | @群友] [页码]",
         examples=("{prefix}名片原图 21119987976 2", "{prefix}名片原图 u2 2"),
         help_body=(
             "【名片原图】玩家自制资料卡原图\n"
-            "用法：{prefix}名片原图 [资料ID | u1..uN] [页码]\n"
+            "用法：{prefix}名片原图 [资料ID | u1..uN | @群友] [页码]\n"
             "例：{prefix}名片原图 21119987976 2\n"
             "例：{prefix}名片原图 u2 2"
         ),
@@ -451,17 +453,64 @@ COMMAND_SPECS: tuple[CommandSpec, ...] = (
         aliases=("默認區服", "默认服务器", "默認伺服器", "设置区服", "設置區服", "default-region"),
         category="玩家资料",
         label="默认区服",
-        usage="{prefix}默认区服 [tw|jp|en|kr|清除]",
-        description="查看或设置不带区服前缀时的默认区服偏好（保存至云端）。",
-        examples=("{prefix}默认区服 jp", "{prefix}默认区服 清除"),
+        usage="{prefix}默认区服 [cn|tw|hk|jp|en|kr|清除]",
+        description="查看或设置不带区服前缀时的默认区服与字体偏好（cn/tw/hk 均指向繁中服，分别显示简体/繁体）。",
+        examples=("{prefix}默认区服 jp", "{prefix}默认区服 cn", "{prefix}默认区服 清除"),
         help_body=(
             "【默认区服】查看或设置个人默认区服\n"
-            "用法：{prefix}默认区服 [tw|jp|en|kr|清除]\n"
-            "不填参数查看当前设置；设置后未指定区服前缀的指令将优先使用该区服。\n"
+            "用法：{prefix}默认区服 [cn|tw|hk|jp|en|kr|清除]\n"
+            "不填参数查看当前设置；cn（台服简体）/ tw・hk（台服繁体）与其它区服会同时保存语言偏好。\n"
             "例：{prefix}默认区服 jp\n"
+            "例：{prefix}默认区服 cn\n"
             "例：{prefix}默认区服 清除"
         ),
         icon="◎",
+    ),
+    CommandSpec(
+        id="refresh_save",
+        kind="refresh_save",
+        primary="更新存档",
+        aliases=("更新存檔", "刷新存档", "刷新存檔", "同步存档", "同步存檔", "refresh-save"),
+        category="玩家资料",
+        label="更新存档",
+        usage="{prefix}更新存档 [u1..uN]",
+        description="私聊检查云端存档是否有新版本，如有变更立即同步最新快照并刷新缓存。",
+        examples=("{prefix}更新存档", "{prefix}更新存档 u2"),
+        help_body=(
+            "【更新存档】同步 MoeNotes 最新存档\n"
+            "用法：{prefix}更新存档 [u1..uN]\n"
+            "仅限私聊执行；检查当前或指定槽位是否有新上传的存档并立即重新导入。"
+        ),
+        requires_binding=True,
+        supports_multi_account=True,
+        icon="⇄",
+    ),
+    CommandSpec(
+        id="privacy",
+        kind="privacy",
+        primary="隐私设置",
+        aliases=(
+            "隱私設置", "隐私", "隱私", "privacy",
+            "隐藏id", "隱藏id", "显示id", "顯示id",
+            "隐藏资料", "隱藏資料", "显示资料", "顯示資料",
+            "隐藏sk", "隱藏sk", "显示sk", "顯示sk",
+            "隐藏排行", "隱藏排行", "显示排行", "顯示排行",
+            "隐藏全部", "隱藏全部", "显示全部", "顯示全部",
+        ),
+        category="玩家资料",
+        label="隐私设置",
+        usage="{prefix}隐私设置 | {prefix}隐藏id/显示id | {prefix}隐藏资料/显示资料 | {prefix}隐藏sk/显示sk",
+        description="管理资料 ID 打码与他人 @ 查询限制（隐藏资料/排行/全部，或恢复显示）。",
+        examples=("{prefix}隐私设置", "{prefix}隐藏id", "{prefix}隐藏资料", "{prefix}显示全部"),
+        help_body=(
+            "【隐私设置】个人隐私开关\n"
+            "用法：{prefix}隐私设置（查看当前状态）\n"
+            "开关指令：{prefix}隐藏id / {prefix}显示id · 资料卡上对资料 ID 打码\n"
+            "{prefix}隐藏资料 / {prefix}显示资料 · 禁止他人通过 @ 查询你的资料卡与名片\n"
+            "{prefix}隐藏sk / {prefix}显示sk（同 隐藏排行/显示排行）· 禁止他人 @ 查询你的激奏排行\n"
+            "{prefix}隐藏全部 / {prefix}显示全部 · 一键开启或关闭全部限制"
+        ),
+        icon="◉",
     ),
     CommandSpec(
         id="song_progress",
@@ -625,8 +674,8 @@ COMMAND_SPECS: tuple[CommandSpec, ...] = (
         aliases=("个人排行", "查我的排行", "my-ranking", "player-ranking", "个人激奏", "個人激奏", "我的激奏", "激奏个人排行"),
         category="榜线、公告与组卡",
         label="个人激奏排行",
-        usage="{prefix}查排行 [区服] [激奏] [我|uN|资料ID] [乐队名|bandId=N] [S赛季]",
-        description="查询激奏舞台个人排名及附近名次（可省略「激奏」直接写「查排行 我」或「个人排行」）。默认用当前区服主号；支持 uN 槽位、资料 ID、乐队名/bandId 和 S赛季。图片展示附近 11 名、头像、玩家等级、积分、分差与队伍信息。",
+        usage="{prefix}查排行 [区服] [激奏] [我|u1..uN|@群友|资料ID] [乐队名|bandId=N] [S赛季]",
+        description="查询激奏舞台个人排名及附近名次（可省略「激奏」直接写「查排行 我」或「个人排行」）。默认用当前区服主号；支持 u1..uN 槽位、@群友、资料 ID、乐队名/bandId 和 S赛季。",
         examples=(
             "{prefix}查排行",
             "{prefix}查排行 tw 激奏 我",
@@ -635,10 +684,10 @@ COMMAND_SPECS: tuple[CommandSpec, ...] = (
         ),
         help_body=(
             "【查排行】查询激奏舞台个人排行与附近名次\n"
-            "用法：{prefix}查排行 [区服] [激奏] [我|uN|资料ID] [乐队名|bandId=N] [S赛季]\n"
+            "用法：{prefix}查排行 [区服] [激奏] [我|u1..uN|@群友|资料ID] [乐队名|bandId=N] [S赛季]\n"
             "可省略「激奏」，直接发送「{prefix}查排行」「{prefix}查排行 我」或「{prefix}查排行 MyGO」。\n"
             "区服可写在指令后（tw/hk/cn/jp/kr/en）；不写时用指令前缀或默认区服。\n"
-            "目标支持：我（当前绑定主号）、u1..uN（绑定槽位）、或直接填写资料 ID。\n"
+            "目标支持：我（当前绑定主号）、u1..uN（绑定槽位）、@群友 或 直接填写资料 ID。\n"
             "乐队可写名称或 bandId=N；省略时优先按资料收藏成员所在乐队，无法确定时用 bandId=1。\n"
             "赛季可写 S2 / season=2；省略时按 MasterArenaSeason 选择当前赛季。\n"
             "仅使用 ournotes-cloud；展示个人名次、附近 11 名、头像、玩家 Rank、积分、分差与编队。\n"
@@ -647,6 +696,7 @@ COMMAND_SPECS: tuple[CommandSpec, ...] = (
             "例：{prefix}查排行 激奏 我 MyGO\n"
             "例：{prefix}查排行 tw 激奏 23209520068 bandId=1 S2"
         ),
+        supports_multi_account=True,
         icon="♯",
     ),
     CommandSpec(
@@ -767,6 +817,243 @@ COMMAND_SPECS: tuple[CommandSpec, ...] = (
             "用法：{prefix}组卡活动"
         ),
         icon="♪",
+    ),
+    CommandSpec(
+        id="effective_score",
+        kind="effective_score",
+        primary="实效",
+        aliases=("查实效", "曲目实效", "歌曲实效", "技能实效", "efficiency-calc"),
+        category="榜线、公告与组卡",
+        label="曲目实效",
+        usage="{prefix}实效 <歌曲名或ID> [EZ|NM|HD|EX] [技能增幅%]",
+        description="按 Our Notes 5 技能窗口实算非技能基础分、各槽技能权重与期望得分倍率 E[score]。",
+        examples=("{prefix}实效 迷星叫", "{prefix}实效 迷星叫 ex 100%"),
+        help_body=(
+            "【实效】Our Notes 曲目技能权重与期望倍率测算\n"
+            "用法：{prefix}实效 <歌曲名或ID> [EZ|NM|HD|EX] [技能增幅%]\n"
+            "基于谱面 5 个技能窗口实算非技能基础分 base、各技能窗占比及期望倍率 E[score] = P × (base + x̄ × W)。\n"
+            "例：{prefix}实效 迷星叫\n"
+            "例：{prefix}实效 迷星叫 ex 120%"
+        ),
+        icon="♯",
+    ),
+    # -- 玩家拓展、日程、社团与别名 ---------------------------------------------
+    CommandSpec(
+        id="card_box",
+        kind="card_box",
+        primary="查箱",
+        aliases=("查卡箱", "卡箱", "box", "我的卡牌", "未持有"),
+        category="玩家资料",
+        label="我的卡箱",
+        usage="{prefix}查箱 [u1..uN] [支援卡] [已持有|未持有|全部] [4星|属性|关键词]",
+        description="查看已同步存档的成员卡/支援卡持有与缺口（支持星级、属性、综合力排序与未持有筛选）。",
+        examples=("{prefix}查箱", "{prefix}查箱 未持有 4星", "{prefix}查箱 支援卡"),
+        help_body=(
+            "【查箱】个人卡牌持有与缺口图鉴\n"
+            "用法：{prefix}查箱 [u1..uN] [支援卡] [已持有|未持有|全部] [星级/属性/关键词]\n"
+            "需先私聊绑定 MoeNotes 存档；私聊或群内均可查看本人持有统计与缺卡图鉴。\n"
+            "例：{prefix}查箱\n"
+            "例：{prefix}查箱 未持有 4星"
+        ),
+        requires_binding=True,
+        supports_multi_account=True,
+        icon="▣",
+    ),
+    CommandSpec(
+        id="reward_mining",
+        kind="reward_mining",
+        primary="歌曲奖励",
+        aliases=("挖矿", "可挖星石", "剩余奖励", "打歌奖励", "未领奖励"),
+        category="玩家资料",
+        label="歌曲奖励",
+        usage="{prefix}歌曲奖励 [u1..uN] [EZ|NM|HD|EX]",
+        description="统计已绑账号在各曲目尚未拿满的 Clear / 连击 / 评级星石与道具奖励。",
+        examples=("{prefix}歌曲奖励", "{prefix}歌曲奖励 ex"),
+        help_body=(
+            "【歌曲奖励】未领曲目星石与评级奖励测算\n"
+            "用法：{prefix}歌曲奖励 [u1..uN] [EZ|NM|HD|EX]\n"
+            "对比个人存档打歌进度、最高分与谱面奖励档位，列出最值得补打的歌曲。\n"
+            "例：{prefix}歌曲奖励"
+        ),
+        requires_binding=True,
+        supports_multi_account=True,
+        icon="★",
+    ),
+    CommandSpec(
+        id="character_info",
+        kind="character_info",
+        primary="查角色",
+        aliases=("角色", "角色资料", "人物", "character"),
+        category="图鉴与日程",
+        label="角色档案",
+        usage="{prefix}查角色 <角色名或别名>",
+        description="查看角色生日、CV、担当、喜好、简介与已推出卡牌。",
+        examples=("{prefix}查角色 高松灯", "{prefix}查角色 tomori"),
+        help_body=(
+            "【查角色】角色档案与卡牌一览\n"
+            "用法：{prefix}查角色 <角色名、别名或ID>\n"
+            "展示角色 CV、生日、乐队担当、简介、本人存档角色等级及代表卡牌。"
+        ),
+        icon="◉",
+    ),
+    CommandSpec(
+        id="birthday",
+        kind="birthday",
+        primary="生日",
+        aliases=("查生日", "角色生日", "近期生日", "birthday"),
+        category="图鉴与日程",
+        label="生日日历",
+        usage="{prefix}生日",
+        description="查看即将到来的角色生日倒计时与全年日历。",
+        examples=("{prefix}生日",),
+        help_body=(
+            "【生日】角色生日倒计时\n"
+            "用法：{prefix}生日\n"
+            "按区服当前日期排序列出即将过生日的角色与日期。"
+        ),
+        icon="☆",
+    ),
+    CommandSpec(
+        id="schedule",
+        kind="schedule",
+        primary="近期日程",
+        aliases=("日程", "活动日历", "未来活动", "schedule"),
+        category="图鉴与日程",
+        label="近期日程",
+        usage="{prefix}近期日程",
+        description="总览当前与即将开启的活动、招募卡池及近期角色生日。",
+        examples=("{prefix}近期日程",),
+        help_body=(
+            "【近期日程】活动、卡池与生日日程\n"
+            "用法：{prefix}近期日程\n"
+            "汇总进行中及待开启的活动、招募卡池和近期角色生日。"
+        ),
+        icon="≡",
+    ),
+    CommandSpec(
+        id="band_items",
+        kind="band_items",
+        primary="乐队道具",
+        aliases=("樂隊道具", "乐器道具", "区域道具", "band-items"),
+        category="图鉴与日程",
+        label="乐队道具",
+        usage="{prefix}乐队道具 [乐队或道具关键词]",
+        description="查看各乐队专用道具的满级与技能效果加成范围。",
+        examples=("{prefix}乐队道具", "{prefix}乐队道具 MyGO"),
+        help_body=(
+            "【乐队道具】乐队加成道具图鉴\n"
+            "用法：{prefix}乐队道具 [关键词]\n"
+            "展示道具所属乐队、最高等级与效果范围。"
+        ),
+        icon="♪",
+    ),
+    CommandSpec(
+        id="exchange",
+        kind="exchange",
+        primary="兑换所",
+        aliases=("兌換所", "查道具", "道具", "商店", "exchange", "items"),
+        category="图鉴与日程",
+        label="兑换所与道具",
+        usage="{prefix}兑换所 [商店或道具关键词]",
+        description="查看兑换商店商品、兑换货币与限购次数，或检索游戏道具。",
+        examples=("{prefix}兑换所", "{prefix}查道具 练习券"),
+        help_body=(
+            "【兑换所】商店目录与道具检索\n"
+            "用法：{prefix}兑换所 [商店或道具关键词]\n"
+            "「查道具 <关键词>」可同时检索道具说明与相关兑换商品。"
+        ),
+        icon="▤",
+    ),
+    CommandSpec(
+        id="degree",
+        kind="degree",
+        primary="查称号",
+        aliases=("稱號", "称号", "头衔", "頭銜", "degree"),
+        category="图鉴与日程",
+        label="称号图鉴",
+        usage="{prefix}查称号 [关键词或角色]",
+        description="检索游戏内称号与对应角色解锁条件。",
+        examples=("{prefix}查称号 高松灯",),
+        help_body=(
+            "【查称号】称号列表与检索\n"
+            "用法：{prefix}查称号 [关键词或角色]\n"
+            "列出匹配称号及关联角色、获取说明。"
+        ),
+        icon="★",
+    ),
+    CommandSpec(
+        id="song_efficiency",
+        kind="song_efficiency",
+        primary="歌曲排行",
+        aliases=("曲目排行", "歌曲效率", "效率排行", "曲目效率", "chart-ranking"),
+        category="榜线、公告与组卡",
+        label="曲目效率榜",
+        usage="{prefix}歌曲排行 [自由|激奏] [效率|得分|PT|短曲] [EZ|NM|HD|EX] [lv>=27|26-28]",
+        description="基于 MoeNotes 谱面计算公式排序全曲效率、期望得分倍率与活动 PT 收益。",
+        examples=("{prefix}歌曲排行", "{prefix}歌曲排行 激奏 ex>=27", "{prefix}歌曲排行 短曲"),
+        help_body=(
+            "【歌曲排行】谱面得分与效率排行榜\n"
+            "用法：{prefix}歌曲排行 [自由|激奏] [效率|得分|PT|短曲] [难度/等级筛选]\n"
+            "使用 MoeNotes 公开谱面系数计算 E[score] 与单位时间效率，自动缓存 6 小时。"
+        ),
+        icon="♬",
+    ),
+    CommandSpec(
+        id="circle",
+        kind="circle",
+        primary="查社团",
+        aliases=("查社團", "社团", "社團", "查公会", "公会", "circle", "club"),
+        category="榜线、公告与组卡",
+        label="社团查询",
+        usage="{prefix}查社团 <社团ID或名称关键词>",
+        description="查询社团详情、排名、成员周贡献或按名称搜索社团。",
+        examples=("{prefix}查社团 1001", "{prefix}查社团 MyGO"),
+        help_body=(
+            "【查社团】社团检索与详情面板\n"
+            "用法：{prefix}查社团 <社团ID 或 社团名称>\n"
+            "输入数字 ID 查看社团成员与周贡献排行；输入名称搜索社团列表。"
+        ),
+        icon="●",
+    ),
+    CommandSpec(
+        id="arena_deck_trend",
+        kind="arena_deck_trend",
+        primary="激奏配队",
+        aliases=("激奏配隊", "配队趋势", "配隊趨勢", "热门配队", "arena-deck-trend"),
+        category="榜线、公告与组卡",
+        label="激奏配队趋势",
+        usage="{prefix}激奏配队 <歌曲名或ID> [S赛季]",
+        description="查询当期或指定激奏赛季某首歌曲的热门队长、成员卡与支援卡趋势。",
+        examples=("{prefix}激奏配队 迷星叫", "{prefix}激奏配队 迷星叫 S2"),
+        help_body=(
+            "【激奏配队】激奏舞台单曲热门构筑\n"
+            "用法：{prefix}激奏配队 <歌曲名或ID> [S赛季]\n"
+            "统计公开激奏舞台高分玩家的队长、成员与支援卡选用趋势。"
+        ),
+        icon="❖",
+    ),
+    CommandSpec(
+        id="aliases",
+        kind="aliases",
+        primary="歌曲别名",
+        aliases=(
+            "查歌曲别名", "曲名别名", "角色别名", "查角色别名",
+            "添加歌曲别名", "添加角色别名", "删除歌曲别名", "删除角色别名",
+            "待审核别名", "同意别名", "通过别名", "拒绝别名",
+        ),
+        category="图鉴与日程",
+        label="别名管理",
+        usage="{prefix}歌曲别名 <歌> | 添加歌曲别名 <歌> <别名> | 角色别名 <角色>",
+        description="查看或投稿歌曲/角色常用别名；普通成员投稿进入待审核队列，管理员可直接生效或审核。",
+        examples=("{prefix}角色别名 高松灯", "{prefix}添加歌曲别名 迷星叫 迷星", "{prefix}待审核别名"),
+        help_body=(
+            "【别名管理】歌曲与角色搜索别名\n"
+            "用法：\n"
+            "· {prefix}歌曲别名 <歌曲> / {prefix}角色别名 <角色> · 查看已有别名\n"
+            "· {prefix}添加歌曲别名 <歌曲> <别名> / {prefix}添加角色别名 <角色> <别名> · 投稿别名（管理员直接生效）\n"
+            "· 管理员审核：{prefix}待审核别名 · {prefix}同意别名 <编号> · {prefix}拒绝别名 <编号> · {prefix}删除歌曲别名/删除角色别名"
+        ),
+        icon="※",
     ),
     CommandSpec(
         id="deck_guide",

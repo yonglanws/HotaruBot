@@ -143,10 +143,22 @@
     </div>
     {% endif %}
 
+    {% if live_rates and live_rates.pickup_rates %}
+    {{ section_title('实时公示概率', '来自官方概率接口') }}
+    <div class="gacha-panel" style="margin-bottom:14px">
+      {% for pr in live_rates.pickup_rates %}
+      <div class="gimmick-row">
+        <span class="gimmick-name">{{ pr.title }}</span>
+        <span class="gimmick-rates">{{ pr.percent }}</span>
+      </div>
+      {% endfor %}
+    </div>
+    {% endif %}
+
     <div class="sim-panel">
       <div class="sim-title">模拟抽卡</div>
       <div class="sim-line"><b>{{ region_prefix }}模拟抽卡 {{ gacha.id }}</b> 单抽</div>
-      {% if gacha.has_ten_option %}<div class="sim-line"><b>{{ region_prefix }}模拟抽卡 {{ gacha.id }} 10</b> 十连</div>{% endif %}
+      {% if gacha.has_ten_option %}<div class="sim-line"><b>{{ region_prefix }}模拟抽卡 {{ gacha.id }} 10 / 50 / 100 / 200</b> 十连 / 百连</div>{% endif %}
       <div class="sim-line"><b>{{ region_prefix }}重置抽卡 {{ gacha.id }}</b> 清零抽数</div>
       <div class="sim-note">{% if gacha.guarantee_label %}十连抽：{{ gacha.guarantee_label }}；{% endif %}概率与游戏内公示一致，结果仅供娱乐。</div>
     </div>

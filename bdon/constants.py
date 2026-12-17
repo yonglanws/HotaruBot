@@ -359,6 +359,15 @@ OPTIONAL_TABLES: tuple[str, ...] = (
     "MasterMissionLiveStage",
     # Current season selector for the public Gekisou leaderboard.
     "MasterArenaSeason",
+    # Band items, titles (degrees), backgrounds, exchange catalog & ANVO.
+    "MasterBandItem",
+    "MasterBandItemLevel",
+    "MasterBandItemSkillEffect",
+    "MasterDegree",
+    "MasterBackground",
+    "MasterExchangeCategory",
+    "MasterExchangeProduct",
+    "MasterLiveMusicAnotherVocal",
 )
 
 ALL_TABLES: tuple[str, ...] = REQUIRED_TABLES + OPTIONAL_TABLES

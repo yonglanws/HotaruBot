@@ -6,11 +6,11 @@
 <header class="page-head">
   <div class="head-main">
     <h1 class="page-title">{{ gacha.name }}</h1>
-    <div class="page-sub">{{ '十连' if count >= 10 else '单抽' }}模拟 · 第 {{ stats.pulls - count + 1 }} – {{ stats.pulls }} 抽 · 本次 {{ count }} 抽</div>
+    <div class="page-sub">{{ '批量' if count > 20 else ('十连' if count >= 10 else '单抽') }}模拟 · 第 {{ stats.pulls - count + 1 }} – {{ stats.pulls }} 抽 · 本次 {{ count }} 抽</div>
   </div>
   <div class="page-side">
     <div class="count-block"><b>{{ stats.pulls }}</b><span>累计抽数</span></div>
-    <div class="page-hint">{% if gacha.has_ten_option %}<b>{{ region_prefix }}模拟抽卡 {{ gacha.id }} 10</b> 再来十连 · {% endif %}<b>{{ region_prefix }}重置抽卡 {{ gacha.id }}</b> 清零</div>
+    <div class="page-hint">{% if gacha.has_ten_option %}<b>{{ region_prefix }}模拟抽卡 {{ gacha.id }} 10 / 50 / 100 / 200</b> · {% endif %}<b>{{ region_prefix }}重置抽卡 {{ gacha.id }}</b> 清零</div>
   </div>
 </header>
 
@@ -81,8 +81,20 @@
     </div>
   </div>
 {% else %}
+  {% if batch_summary %}
+  <div class="result-strip" style="margin-top:4px;margin-bottom:14px">
+    <div class="result-stat"><span>本次抽数</span><b>{{ count }}</b><small>批量模拟</small></div>
+    <div class="result-stat"><span>本次 SSR</span><b>{{ batch_summary.batch_ssr }}</b><small>{{ ((batch_summary.batch_ssr / count * 100) | round(2)) }}%</small></div>
+    <div class="result-stat"><span>本次 SR</span><b>{{ batch_summary.batch_sr }}</b><small>{{ ((batch_summary.batch_sr / count * 100) | round(2)) }}%</small></div>
+    <div class="result-stat"><span>本次 R</span><b>{{ batch_summary.batch_r }}</b><small>{{ ((batch_summary.batch_r / count * 100) | round(2)) }}%</small></div>
+    <div class="result-stat"><span>本次 Pick Up</span><b>{{ batch_summary.batch_pickup }}</b><small>已命中</small></div>
+  </div>
+  {% if count > 20 %}
+  <div class="rate-note" style="margin-top:0;margin-bottom:10px;border-top:0;padding-top:0">批量模式：下方展示本次 SSR / Pick Up 高光结果{% if batch_summary.highlight_overflow %}（共命中较多，仅展示前 {{ display_results|length }} 张）{% endif %}。</div>
+  {% endif %}
+  {% endif %}
   <div class="draw-grid">
-    {% for result in results %}
+    {% for result in (display_results if display_results is defined else results) %}
     <article class="draw-card{% if result.pickup %} is-pickup{% endif %}" style="--rarity:{{ result.rarity_color }}">
       <div class="draw-cover">
         {% set draw_kind = 'support' if result.kind == 'support' else ('card' if result.kind != 'item' else '') %}

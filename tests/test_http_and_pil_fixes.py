@@ -428,3 +428,64 @@ def test_detail_render_misses_immediately_after_masterdata_promotion(tmp_path, m
             await plugin.terminate()
 
     asyncio.run(scenario())
+
+
+def test_prefer_delivery_image_and_prefer_direct_render(tmp_path: Path) -> None:
+    from astrbot_plugin_bdon.bdon.render import AstrBotRenderService, RenderError, RenderService
+
+    plugin = plugin_main.BdonPlugin(
+        None,
+        {"auto_sync": False, "render_endpoint": "http://127.0.0.1:8999", "prefer_direct_render": True},
+    )
+    assert isinstance(plugin.renderer.service, AstrBotRenderService)
+    assert plugin.renderer.service.prefer_direct is True
+
+    opaque_webp = tmp_path / "opaque.webp"
+    with PILImage.new("RGB", (32, 32), (10, 120, 200)) as img:
+        img.save(opaque_webp, "WEBP")
+
+    alpha_webp = tmp_path / "stamp.webp"
+    with PILImage.new("RGBA", (32, 32), (10, 120, 200, 0)) as img:
+        img.save(alpha_webp, "WEBP")
+
+    async def scenario() -> None:
+        try:
+            jpg_path = await plugin._prefer_delivery_image(opaque_webp, allow_jpeg=True)
+            assert jpg_path.suffix == ".jpg"
+            assert jpg_path.is_file()
+            assert not opaque_webp.exists()
+
+            png_path = await plugin._prefer_delivery_image(alpha_webp, allow_jpeg=True)
+            assert png_path.suffix == ".png"
+            assert png_path.is_file()
+
+            calls: list[str] = []
+            direct_file = tmp_path / "direct.jpg"
+            with PILImage.new("RGB", (8, 8), (1, 2, 3)) as img:
+                img.save(direct_file, "JPEG")
+
+            async def fake_direct_render(html, **kwargs):
+                calls.append("direct")
+                if "boom" in html:
+                    raise RenderError("boom")
+                return direct_file
+
+            async def fake_builtin(html, data, **kwargs):
+                calls.append("builtin")
+                return str(direct_file)
+
+            fallback = RenderService("http://127.0.0.1:8999", tmp_path / "out")
+            fallback.render = fake_direct_render  # type: ignore[method-assign]
+            svc = AstrBotRenderService(fake_builtin, fallback=fallback, prefer_direct=True)
+            res = await svc.render("<p>ok</p>", image_type="jpeg")
+            assert res == direct_file
+            assert calls == ["direct"]
+
+            calls.clear()
+            res2 = await svc.render("<p>boom</p>", image_type="jpeg")
+            assert str(res2) == str(direct_file)
+            assert calls == ["direct", "builtin"]
+        finally:
+            await plugin.terminate()
+
+    asyncio.run(scenario())

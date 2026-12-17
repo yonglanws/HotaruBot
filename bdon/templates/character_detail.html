@@ -1,0 +1,63 @@
+{% extends "base.html" %}
+{% from "_macros.html" import img, card_thumb, section_title %}
+{% block styles %}
+  .ch-hero{display:grid;grid-template-columns:160px minmax(0,1fr);gap:20px;align-items:center;background:var(--surface);border:1px solid var(--outline);border-left:6px solid var(--accent);border-radius:var(--radius-xl);padding:20px 24px;box-shadow:var(--shadow)}
+  .ch-face{width:144px;height:144px;border-radius:var(--radius-lg);overflow:hidden;border:2px solid var(--outline);background:var(--surface-2)}
+  .ch-face img{width:100%;height:100%;object-fit:cover;display:block}
+  .ch-name{font-size:36px;font-weight:700;line-height:1.2;margin:0}
+  .ch-copy{font-size:18px;color:var(--primary-deep);font-weight:600;margin-top:6px}
+  .ch-chips{display:flex;flex-wrap:wrap;gap:8px;margin-top:10px}
+  .facts-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;margin-top:14px}
+  .fact-card{background:var(--surface);border:1px solid var(--outline);border-radius:var(--radius-md);padding:11px 15px;box-shadow:var(--shadow-soft)}
+  .fact-k{font-size:14.5px;color:var(--faint)}
+  .fact-v{font-size:18px;font-weight:600;color:var(--text);margin-top:2px}
+  .bio-card{margin-top:14px;background:var(--surface);border:1px solid var(--outline);border-radius:var(--radius-lg);padding:15px 18px;font-size:17px;line-height:1.75;color:var(--muted)}
+  .ch-cards{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px}
+  .ch-card{background:var(--surface);border:1px solid var(--outline);border-radius:var(--radius-md);overflow:hidden;box-shadow:var(--shadow-soft)}
+  .ch-card-title{padding:8px 10px;font-size:15.5px;font-weight:600;line-height:1.35;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+{% endblock %}
+{% block content %}
+{% set char = detail.char %}
+<section class="ch-hero" style="--accent:{{ char.color or '#0072C2' }}">
+  <div class="ch-face">{{ img(char.face_url, char.face_fallback, char.name, '') }}</div>
+  <div>
+    <h1 class="ch-name">{{ char.name }}</h1>
+    {% if char.catch_copy %}<div class="ch-copy">{{ char.catch_copy }}</div>{% endif %}
+    <div class="ch-chips">
+      <span class="chip mono">#{{ char.id }}</span>
+      {% if char.band_name %}<span class="chip">{{ char.band_name }}</span>{% endif %}
+      {% if detail.birthday_label %}<span class="chip">生日 {{ detail.birthday_label }}</span>{% endif %}
+      {% if detail.save_rank %}<span class="chip is-primary">存档 Rank {{ detail.save_rank }}</span>{% endif %}
+    </div>
+  </div>
+</section>
+
+{% if detail.facts %}
+<div class="facts-grid">
+  {% for k, v in detail.facts %}
+  <div class="fact-card"><div class="fact-k">{{ k }}</div><div class="fact-v">{{ v }}</div></div>
+  {% endfor %}
+</div>
+{% endif %}
+
+{% if char.bio %}
+<div class="bio-card">{{ char.bio }}</div>
+{% endif %}
+
+{% if detail.aliases %}
+<div class="bio-card" style="padding:11px 16px;font-size:15.5px"><b>搜索别名</b>：{{ detail.aliases | join(' · ') }}</div>
+{% endif %}
+
+{% if detail.cards %}
+{{ section_title('代表成员卡', '共 ' ~ detail.card_count ~ ' 张') }}
+<div class="ch-cards">
+  {% for card in detail.cards %}
+  <article class="ch-card">
+    {% set frame = resolve_frame_icon('card', 'square', frame=card.frame_icon|default(''), rarity=card.rarity, rarity_label=card.rarity_label, rarity_icon_uri=card.rarity_icon) %}
+    {{ card_thumb(src=card.thumb_url|default(card.art_url|default('')), fb=card.thumb_fallback|default(''), alt=card.title, aspect='square', frame=frame, attr=card.type_icon|default(''), art_top=true) }}
+    <div class="ch-card-title">#{{ card.display_id }} {{ card.title }}</div>
+  </article>
+  {% endfor %}
+</div>
+{% endif %}
+{% endblock %}

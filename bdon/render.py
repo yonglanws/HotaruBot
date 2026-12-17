@@ -524,14 +524,21 @@ def _webp_or_original(data: bytes, quality: int) -> tuple[bytes, str]:
     try:
         with Image.open(io.BytesIO(data)) as image:
             image.load()
-            with io.BytesIO() as output:
-                try:
-                    image.save(output, "WEBP", quality=quality)
-                except (OSError, KeyError, ValueError):
-                    # Missing codec, unsupported size/mode, etc. Keep the
-                    # original screen capture (including its actual format).
-                    return data, content_type
-                return output.getvalue(), "image/webp"
+            try:
+                with io.BytesIO() as fast_out:
+                    image.save(fast_out, "WEBP", quality=quality, method=1)
+                    return fast_out.getvalue(), "image/webp"
+            except TypeError:
+                with io.BytesIO() as output:
+                    try:
+                        image.save(output, "WEBP", quality=quality)
+                    except (OSError, KeyError, ValueError):
+                        return data, content_type
+                    return output.getvalue(), "image/webp"
+            except (OSError, KeyError, ValueError):
+                # Missing codec, unsupported size/mode, etc. Keep the
+                # original screen capture (including its actual format).
+                return data, content_type
     except (OSError, Image.DecompressionBombError) as exc:
         raise RenderError("渲染服务返回的图片无法解码") from exc
 
@@ -772,12 +779,14 @@ class AstrBotRenderService:
         scale: str = "high",
         *,
         output_dir: Path | None = None,
+        prefer_direct: bool = False,
     ) -> None:
         self.render_func = render_func
         self.fallback = fallback
         self.timeout = max(15, int(timeout))
         self.scale = scale if scale in {"normal", "high", "ultra"} else "high"
         self.output_dir = output_dir
+        self.prefer_direct = bool(prefer_direct)
 
     def _finish_webp(
         self, result: str | Path, quality: int, *, private: bool = False
@@ -863,6 +872,29 @@ class AstrBotRenderService:
         requested = str(scale or self.scale).lower()
         if requested not in {"normal", "high", "ultra"}:
             requested = "high"
+        direct_attempted = False
+        if self.prefer_direct and self.fallback is not None:
+            direct_attempted = True
+            direct_kwargs: dict[str, Any] = {
+                "width": width,
+                "image_type": image_type,
+                "quality": quality,
+                "scale": requested,
+            }
+            if private:
+                direct_kwargs["private"] = True
+            try:
+                direct_result = await self.fallback.render(html, **direct_kwargs)
+                if direct_result:
+                    return direct_result
+            except Exception as exc:  # noqa: BLE001 - fall back to built-in html_render
+                if self.render_func is None:
+                    raise
+                last_error = exc
+                logger.warning(
+                    "[bdon] direct t2i render failed, falling back to AstrBot html_render: %s",
+                    exc,
+                )
         if self.render_func is None:
             if self.fallback is None:
                 raise RenderError(
@@ -938,7 +970,7 @@ class AstrBotRenderService:
                 return result
             last_error = RenderError("AstrBot 内置生图没有返回图片")
 
-        if self.fallback is not None:
+        if self.fallback is not None and not direct_attempted:
             # Keep the requested scale: the fallback used to pin "normal", so a
             # page could change resolution just because the primary backend
             # failed (R-09).

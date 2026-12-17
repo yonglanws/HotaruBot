@@ -166,6 +166,7 @@ def _format_binding_lines(
     *,
     show_slot_hint: bool = False,
     save_states: dict[int, str] | None = None,
+    save_times: dict[int, str] | None = None,
 ) -> list[str]:
     grouped: dict[str, list[dict[str, Any]]] = {}
     for row in rows:
@@ -186,7 +187,14 @@ def _format_binding_lines(
             state = _save_state_label(
                 save_states.get(bid) if isinstance(save_states, dict) and isinstance(bid, int) else None
             )
+            time_text = (
+                str(save_times.get(bid) or "").strip()
+                if isinstance(save_times, dict) and isinstance(bid, int)
+                else ""
+            )
             state_part = f" · {state}" if state else ""
+            if time_text:
+                state_part = f"{state_part}（{time_text}）" if state_part else f" · {time_text}"
             lines.append(
                 f"u{idx} [{REGIONS[reg].label}({reg})] {row.get('profileId', '?')}{name_part}{mark}{state_part}"
             )
@@ -196,8 +204,12 @@ def _format_binding_md_lines(
     rows: list[dict[str, Any]],
     *,
     save_states: dict[int, str] | None = None,
+    save_times: dict[int, str] | None = None,
 ) -> list[str]:
-    return [escape_markdown(line) for line in _format_binding_lines(rows, save_states=save_states)]
+    return [
+        escape_markdown(line)
+        for line in _format_binding_lines(rows, save_states=save_states, save_times=save_times)
+    ]
 
 def _first_switchable_slot(
     rows: list[dict[str, Any]],
@@ -286,6 +298,7 @@ def build_bind_status_prompt(
     has_cloud: bool = True,
     notice: str = "",
     save_states: dict[int, str] | None = None,
+    save_times: dict[int, str] | None = None,
     save_notice: str = "",
 ) -> RichPrompt:
     """已绑定用户的账号列表（Haruki 风格一行一个账号）。"""
@@ -308,7 +321,7 @@ def build_bind_status_prompt(
             buttons=buttons,
         )
 
-    lines = _format_binding_lines(rows, save_states=save_states)
+    lines = _format_binding_lines(rows, save_states=save_states, save_times=save_times)
     plain_lines = [f"已绑定的游戏账号（默认区服：{pref}）：", *lines]
     save_hint = _save_state_hint(save_states, prefix)
     if save_hint:
@@ -362,9 +375,14 @@ def build_bind_status_prompt(
         row_save = (
             QQButton("查歌曲进度", "command", f"/{prefix}查歌曲进度", enter=True, style=0, button_id="bdon_song_progress"),
             QQButton("组卡", "command", f"/{prefix}组卡", enter=True, style=0, button_id="bdon_deck"),
+            QQButton("更新存档", "command", f"/{prefix}更新存档", enter=True, style=0, button_id="bdon_refresh_save"),
         )
         rows_list.append(row_save)
         all_buttons.extend(row_save)
+    elif has_cloud and is_private:
+        btn_refresh = QQButton("更新存档", "command", f"/{prefix}更新存档", enter=True, style=0, button_id="bdon_refresh_save")
+        rows_list.append((btn_refresh,))
+        all_buttons.append(btn_refresh)
     return RichPrompt(
         plain_text=plain,
         markdown_text=escape_markdown(plain),
@@ -618,8 +636,17 @@ def build_unbind_prompt(
                     button_id=f"bdon_unbind_{reg}_{idx}",
                 )
             )
-    if not buttons:
-        buttons.append(QQButton("绑定列表", "command", "/绑定列表", enter=True, style=1, button_id="bdon_list_bindings"))
+    if len(rows) > 1 or not buttons:
+        buttons.append(
+            QQButton(
+                "解绑全部",
+                "command",
+                f"/{ex_prefix}解绑存档 全部",
+                enter=False,
+                style=0,
+                button_id="bdon_unbind_all",
+            )
+        )
     return RichPrompt(
         plain_text=plain,
         markdown_text=escape_markdown(plain),

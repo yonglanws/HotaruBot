@@ -35,7 +35,13 @@
     "description": "可选：直连 t2i 回退地址",
     "type": "string",
     "default": "",
-    "hint": "默认使用 AstrBot 自带的 html_render（读取 AstrBot 配置中的 t2i_endpoint）。只有内置接口失败时才使用这里填写的地址；可填 http://192.168.31.54:8999 或 http://192.168.31.54:8999/text2img，留空表示不回退。"
+    "hint": "默认使用 AstrBot 自带的 html_render（读取 AstrBot 配置中的 t2i_endpoint）。填写直连地址并启用下方 prefer_direct_render 时可直连复用长连接并跳过重复转写，失败时再回退内置渲染；可填 http://192.168.31.54:8999，留空表示不启用。"
+  },
+  "prefer_direct_render": {
+    "description": "填写直连 t2i 地址时优先直连渲染（大幅提速）",
+    "type": "bool",
+    "default": true,
+    "hint": "开启且填有 render_endpoint 时优先复用插件内置连接池直连渲染服务，跳过 AstrBot html_render 每次建连与临时文件二次落盘；直连失败时自动回退内置 html_render。"
   },
   "render_timeout": {
     "description": "单张图片渲染超时（秒）",

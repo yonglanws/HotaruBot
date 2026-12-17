@@ -1,0 +1,64 @@
+{% extends "base.html" %}
+{% from "_macros.html" import section_title, empty_state %}
+{% block styles %}
+  .cl-stats{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;margin:0 0 14px}
+  .cl-stat{background:var(--surface);border:1px solid var(--outline);border-radius:var(--radius-md);padding:11px 15px;box-shadow:var(--shadow-soft)}
+  .cl-stat span{display:block;font-size:14.5px;color:var(--muted)}
+  .cl-stat b{font-size:23px;font-weight:700;color:var(--primary);font-variant-numeric:tabular-nums}
+  .cl-desc{background:var(--surface);border:1px solid var(--outline);border-radius:var(--radius-lg);padding:12px 16px;font-size:16.5px;color:var(--muted);margin-bottom:14px}
+  .cl-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:9px}
+  .cl-row{display:flex;align-items:center;justify-content:space-between;gap:10px;background:var(--surface);border:1px solid var(--outline);border-radius:var(--radius-md);padding:10px 14px}
+  .cl-role{padding:2px 8px;border-radius:6px;background:var(--surface-2);font-size:13.5px;font-weight:600;color:var(--muted);margin-right:6px}
+  .cl-role.is-leader{background:var(--primary-soft);color:var(--primary-deep)}
+  .cl-pts{font-size:15.5px;font-weight:600;color:var(--text);font-variant-numeric:tabular-nums;white-space:nowrap}
+{% endblock %}
+{% block content %}
+{% if club.is_search %}
+<header class="page-head">
+  <div class="head-main">
+    <h1 class="page-title">社团搜索 · {{ club.query }}</h1>
+    <div class="page-sub">找到 {{ club.total }} 个社团</div>
+  </div>
+</header>
+{% if club.results %}
+<div class="cl-grid">
+  {% for r in club.results %}
+  <article class="cl-row">
+    <div>
+      <div style="font-size:18px;font-weight:700">#{{ r.id }} {{ r.name }}</div>
+      <div style="font-size:14.5px;color:var(--muted)">{{ r.member_count }} 人 · {{ r.join_rule }}{% if r.leader_name %} · 社长 {{ r.leader_name }}{% endif %}</div>
+    </div>
+    <div class="cl-pts">周 {{ r.weekly_point | num }}</div>
+  </article>
+  {% endfor %}
+</div>
+{% else %}
+{{ empty_state('未找到匹配社团', '') }}
+{% endif %}
+{% else %}
+<header class="page-head">
+  <div class="head-main">
+    <h1 class="page-title">{{ club.name }}</h1>
+    <div class="page-sub">社团 #{{ club.id }} · {{ club.play_style }} · {{ club.join_rule }}{% if club.last_login_label %} · 社长最近活跃 {{ club.last_login_label }}{% endif %}</div>
+  </div>
+</header>
+<div class="cl-stats">
+  <div class="cl-stat"><span>社团排名</span><b>#{{ club.ranking or club.current_rank or '-' }}</b></div>
+  <div class="cl-stat"><span>成员数</span><b>{{ club.member_count }}</b></div>
+  <div class="cl-stat"><span>本周贡献</span><b>{{ club.weekly_point | num }}</b></div>
+  <div class="cl-stat"><span>累计贡献</span><b>{{ club.total_point | num }}</b></div>
+</div>
+{% if club.description %}<div class="cl-desc">{{ club.description }}</div>{% endif %}
+{% if club.members %}
+{{ section_title('社团成员', '按本周贡献排序') }}
+<div class="cl-grid">
+  {% for m in club.members %}
+  <div class="cl-row">
+    <div><span class="cl-role{% if m.is_leader %} is-leader{% endif %}">{{ m.role }}</span><b>{{ m.name }}</b></div>
+    <div class="cl-pts">周 {{ m.weekly_point | num }}</div>
+  </div>
+  {% endfor %}
+</div>
+{% endif %}
+{% endif %}
+{% endblock %}

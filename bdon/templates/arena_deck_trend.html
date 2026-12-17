@@ -1,0 +1,53 @@
+{% extends "base.html" %}
+{% from "_macros.html" import card_thumb, picture, section_title, empty_state %}
+{% block styles %}
+  .tr-hero{display:flex;align-items:center;gap:14px;background:var(--surface);border:1px solid var(--outline);border-radius:var(--radius-lg);padding:14px 18px;box-shadow:var(--shadow-soft);margin-bottom:10px}
+  .tr-jacket{width:76px;height:76px;flex:0 0 76px;border-radius:var(--radius-md);overflow:hidden}
+  .tr-grid{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:11px}
+  .tr-card{background:var(--surface);border:1px solid var(--outline);border-radius:var(--radius-md);overflow:hidden;box-shadow:var(--shadow-soft)}
+  .tr-body{padding:7px 9px 9px}
+  .tr-name{font-size:15px;font-weight:600;line-height:1.3;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+  .tr-sub{font-size:13.5px;color:var(--muted);margin-top:3px;font-variant-numeric:tabular-nums}
+{% endblock %}
+{% block content %}
+<div class="tr-hero">
+  <div class="tr-jacket">{{ picture(trend.song.jacket_url, trend.song.jacket_fallback, trend.song.title, '', '♪') }}</div>
+  <div>
+    <h1 class="page-title" style="font-size:32px">{{ trend.song.title }}</h1>
+    <div class="page-sub">{{ trend.region_label }} · 激奏赛季 S{{ trend.season_id }} · #{{ trend.song.display_id }} {{ trend.song.band_name }}</div>
+  </div>
+</div>
+
+{% set sections = [('热门队长', trend.leaders), ('热门成员', trend.members), ('热门支援卡', trend.supports)] %}
+{% set has_any = (trend.leaders or trend.members or trend.supports) %}
+{% if has_any %}
+  {% for label, rows in sections if rows %}
+  {{ section_title(label, 'Top ' ~ (rows | length)) }}
+  <div class="tr-grid">
+    {% for entry in rows %}
+    <article class="tr-card">
+      {% set c = entry.card %}
+      {% set ck = 'support' if entry.is_support else 'card' %}
+      {% set asp = 'wide' if entry.is_support else 'square' %}
+      {% set frame = resolve_frame_icon(ck, asp, frame=c.frame_icon|default('') if c else '', rarity=c.rarity if c else none, rarity_label=c.rarity_label|default('') if c else '', rarity_icon_uri=c.rarity_icon|default('') if c else '') %}
+      {{ card_thumb(
+          src=(c.thumb_url|default(c.art_url|default(''))) if c else '',
+          fb=(c.thumb_fallback|default('')) if c else '',
+          alt=entry.title,
+          aspect=asp,
+          frame=frame,
+          attr=(c.type_icon|default('')) if c else '',
+          art_top=true
+      ) }}
+      <div class="tr-body">
+        <div class="tr-name">#{{ entry.rank }} {{ entry.title }}</div>
+        <div class="tr-sub">{{ entry.sub }} · #{{ entry.display_id }}</div>
+      </div>
+    </article>
+    {% endfor %}
+  </div>
+  {% endfor %}
+{% else %}
+{{ empty_state('暂无激奏配队数据', '该曲目在本赛季尚未收录公开高分构筑。') }}
+{% endif %}
+{% endblock %}

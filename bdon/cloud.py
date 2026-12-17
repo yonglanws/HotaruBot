@@ -603,6 +603,35 @@ class CloudClient:
         )
         return payload if isinstance(payload, dict) else {}
 
+    async def gacha_rates(self, region: str, gacha_id: int) -> dict[str, Any]:
+        """Published/live gacha probabilities via ournotes-cloud."""
+        payload = await self.get_json(
+            f"/v1/gacha/{quote(region, safe='')}/{int(gacha_id)}/rates"
+        )
+        return payload if isinstance(payload, dict) else {}
+
+    async def circle(self, region: str, circle_id: int | str) -> dict[str, Any]:
+        """Club/Circle detail and member roster."""
+        payload = await self.get_json(
+            f"/v1/circle/{quote(region, safe='')}/{quote(str(circle_id), safe='')}"
+        )
+        return payload if isinstance(payload, dict) else {}
+
+    async def circle_search(self, region: str, name: str) -> dict[str, Any]:
+        """Search clubs/circles by name keyword."""
+        payload = await self.get_json(
+            f"/v1/circles/{quote(region, safe='')}/search",
+            params={"name": str(name or "").strip()},
+        )
+        return payload if isinstance(payload, dict) else {}
+
+    async def arena_deck_trend(self, region: str, season_id: int, music_id: int) -> dict[str, Any]:
+        """Arena top deck card trend for a season + music pair."""
+        payload = await self.get_json(
+            f"/v1/arena/{quote(region, safe='')}/{int(season_id)}/music/{int(music_id)}/deck-trend"
+        )
+        return payload if isinstance(payload, dict) else {}
+
     async def deck_catalog(self, region: str) -> dict[str, Any]:
         payload = await self.get_json(f"/v1/deck/catalog/{quote(region, safe='')}")
         return payload if isinstance(payload, dict) else {}

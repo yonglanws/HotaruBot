@@ -372,8 +372,11 @@ body{
       {% endfor %}
     </div>
   </section>
-  {% if top and (top.bestOrderText or top.orderRows or top.aggregateRows or top.rewardBreakdownText or top.songLabel) %}
+  {% if top and (top.bestOrderText or top.orderRows or top.aggregateRows or top.rewardBreakdownText or top.songLabel or currentDeckCompare) %}
   <section class="insight-panel">
+    {% if currentDeckCompare and currentDeckCompare.summary %}
+    <div class="insight-row"><span class="insight-k">当前编制对比</span><span class="insight-v">{{ currentDeckCompare.summary }}</span></div>
+    {% endif %}
     {% if top.songLabel %}
     <div class="insight-row"><span class="insight-k">歌曲</span><span class="insight-v">{{ top.songLabel }}</span></div>
     {% endif %}

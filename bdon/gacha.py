@@ -30,8 +30,9 @@ from .models import (
 )
 
 TEN_PULL = 10
-MAX_PULLS = 10
+MAX_PULLS = 200
 MIN_PULLS = 1
+ALLOWED_BATCH_COUNTS = frozenset({1, 10, 20, 50, 100, 200})
 # MasterGachaProduct._ensuredRarity on the ten-pull products: SR.
 GUARANTEE_RARITY = 3
 
@@ -47,17 +48,37 @@ COUNT_WORDS: dict[str, int] = {
     "十次": 10,
     "10连": 10,
     "10連": 10,
+    "二十连": 20,
+    "二十連": 20,
+    "20连": 20,
+    "20連": 20,
+    "五十连": 50,
+    "五十連": 50,
+    "50连": 50,
+    "50連": 50,
+    "百连": 100,
+    "百連": 100,
+    "一百连": 100,
+    "一百連": 100,
+    "100连": 100,
+    "100連": 100,
+    "两百连": 200,
+    "兩百連": 200,
+    "二百连": 200,
+    "二百連": 200,
+    "200连": 200,
+    "200連": 200,
 }
 
 
 def parse_sim_args(
     args: str, default_count: int = 1
 ) -> tuple[str, int]:
-    """Splits ``[卡池关键词] [1|10]`` into ``(query, count)``.
+    """Splits ``[卡池关键词] [1|10|20|50|100|200]`` into ``(query, count)``.
 
-    A trailing 1/10 is a pull count, while any other number is a pool ID or a
-    word of the pool name. ``#1`` forces the ID interpretation for the two
-    ambiguous values, and a count word (``十连`` / ``单抽``) works anywhere.
+    A trailing batch size (1/10/20/50/100/200) is a pull count, while any other
+    number is a pool ID or a word of the pool name. ``#ID`` forces the ID
+    interpretation for ambiguous values, and a count word (``十连``/``百连``) works anywhere.
     """
     tokens = [
         token
@@ -79,7 +100,7 @@ def parse_sim_args(
                 query.append(token)
                 continue
             value = int(token)
-            if index == len(tokens) - 1 and value in (1, 10):
+            if index == len(tokens) - 1 and value in ALLOWED_BATCH_COUNTS:
                 count = value
             else:
                 query.append(token)
@@ -228,7 +249,7 @@ GachaResult = DrawResult
 def perform_draw(
     gacha: Gacha, count: int, rng: Any = random
 ) -> list[DrawResult]:
-    """Draws ``count`` prizes; a ten-pull's last draw is SR or above."""
+    """Draws ``count`` prizes; every 10th pull reserves SR or above."""
     count = max(MIN_PULLS, min(MAX_PULLS, int(count)))
     pool = [draw for draw in gacha.draws if draw.weight > 0]
     if not pool:
@@ -239,16 +260,10 @@ def perform_draw(
         for draw in pool
         if draw.kind != "item" and draw.rarity >= guarantee_rarity
     ]
-    guarantee_count = (
-        1
-        if count >= TEN_PULL and guarantee_pool and gacha.has_ten_guarantee
-        else 0
-    )
+    has_ten = bool(count >= TEN_PULL and guarantee_pool and gacha.has_ten_guarantee)
     results: list[DrawResult] = []
     for index in range(count):
-        guaranteed = bool(
-            guarantee_count and index >= count - guarantee_count
-        )
+        guaranteed = bool(has_ten and ((index + 1) % TEN_PULL == 0))
         candidates = guarantee_pool if guaranteed else pool
         results.append(
             DrawResult(
@@ -258,6 +273,80 @@ def perform_draw(
             )
         )
     return results
+
+
+def summarize_batch_draws(
+    results: list[DrawResult], *, max_display: int = 25
+) -> dict[str, Any]:
+    """Summarize multi-pull batches (e.g. 50/100/200) into compact highlights."""
+    ssr = [r for r in results if r.kind != "item" and r.rarity >= 4]
+    sr = [r for r in results if r.kind != "item" and r.rarity == 3]
+    low = [r for r in results if r.kind != "item" and r.rarity <= 2]
+    pickups = [r for r in results if r.pickup]
+    # Keep all SSRs and pickups (falling back to top SR rows if zero SSRs)
+    # capped so mega-batches render fast without 200 card thumbnails.
+    highlighted = [r for r in results if r.kind != "item" and (r.rarity >= 4 or r.pickup)]
+    if not highlighted:
+        highlighted = sr[:10] or results[:10]
+    overflow = max(0, len(highlighted) - max_display)
+    return {
+        "batch_ssr": len(ssr),
+        "batch_sr": len(sr),
+        "batch_r": len(low),
+        "batch_pickup": len(pickups),
+        "display_results": highlighted[:max_display],
+        "highlight_overflow": overflow,
+    }
+
+
+def parse_live_gacha_rates(
+    gacha: Gacha, payload: dict[str, Any] | None
+) -> dict[str, Any] | None:
+    """Normalize ``/v1/gacha/{region}/{gachaId}/rates`` payload for detail rendering."""
+    if not isinstance(payload, dict) or not payload:
+        return None
+    lot_rows = payload.get("lot") if isinstance(payload.get("lot"), list) else []
+    prize_rows = payload.get("prize") if isinstance(payload.get("prize"), list) else []
+    if not lot_rows and not prize_rows:
+        return None
+    prize_by_id: dict[str, str] = {}
+    for row in prize_rows:
+        if isinstance(row, dict):
+            pid = str(row.get("prizeId") or "").strip()
+            pct = str(row.get("probabilityPercent") or "").strip()
+            if pid and pct:
+                prize_by_id[pid] = pct
+    draw_by_card_id: dict[int, str] = {}
+    for draw in gacha.draws:
+        pct = ""
+        pid = getattr(draw, "prize_id", None)
+        if pid is not None and str(pid) in prize_by_id:
+            pct = prize_by_id[str(pid)]
+        if pct and draw.resource_id:
+            draw_by_card_id[int(draw.resource_id)] = pct
+    lot_summaries: list[dict[str, str]] = []
+    for row in lot_rows:
+        if isinstance(row, dict):
+            pct = str(row.get("probabilityPercent") or "").strip()
+            lid = str(row.get("lotId") or "").strip()
+            if lid and pct:
+                lot_summaries.append({"lot_id": lid, "percent": f"{pct.rstrip('%')}%"})
+    pickup_rates = []
+    for card in gacha.pickup_cards:
+        cid = int(getattr(card, "id", 0) or 0)
+        if cid in draw_by_card_id:
+            raw_pct = draw_by_card_id[cid].rstrip("%")
+            pickup_rates.append({
+                "id": cid,
+                "title": getattr(card, "title", "") or f"#{cid}",
+                "percent": f"{raw_pct}%",
+            })
+    return {
+        "has_live": True,
+        "lot_count": len(lot_summaries),
+        "lots": lot_summaries[:8],
+        "pickup_rates": pickup_rates[:12],
+    }
 
 
 def _to_int(value: Any, default: int = 0) -> int:

@@ -1,0 +1,66 @@
+{% extends "base.html" %}
+{% from "_macros.html" import img, section_title %}
+{% block styles %}
+  .sc-list{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+  .sc-row{display:flex;align-items:center;justify-content:space-between;gap:12px;background:var(--surface);border:1px solid var(--outline);border-radius:var(--radius-md);padding:12px 15px;box-shadow:var(--shadow-soft)}
+  .sc-main{min-width:0;flex:1}
+  .sc-title{font-size:17.5px;font-weight:600;color:var(--text)}
+  .sc-period{font-size:14.5px;color:var(--muted);margin-top:2px;font-variant-numeric:tabular-nums}
+  .sc-badge{flex:0 0 auto;padding:4px 10px;border-radius:999px;font-size:14px;font-weight:600;background:var(--surface-2);color:var(--muted)}
+  .sc-badge.ongoing{background:var(--success-soft);color:var(--success-deep)}
+  .sc-badge.upcoming{background:var(--primary-soft);color:var(--primary-deep)}
+  .sc-bday-row{display:flex;flex-wrap:wrap;gap:10px}
+  .sc-bday-pill{display:inline-flex;align-items:center;gap:8px;padding:7px 12px;background:var(--surface);border:1px solid var(--outline);border-radius:999px;font-size:15.5px}
+  .sc-bday-pill img{width:28px;height:28px;border-radius:50%;object-fit:cover}
+{% endblock %}
+{% block content %}
+<header class="page-head">
+  <div class="head-main">
+    <h1 class="page-title">近期日程总览</h1>
+    <div class="page-sub">统计时间 {{ sched.now_label }}</div>
+  </div>
+</header>
+
+{% if sched.events %}
+{{ section_title('活动排期', '进行中与即将开启') }}
+<div class="sc-list">
+  {% for ev in sched.events %}
+  <article class="sc-row">
+    <div class="sc-main">
+      <div class="sc-title">#{{ ev.id }} {{ ev.title }}</div>
+      <div class="sc-period">{{ ev.period }}</div>
+    </div>
+    <span class="sc-badge {{ ev.status }}">{{ ev.status_label }}{% if ev.days_label %} · {{ ev.days_label }}{% endif %}</span>
+  </article>
+  {% endfor %}
+</div>
+{% endif %}
+
+{% if sched.gachas %}
+{{ section_title('招募排期', '当期与预告卡池') }}
+<div class="sc-list">
+  {% for g in sched.gachas %}
+  <article class="sc-row">
+    <div class="sc-main">
+      <div class="sc-title">#{{ g.id }} {{ g.title }}</div>
+      <div class="sc-period">{{ g.period }}</div>
+    </div>
+    <span class="sc-badge {{ g.status }}">{{ g.status_label }}{% if g.days_label %} · {{ g.days_label }}{% endif %}</span>
+  </article>
+  {% endfor %}
+</div>
+{% endif %}
+
+{% if sched.birthdays %}
+{{ section_title('35 天内角色生日', '') }}
+<div class="sc-bday-row">
+  {% for row in sched.birthdays %}
+  <div class="sc-bday-pill">
+    {{ img(row.char.face_url, row.char.face_fallback, row.char.name, '') }}
+    <b>{{ row.char.short_name or row.char.name }}</b>
+    <span>{{ row.date_label }} · {{ row.days_label }}</span>
+  </div>
+  {% endfor %}
+</div>
+{% endif %}
+{% endblock %}

@@ -95,6 +95,94 @@ def _is_qq_number(sender: str) -> bool:
     return bool(sender) and len(sender) <= 12 and sender.isascii() and sender.isdigit()
 
 
+def _at_qq(component: Any) -> str:
+    cls_name = type(component).__name__
+    if cls_name != "At" and getattr(component, "type", None) != "at":
+        return ""
+    raw = getattr(component, "qq", None)
+    if raw is None:
+        raw = getattr(component, "user_id", None)
+    text = str(raw or "").strip()
+    if not text or text.lower() == "all":
+        return ""
+    return text
+
+
+def _at_name(component: Any) -> str:
+    cls_name = type(component).__name__
+    if cls_name != "At" and getattr(component, "type", None) != "at":
+        return ""
+    return str(getattr(component, "name", "") or "").strip()
+
+
+def extract_at_targets(event: Any) -> tuple[str, ...]:
+    """Return ordered unique user IDs mentioned via At segments (excluding bot self)."""
+    msg_obj = getattr(event, "message_obj", None)
+    segments = getattr(msg_obj, "message", None)
+    if not isinstance(segments, (list, tuple)):
+        if callable(getattr(event, "get_messages", None)):
+            try:
+                segments = event.get_messages()
+            except Exception:
+                segments = ()
+        else:
+            segments = ()
+    self_id = str(getattr(msg_obj, "self_id", "") or "").strip()
+    if not self_id and callable(getattr(event, "get_self_id", None)):
+        try:
+            self_id = str(event.get_self_id() or "").strip()
+        except Exception:
+            self_id = ""
+    targets: list[str] = []
+    seen: set[str] = set()
+    for comp in segments or ():
+        target = _at_qq(comp)
+        if not target or (self_id and target == self_id):
+            continue
+        if not target.isascii() or not target.isprintable() or len(target) > 128:
+            continue
+        if target in seen:
+            continue
+        seen.add(target)
+        targets.append(target)
+    return tuple(targets)
+
+
+def extract_at_labels(event: Any) -> tuple[str, ...]:
+    """Return literal ``@name`` / ``@qq`` strings carried by At segments (for stripping from args)."""
+    msg_obj = getattr(event, "message_obj", None)
+    segments = getattr(msg_obj, "message", None)
+    if not isinstance(segments, (list, tuple)):
+        return ()
+    self_id = str(getattr(msg_obj, "self_id", "") or "").strip()
+    labels: list[str] = []
+    for comp in segments:
+        target = _at_qq(comp)
+        if not target or (self_id and target == self_id):
+            continue
+        labels.append(f"@{target}")
+        name = _at_name(comp)
+        if name:
+            labels.append(f"@{name}")
+    return tuple(labels)
+
+
+def actor_for_target(event: Any, target_sender: str) -> Actor | None:
+    """Resolve a synthetic public-only ``Actor`` for an ``@member`` target."""
+    sender = str(target_sender or "").strip()
+    if not sender or not sender.isascii() or not sender.isprintable() or len(sender) > 128 or sender == "default":
+        return None
+    adapter_type = _event_id(event, "get_platform_name")
+    if adapter_type.lower() in _QQ_ADAPTER_TYPES and _is_qq_number(sender):
+        platform = "qq"
+    else:
+        caller = actor_from_event(event)
+        if caller is None:
+            return None
+        platform = caller.platform
+    return Actor(platform, sender, private=False, group=True)
+
+
 def actor_from_event(event: Any) -> Actor | None:
     adapter_type = _event_id(event, "get_platform_name")
     adapter = _event_id(event, "get_platform_id")
