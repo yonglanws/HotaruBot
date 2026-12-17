@@ -321,6 +321,34 @@ def test_profile_with_ten_bands_stays_inside_the_fixed_canvas(chromium, render_m
         _text_stays_in_its_box(page, ".panel-head h2")
 
 
+@pytest.mark.parametrize("card_pages", [1, 2, 3, 4, 5, 9])
+def test_profile_namecards_adapt_to_count_with_balanced_stage(chromium, render_markup, card_pages: int) -> None:
+    fixture = _profile_fixture()
+    fixture["profile_card_pages"] = card_pages
+    fixture["profile_cards"] = [dict(page=p, src=SYNTHETIC_ART) for p in range(1, card_pages + 1)]
+    html = render_markup("profile.html", **fixture)
+    options = screenshot_options(constants.PROFILE_WIDTH, "jpeg", 92, "high", 120)
+    with _offline_page(chromium, html, options, dpr=1.3) as page:
+        level_box = _box(page, ".level-row")
+        deck_box = _box(page, ".deck-wrap")
+        stage_box = _box(page, ".cards-stage")
+        featured_box = _box(page, ".card-featured")
+        assert deck_box["y"] > level_box["y"] + level_box["height"] + 24
+        assert stage_box["width"] == pytest.approx(394.0, abs=1.0)
+        assert stage_box["y"] + stage_box["height"] <= 688
+        assert featured_box["height"] == pytest.approx(stage_box["height"], abs=1.0)
+        mini_boxes = [item.bounding_box() for item in page.locator(".card-mini").all()]
+        assert len(mini_boxes) == min(card_pages, 5) - 1
+        if mini_boxes:
+            if card_pages == 2:
+                assert mini_boxes[0]["width"] == pytest.approx(featured_box["width"], abs=0.5)
+                assert mini_boxes[0]["height"] == pytest.approx(featured_box["height"], abs=0.5)
+            rightmost = max(box["x"] + box["width"] for box in mini_boxes)
+            bottommost = max(box["y"] + box["height"] for box in mini_boxes)
+            assert rightmost == pytest.approx(stage_box["x"] + stage_box["width"], abs=1.0)
+            assert bottommost == pytest.approx(stage_box["y"] + stage_box["height"], abs=1.0)
+
+
 def test_deck_result_honours_configured_page_width(chromium, render_markup) -> None:
     team = dict(rank=1, power=10000, score=20000, payoff=42,
                 layout=dict(members=[1, 2, 3, 4, 5], snaps=[None] * 5))

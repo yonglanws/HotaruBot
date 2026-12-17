@@ -10,10 +10,10 @@
   .chart-jacket{width:108px;height:108px;flex:0 0 108px}
   .chart-jacket .pic{width:100%;height:100%;border-radius:14px;border:1px solid var(--outline-soft)}
   .chart-main{min-width:0;flex:1;display:flex;flex-direction:column}
-  .chart-title{font-size:38px;font-weight:700;line-height:1.18;margin:0;letter-spacing:-.01em}
-  .chart-title-ja{font-size:15px;color:var(--faint);margin-top:2px}
+  .chart-title{font-size:40px;font-weight:700;line-height:1.18;margin:0;letter-spacing:-.01em}
+  .chart-title-ja{font-size:16.5px;color:var(--faint);margin-top:2px}
   .chart-meta{display:flex;flex-wrap:wrap;gap:6px;margin-top:9px}
-  .chart-credits{font-size:14.5px;color:var(--muted);margin-top:8px;line-height:1.5}
+  .chart-credits{font-size:16px;color:var(--muted);margin-top:8px;line-height:1.5}
   .chart-credits b{color:var(--text);font-weight:600}
   .chart-hero-side{
     display:flex;flex-wrap:wrap;align-items:stretch;gap:12px;
@@ -26,12 +26,12 @@
     background:var(--diff-bg,color-mix(in srgb,var(--diff) 10%, #ffffff));
     border:1px solid var(--diff-border,color-mix(in srgb,var(--diff) 26%, #ffffff));
   }
-  .diff-panel .diff-tag{font-size:14px;font-weight:700;letter-spacing:1px;color:#fff;
+  .diff-panel .diff-tag{font-size:15px;font-weight:700;letter-spacing:1px;color:#fff;
     padding:2px 12px;border-radius:8px;background:var(--diff);
     box-shadow:0 2px 6px color-mix(in srgb,var(--diff) 28%, transparent)}
-  .diff-panel .diff-level{font-size:42px;font-weight:700;line-height:1.05;
+  .diff-panel .diff-level{font-size:44px;font-weight:700;line-height:1.05;
     color:var(--diff-text,color-mix(in srgb,var(--diff) 82%, #17181a));font-variant-numeric:tabular-nums}
-  .diff-panel .diff-name{font-size:13.5px;color:var(--muted)}
+  .diff-panel .diff-name{font-size:15px;color:var(--muted)}
   .chart-stats-panel{
     display:flex;flex-direction:column;justify-content:center;gap:8px;
     min-width:0;flex:1 1 auto;
@@ -41,14 +41,14 @@
     background:var(--surface-low);border:1px solid var(--outline);border-radius:var(--radius-md);
     padding:8px 11px;min-width:0;
   }
-  .chart-stat .label{font-size:13px;color:var(--muted);white-space:nowrap}
-  .chart-stat .value{font-size:20px;font-weight:700;line-height:1.2;margin-top:2px;font-variant-numeric:tabular-nums;white-space:nowrap}
-  .chart-stat .value small{font-size:13px;color:var(--faint);font-weight:500;margin-left:2px}
+  .chart-stat .label{font-size:14.5px;color:var(--muted);white-space:nowrap}
+  .chart-stat .value{font-size:22px;font-weight:700;line-height:1.2;margin-top:2px;font-variant-numeric:tabular-nums;white-space:nowrap}
+  .chart-stat .value small{font-size:14.5px;color:var(--faint);font-weight:500;margin-left:2px}
   .breakdown-bar{display:flex;flex-wrap:wrap;align-items:center;gap:6px}
   .breakdown-pill{
     display:inline-flex;align-items:center;gap:5px;padding:4px 10px;border-radius:var(--radius-sm);
     background:var(--surface-low);border:1px solid var(--outline);
-    font-size:13.5px;color:var(--muted);font-variant-numeric:tabular-nums;
+    font-size:15px;color:var(--muted);font-variant-numeric:tabular-nums;
   }
   .breakdown-pill b{color:var(--text);font-weight:600}
   .chart-guide{
@@ -56,12 +56,12 @@
     margin-top:10px;padding:9px 16px;border-radius:var(--radius-md);
     background:var(--surface);border:1px solid var(--outline);box-shadow:var(--shadow-soft);
   }
-  .chart-legend-group{display:flex;flex-wrap:wrap;align-items:center;gap:8px 15px;font-size:14.5px;color:var(--muted)}
+  .chart-legend-group{display:flex;flex-wrap:wrap;align-items:center;gap:8px 15px;font-size:15.5px;color:var(--muted)}
   .legend-item{display:inline-flex;align-items:center;gap:5px;font-weight:600}
   .legend-glyph{display:block}
-  .chart-guide-mid{display:flex;flex-wrap:wrap;align-items:center;gap:6px 14px;font-size:13.5px;color:var(--faint);padding-left:18px;border-left:1px solid var(--outline-soft)}
+  .chart-guide-mid{display:flex;flex-wrap:wrap;align-items:center;gap:6px 14px;font-size:15px;color:var(--faint);padding-left:18px;border-left:1px solid var(--outline-soft)}
   .legend-read b{color:var(--primary-deep);font-weight:600}
-  .guide-credit{margin-left:auto;font-size:13px;color:var(--faint)}
+  .guide-credit{margin-left:auto;font-size:14.5px;color:var(--faint)}
   .guide-credit b{color:var(--muted);font-weight:600}
   .chart-panel{
     margin-top:10px;background:#ffffff;border:1px solid var(--outline);
@@ -71,15 +71,15 @@
        laid the page out narrower than --page-width. */
   }
   .chart-svg{display:block;margin:0 auto;font-family:"NotoSansSCEmbedded","Noto Sans SC","Noto Sans CJK SC","Microsoft YaHei",sans-serif}
-  .chart-svg .bar-num{font-size:14px;fill:#434e5c}
-  .chart-svg .bar-num.major{font-size:15px;font-weight:700;fill:#1E2937}
-  .chart-svg .tick-num{font-size:13px;fill:#505C6A;font-variant-numeric:tabular-nums}
+  .chart-svg .bar-num{font-size:15px;fill:#434e5c}
+  .chart-svg .bar-num.major{font-size:16px;font-weight:700;fill:#1E2937}
+  .chart-svg .tick-num{font-size:14px;fill:#505C6A;font-variant-numeric:tabular-nums}
   .chart-svg .tick-line{stroke:#D9DFE7;stroke-width:.7}
-  .chart-svg .col-label{font-size:18px;font-weight:700;fill:#1E2937;letter-spacing:.5px}
-  .chart-svg .time-label{font-size:14px;fill:#5C6673;font-weight:500}
+  .chart-svg .col-label{font-size:19px;font-weight:700;fill:#1E2937;letter-spacing:.5px}
+  .chart-svg .time-label{font-size:15px;fill:#5C6673;font-weight:500}
   .chart-svg .anno{font-weight:600;letter-spacing:.2px}
-  .chart-svg .anno-note{font-size:12px;font-weight:600;fill:#505C6A;letter-spacing:.4px}
-  .chart-hint{font-size:14.5px;color:var(--muted);margin-top:10px;line-height:1.6}
+  .chart-svg .anno-note{font-size:13.5px;font-weight:600;fill:#505C6A;letter-spacing:.4px}
+  .chart-hint{font-size:16px;color:var(--muted);margin-top:10px;line-height:1.6}
   .chart-hint b{color:var(--primary);font-weight:600}
 {% endblock %}
 {% block content %}

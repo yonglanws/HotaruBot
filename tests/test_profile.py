@@ -835,11 +835,38 @@ def test_profile_deck_includes_frame_attr_and_fallbacks() -> None:
 def test_profile_template_card_variants() -> None:
     env = build_environment(ROOT / "bdon" / "templates")
     ctx = _profile_context()
-    # Single card falls back to background and omits secondary grid.
+    # Single card falls back to background, fills stage width, and omits secondary grid.
     single_ctx = dict(ctx, profile_cards=[], profile_card_pages=1)
     single_html = env.get_template("profile.html").render(**single_ctx)
-    assert "card-featured" in single_html
+    assert "cards-stage is-count-1" in single_html
+    assert "card-featured is-solo" in single_html
     assert 'class="card-mini"' not in single_html
+
+    # 2..5 cards emit count-matched stage classes with the exact mini card count.
+    for count in (2, 3, 4, 5):
+        sized_ctx = dict(
+            ctx,
+            profile_card_pages=count,
+            profile_cards=[{"page": p, "src": f"data:image/jpeg;base64,p{p}"} for p in range(1, count + 1)],
+        )
+        sized_html = env.get_template("profile.html").render(**sized_ctx)
+        assert f"cards-stage is-count-{count}" in sized_html
+        assert sized_html.count('class="card-mini"') == count - 1
+        if count == 2:
+            assert ">P1<" in sized_html
+            assert ">P2<" in sized_html
+        else:
+            assert ">P1<" not in sized_html
+
+    # Partial extra card fetch uses rendered card count for layout and overflow badge.
+    partial_ctx = dict(
+        ctx,
+        profile_card_pages=5,
+        profile_cards=[{"page": p, "src": f"data:image/jpeg;base64,p{p}"} for p in (1, 2)],
+    )
+    partial_html = env.get_template("profile.html").render(**partial_ctx)
+    assert "cards-stage is-count-2" in partial_html
+    assert "+3" in partial_html
 
     # 13 pages caps rendered cards at 5 (1 featured + 4 mini) with +8 overflow badge.
     overflow_ctx = dict(
@@ -848,6 +875,7 @@ def test_profile_template_card_variants() -> None:
         profile_cards=[{"page": p, "src": f"data:image/jpeg;base64,p{p}"} for p in range(1, 14)],
     )
     overflow_html = env.get_template("profile.html").render(**overflow_ctx)
+    assert "cards-stage is-count-5" in overflow_html
     assert overflow_html.count('class="card-mini"') == 4
     assert "+8" in overflow_html
 

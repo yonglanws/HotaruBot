@@ -75,74 +75,6 @@
       {% endfor %}
       <div class="rate-note">概率为单抽基准；{% if gacha.guarantee_label %}十连抽：{{ gacha.guarantee_label }}。{% else %}本卡池没有十连保底。{% endif %}</div>
     </div>
-
-    {% if gacha.pickup_cards %}
-    {{ section_title('Pick Up', gacha.pickup_characters | map(attribute='name') | join(' · ')) }}
-    {% if gacha.pickup_cards | length == 1 %}
-      {% set card = gacha.pickup_cards[0] %}
-      <article class="pickup-feature">
-        <div class="pickup-cover">
-          {% set pk_kind = 'card' if card.character_name else 'support' %}
-          {% set pk_frame = resolve_frame_icon(pk_kind, 'square', frame=card.frame_icon|default(''), rarity=card.rarity|default(none), rarity_label=card.rarity_label|default(''), rarity_icon_uri=card.rarity_icon|default('')) %}
-          {% call card_thumb(
-              src=card.thumb_url|default(''),
-              fb=card.thumb_fallback|default(''),
-              alt=card.title|default(''),
-              aspect='square',
-              fallback='★',
-              accent=card.rarity_color|default(''),
-              frame=pk_frame,
-              attr=card.type_icon|default(''),
-              attr_label=card.type_label|default(''),
-              pickup=true,
-              art_top=true
-          ) %}
-          {% if not pk_frame %}{{ rarity_mark(card.rarity_icon, card.rarity_label) }}{% endif %}
-          {% endcall %}
-        </div>
-        <div class="pickup-info">
-          <div class="pickup-title">{{ card.title }}</div>
-          <div class="pickup-sub">{% if card.character_name %}{{ card.character_name }}{% elif card.characters %}{{ card.characters | map(attribute='name') | join(' / ') }}{% endif %}</div>
-          <div class="pickup-tags">
-            <span class="rarity" style="--rarity:{{ card.rarity_color }}">{{ card.rarity_label }}</span>
-            {% if card.type_label %}<span class="chip">{{ card.type_label }}</span>{% endif %}
-            <span class="chip">{% if card.character_name %}成员卡{% else %}支援卡{% endif %}</span>
-          </div>
-          <div class="pickup-note">本期 Pick Up 卡牌；具体出现概率见上方「出现概率」。</div>
-        </div>
-      </article>
-    {% else %}
-    <div class="pickup-grid">
-      {% for card in gacha.pickup_cards %}
-      <article class="pickup-card">
-        <div class="pickup-cover">
-          {% set pk_kind = 'card' if card.character_name else 'support' %}
-          {% set pk_frame = resolve_frame_icon(pk_kind, 'square', frame=card.frame_icon|default(''), rarity=card.rarity|default(none), rarity_label=card.rarity_label|default(''), rarity_icon_uri=card.rarity_icon|default('')) %}
-          {% call card_thumb(
-              src=card.thumb_url|default(''),
-              fb=card.thumb_fallback|default(''),
-              alt=card.title|default(''),
-              aspect='square',
-              fallback='★',
-              accent=card.rarity_color|default(''),
-              frame=pk_frame,
-              attr=card.type_icon|default(''),
-              attr_label=card.type_label|default(''),
-              pickup=true,
-              art_top=true
-          ) %}
-          {% if not pk_frame %}{{ rarity_mark(card.rarity_icon, card.rarity_label) }}{% endif %}
-          {% endcall %}
-        </div>
-        <div class="pickup-body">
-          <div class="pickup-title">{{ card.title }}</div>
-          <div class="pickup-sub">{% if card.character_name %}{{ card.character_name }}{% elif card.characters %}{{ card.characters | map(attribute='name') | join(' / ') }}{% endif %}</div>
-        </div>
-      </article>
-      {% endfor %}
-    </div>
-    {% endif %}
-    {% endif %}
   </div>
 
   <aside class="gacha-side">
@@ -220,5 +152,73 @@
     </div>
   </aside>
 </div>
+
+{% if gacha.pickup_cards %}
+{{ section_title('Pick Up', gacha.pickup_characters | map(attribute='name') | join(' · ')) }}
+{% if gacha.pickup_cards | length == 1 %}
+  {% set card = gacha.pickup_cards[0] %}
+  <article class="pickup-feature">
+    <div class="pickup-cover">
+      {% set pk_kind = 'card' if card.character_name else 'support' %}
+      {% set pk_frame = resolve_frame_icon(pk_kind, 'square', frame=card.frame_icon|default(''), rarity=card.rarity|default(none), rarity_label=card.rarity_label|default(''), rarity_icon_uri=card.rarity_icon|default('')) %}
+      {% call card_thumb(
+          src=card.thumb_url|default(''),
+          fb=card.thumb_fallback|default(''),
+          alt=card.title|default(''),
+          aspect='square',
+          fallback='★',
+          accent=card.rarity_color|default(''),
+          frame=pk_frame,
+          attr=card.type_icon|default(''),
+          attr_label=card.type_label|default(''),
+          pickup=true,
+          art_top=true
+      ) %}
+      {% if not pk_frame %}{{ rarity_mark(card.rarity_icon, card.rarity_label) }}{% endif %}
+      {% endcall %}
+    </div>
+    <div class="pickup-info">
+      <div class="pickup-title">{{ card.title }}</div>
+      <div class="pickup-sub">{% if card.character_name %}{{ card.character_name }}{% elif card.characters %}{{ card.characters | map(attribute='name') | join(' / ') }}{% endif %}</div>
+      <div class="pickup-tags">
+        <span class="rarity" style="--rarity:{{ card.rarity_color }}">{{ card.rarity_label }}</span>
+        {% if card.type_label %}<span class="chip">{{ card.type_label }}</span>{% endif %}
+        <span class="chip">{% if card.character_name %}成员卡{% else %}支援卡{% endif %}</span>
+      </div>
+      <div class="pickup-note">本期 Pick Up 卡牌；具体出现概率见上方「出现概率」。</div>
+    </div>
+  </article>
+{% else %}
+<div class="pickup-grid">
+  {% for card in gacha.pickup_cards %}
+  <article class="pickup-card">
+    <div class="pickup-cover">
+      {% set pk_kind = 'card' if card.character_name else 'support' %}
+      {% set pk_frame = resolve_frame_icon(pk_kind, 'square', frame=card.frame_icon|default(''), rarity=card.rarity|default(none), rarity_label=card.rarity_label|default(''), rarity_icon_uri=card.rarity_icon|default('')) %}
+      {% call card_thumb(
+          src=card.thumb_url|default(''),
+          fb=card.thumb_fallback|default(''),
+          alt=card.title|default(''),
+          aspect='square',
+          fallback='★',
+          accent=card.rarity_color|default(''),
+          frame=pk_frame,
+          attr=card.type_icon|default(''),
+          attr_label=card.type_label|default(''),
+          pickup=true,
+          art_top=true
+      ) %}
+      {% if not pk_frame %}{{ rarity_mark(card.rarity_icon, card.rarity_label) }}{% endif %}
+      {% endcall %}
+    </div>
+    <div class="pickup-body">
+      <div class="pickup-title">{{ card.title }}</div>
+      <div class="pickup-sub">{% if card.character_name %}{{ card.character_name }}{% elif card.characters %}{{ card.characters | map(attribute='name') | join(' / ') }}{% endif %}</div>
+    </div>
+  </article>
+  {% endfor %}
+</div>
+{% endif %}
+{% endif %}
 </div>
 {% endblock %}

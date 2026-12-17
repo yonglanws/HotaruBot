@@ -2,7 +2,11 @@
 {% block styles %}
   /* Ranking line page: one row per displayed tier. */
   .ranking-page .page-head{margin-bottom:14px}
-  .ranking-page .page-title{font-size:34px;line-height:1.2}
+  .ranking-page .page-title{font-size:38px;line-height:1.2}
+  .ranking-page .page-sub{font-size:17px}
+  .ranking-page .count-block b{font-size:26px}
+  .ranking-page .count-block span{font-size:15.5px}
+  .ranking-page .page-hint{font-size:15.5px}
   .ranking-page .rank-summary{
     display:grid;grid-template-columns:minmax(0,.85fr) minmax(0,.78fr) minmax(0,1.62fr) minmax(0,.75fr);gap:10px;
     margin:0 0 12px;
@@ -12,15 +16,15 @@
     border-radius:var(--radius-md);padding:9px 13px;box-shadow:var(--shadow-soft);
     min-width:0;
   }
-  .ranking-page .sum-cell .k{font-size:14px;font-weight:600;color:var(--faint);letter-spacing:0}
+  .ranking-page .sum-cell .k{font-size:15px;font-weight:600;color:var(--faint);letter-spacing:0}
   .ranking-page .sum-cell .v{
-    font-size:19px;font-weight:700;color:var(--text);line-height:1.25;margin-top:2px;
+    font-size:21px;font-weight:700;color:var(--text);line-height:1.25;margin-top:2px;
     font-variant-numeric:tabular-nums;white-space:nowrap;
     overflow:hidden;text-overflow:ellipsis;
   }
   .ranking-page .notice{
     margin:0 0 12px;padding:10px 14px;border-radius:var(--radius-md);
-    font-size:14.5px;line-height:1.5;border:1px solid transparent;
+    font-size:16px;line-height:1.5;border:1px solid transparent;
   }
   .ranking-page .notice.warn{
     background:var(--warning-soft);color:var(--warning-deep);
@@ -37,22 +41,22 @@
   .ranking-page .tier-head,
   .ranking-page .tier-row{
     display:grid;
-    grid-template-columns:96px minmax(0,1.3fr) minmax(0,1fr) minmax(0,1fr) minmax(0,1.05fr) 138px;
-    align-items:center;gap:8px;padding:8px 14px;
+    grid-template-columns:108px minmax(0,1.3fr) minmax(0,1fr) minmax(0,1fr) minmax(0,1.05fr) 148px;
+    align-items:center;gap:8px;padding:9px 15px;
   }
   .ranking-page .tier-head{
     background:var(--surface-2);border-bottom:1px solid var(--outline);
-    font-size:14.5px;font-weight:600;color:var(--faint);letter-spacing:0;
+    font-size:15.5px;font-weight:600;color:var(--faint);letter-spacing:0;
   }
-  .ranking-page .tier-row{border-bottom:1px solid var(--outline-soft);font-size:18px}
+  .ranking-page .tier-row{border-bottom:1px solid var(--outline-soft);font-size:21px}
   .ranking-page .tier-row:last-child{border-bottom:0}
   .ranking-page .tier-row:nth-child(even){background:var(--surface-low)}
   .ranking-page .tier-row.missing{color:var(--faint)}
   .ranking-page .rank-badge{
     display:inline-flex;align-items:center;justify-content:center;
-    min-width:64px;padding:3px 9px;border-radius:var(--radius-sm);
+    min-width:74px;padding:3px 10px;border-radius:var(--radius-sm);
     background:var(--surface-3);color:var(--text);
-    font-weight:700;font-size:16px;font-variant-numeric:tabular-nums;
+    font-weight:700;font-size:18px;font-variant-numeric:tabular-nums;
   }
   .ranking-page .tier-row.top .rank-badge{
     background:var(--primary-soft);color:var(--primary-deep);
@@ -63,17 +67,17 @@
   }
   .ranking-page .num.muted{font-weight:600;color:var(--muted)}
   .ranking-page .player-name{
-    display:block;font-size:14px;font-weight:500;color:var(--faint);
+    display:block;font-size:15.5px;font-weight:500;color:var(--faint);
     white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
   }
   .ranking-page .delta.up{color:var(--success-deep);font-weight:600}
   .ranking-page .delta.down{color:var(--error-deep);font-weight:600}
   .ranking-page .delta.flat{color:var(--faint);font-weight:500}
-  .ranking-page .sample-time{font-size:15px;color:var(--faint);font-variant-numeric:tabular-nums;white-space:nowrap}
+  .ranking-page .sample-time{font-size:16.5px;color:var(--faint);font-variant-numeric:tabular-nums;white-space:nowrap}
   .ranking-page .tier-note{
-    margin-top:12px;padding:10px 14px;border-radius:var(--radius-md);
+    margin-top:12px;padding:11px 15px;border-radius:var(--radius-md);
     background:var(--surface-low);border:1px solid var(--outline);
-    color:var(--muted);font-size:15px;line-height:1.55;
+    color:var(--muted);font-size:16px;line-height:1.55;
   }
   .ranking-page .tier-note b{color:var(--text);font-weight:600}
   .ranking-page .chart-section{margin-top:14px}
@@ -87,26 +91,26 @@
     gap:8px 14px;margin-bottom:8px;
   }
   .ranking-page .chart-card-title{display:flex;align-items:center;gap:8px}
-  .ranking-page .chart-card-title .bar{width:4px;height:17px;border-radius:2px;background:var(--accent)}
-  .ranking-page .chart-card-title b{font-size:18.5px;font-weight:700;color:var(--text)}
-  .ranking-page .chart-card-title span{font-size:14px;color:var(--faint)}
+  .ranking-page .chart-card-title .bar{width:4px;height:18px;border-radius:2px;background:var(--accent)}
+  .ranking-page .chart-card-title b{font-size:20px;font-weight:700;color:var(--text)}
+  .ranking-page .chart-card-title span{font-size:15.5px;color:var(--faint)}
   .ranking-page .chart-legend-pills{display:flex;flex-wrap:wrap;gap:6px;align-items:center}
   .ranking-page .legend-pill{
     display:inline-flex;align-items:center;gap:6px;
     padding:3px 10px;border-radius:999px;
     background:var(--surface-low);border:1px solid var(--outline);
-    font-size:14px;font-weight:700;color:var(--text);
+    font-size:15.5px;font-weight:700;color:var(--text);
     font-variant-numeric:tabular-nums;white-space:nowrap;
   }
   .ranking-page .legend-pill .sw{width:9px;height:9px;border-radius:50%;flex:0 0 9px}
-  .ranking-page .legend-pill small{color:var(--muted);font-weight:600;font-size:13.5px}
+  .ranking-page .legend-pill small{color:var(--muted);font-weight:600;font-size:14.5px}
   .ranking-page .curve-svg{display:block;width:100%;height:auto;overflow:visible}
   .ranking-page .curve-grid-line{stroke:var(--outline-soft);stroke-width:1;stroke-dasharray:3 3}
   .ranking-page .curve-axis-line{stroke:var(--outline);stroke-width:1.2}
-  .ranking-page .curve-tick-y{font-size:14px;font-weight:600;fill:var(--muted);font-variant-numeric:tabular-nums}
-  .ranking-page .curve-tick-x{font-size:13.5px;font-weight:500;fill:var(--muted);font-variant-numeric:tabular-nums}
+  .ranking-page .curve-tick-y{font-size:15.5px;font-weight:600;fill:var(--muted);font-variant-numeric:tabular-nums}
+  .ranking-page .curve-tick-x{font-size:15px;font-weight:500;fill:var(--muted);font-variant-numeric:tabular-nums}
   .ranking-page .curve-gap{fill:rgba(217,119,6,.10);stroke:rgba(217,119,6,.35);stroke-width:1;stroke-dasharray:3 2}
-  .ranking-page .curve-gap-label{font-size:12.5px;fill:var(--warning-deep);font-weight:700}
+  .ranking-page .curve-gap-label{font-size:14px;fill:var(--warning-deep);font-weight:700}
 {% endblock %}
 {% block content %}
 <div class="ranking-page">
