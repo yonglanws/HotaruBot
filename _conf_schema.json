@@ -152,7 +152,7 @@
     "type": "int",
     "default": 20,
     "slider": { "min": 3, "max": 120, "step": 1 },
-    "hint": "单次 ournotes-cloud 请求超时；导入存档与组卡建议不低于 15 秒。"
+    "hint": "单次 ournotes-cloud 请求超时；存档自动导入与组卡建议不低于 15 秒。"
   },
   "ranking_show_names": {
     "description": "榜线图显示玩家名",
@@ -184,7 +184,7 @@
     "type": "int",
     "default": 20,
     "slider": { "min": 0, "max": 120, "step": 5 },
-    "hint": "提交后最多等待这么久，完成就直接发结果图；0 表示不等待，只返回任务 ID。"
+    "hint": "提交后最多等待这么久，完成就直接发结果图；0 表示立即返回，未完成时后台继续等待并自动发送结果。"
   },
   "deck_render_width": {
     "description": "组卡结果图宽度（像素）",

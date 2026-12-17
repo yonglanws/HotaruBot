@@ -30,20 +30,67 @@ class Actor:
     platform: str
     sender: str
     private: bool
+    group: bool = False
 
     @property
     def storage_key(self) -> str:
         return _digest(self.platform, self.sender)
 
     def headers(self, region: str | None = None) -> dict[str, str]:
+        if self.private:
+            audience = "private"
+        elif self.group:
+            audience = "group"
+        else:
+            audience = "public"
         headers = {
             "X-BDON-Platform": self.platform,
             "X-BDON-Sender": self.sender,
-            "X-BDON-Audience": "private" if self.private else "public",
+            "X-BDON-Audience": audience,
         }
         if region is not None:
             headers["X-BDON-Region"] = region
         return headers
+
+
+def original_sender_id(event: Any) -> str:
+    """Return the adapter sender before third-party identity replacement.
+
+    On QQ Official deployments other plugins may rewrite ``sender.user_id`` to a
+    bound QQ number while keeping the adapter openid in event extras/session
+    metadata.  Private private-chat origins still use the adapter session id,
+    so callers validating proactive notification targets need the original id.
+    """
+    candidates: list[Any] = []
+    get_extra = getattr(event, "get_extra", None)
+    if callable(get_extra):
+        try:
+            candidates.append(get_extra("mzkbot_openid"))
+        except Exception:  # noqa: BLE001 - optional identity metadata only
+            pass
+    message_obj = getattr(event, "message_obj", None)
+    sender = getattr(message_obj, "sender", None) if message_obj is not None else None
+    candidates.append(getattr(sender, "original_openid", None))
+    for value in candidates:
+        if not isinstance(value, str):
+            continue
+        text = value
+        if (
+            text
+            and text == text.strip()
+            and text.isprintable()
+            and text.isascii()
+            and len(text) <= 128
+        ):
+            return text
+    return ""
+
+
+_QQ_ADAPTER_TYPES = frozenset({"aiocqhttp", "qq_official", "qq_official_webhook"})
+
+
+def _is_qq_number(sender: str) -> bool:
+    return bool(sender) and len(sender) <= 12 and sender.isascii() and sender.isdigit()
 
 
 def actor_from_event(event: Any) -> Actor | None:
@@ -54,11 +101,28 @@ def actor_from_event(event: Any) -> Actor | None:
     if not (adapter_type and adapter and bot and sender and sender.isascii()) or sender == "default":
         return None
     try:
-        group = event.get_group_id()
-        private = event.is_private_chat() is True and isinstance(group, str) and not group
+        raw_group = event.get_group_id()
+        private_chat = event.is_private_chat()
     except Exception:  # missing or contradictory audience is public-only
-        private = False
-    return Actor("bot:" + _digest(adapter_type, adapter, bot)[:28], sender, private)
+        raw_group = None
+        private_chat = None
+    valid_group = (
+        isinstance(raw_group, str)
+        and raw_group == raw_group.strip()
+        and raw_group.isprintable()
+        and 0 < len(raw_group) <= 128
+    )
+    private = private_chat is True and isinstance(raw_group, str) and not raw_group
+    group = private_chat is False and valid_group
+    # QQ official's get_self_id() changes with the scene (bot openid,
+    # "unknown_selfid", "qq_official"), and multiple adapter instances can
+    # carry the same QQ account. Numeric QQ senders therefore use Haruki's
+    # stable "qq" platform key instead of hashing adapter metadata.
+    if adapter_type.lower() in _QQ_ADAPTER_TYPES and _is_qq_number(sender):
+        platform = "qq"
+    else:
+        platform = "bot:" + _digest(adapter_type, adapter, bot)[:28]
+    return Actor(platform, sender, private, group)
 
 
 @dataclass(frozen=True)
@@ -69,6 +133,8 @@ class SaveAccess:
     generation: int
     snapshot_version: int
     proof_version: str
+    stale: bool = False
+    save_version: str = ""
 
     @classmethod
     def from_response(cls, value: Any, binding_id: int, region: str) -> SaveAccess | None:
@@ -79,6 +145,8 @@ class SaveAccess:
         snapshot = value.get("snapshotVersion")
         proof = value.get("proofVersion")
         profile = value.get("profileId")
+        stale = value.get("stale", False)
+        save_version = value.get("saveVersion", "")
         if (
             type(actual_id) is not int or actual_id != binding_id or actual_id <= 0
             or value.get("region") != region
@@ -86,13 +154,30 @@ class SaveAccess:
             or type(snapshot) is not int or snapshot < 0
             or not isinstance(proof, str) or not proof.strip()
             or not isinstance(profile, str) or not profile.strip()
+            or type(stale) is not bool
+            or not isinstance(save_version, str) or len(save_version) > 128
         ):
             return None
-        return cls(binding_id, region, profile, generation, snapshot, proof)
+        return cls(binding_id, region, profile, generation, snapshot, proof, stale, save_version)
+
+    def _core(self) -> tuple[int, str, str, int, int, str]:
+        return (
+            self.binding_id, self.region, self.profile_id, self.generation,
+            self.snapshot_version, self.proof_version,
+        )
+
+    def __eq__(self, other: object) -> bool:
+        if not isinstance(other, SaveAccess):
+            return NotImplemented
+        return self._core() == other._core() and self.stale == other.stale
+
+    def __hash__(self) -> int:
+        return hash((self._core(), self.stale))
 
     def matches(self, payload: dict[str, Any], *, include_profile: bool = True) -> bool:
         scoped = payload if include_profile else {**payload, "profileId": self.profile_id}
-        return self == self.from_response(scoped, self.binding_id, self.region)
+        other = self.from_response(scoped, self.binding_id, self.region)
+        return other is not None and self._core() == other._core()
 
     def same_binding(self, other: SaveAccess) -> bool:
         return (

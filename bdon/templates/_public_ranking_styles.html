@@ -1,0 +1,66 @@
+  /* Public song / Arena ranking pages. */
+  .pr-page .page-head{margin-bottom:14px}
+  .pr-page .page-title{font-size:38px;line-height:1.2}
+  .pr-page .page-sub{font-size:17px}
+  .pr-page .count-block b{font-size:26px}
+  .pr-page .count-block span{font-size:15px}
+  .pr-page .page-hint{font-size:15.5px}
+  .pr-page .rank-summary{
+    display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;
+    margin:0 0 12px;
+  }
+  .pr-page .sum-cell{
+    background:var(--surface);border:1px solid var(--outline);
+    border-radius:var(--radius-md);padding:9px 13px;box-shadow:var(--shadow-soft);
+    min-width:0;
+  }
+  .pr-page .sum-cell .k{font-size:15px;font-weight:600;color:var(--faint);letter-spacing:0}
+  .pr-page .sum-cell .v{
+    font-size:22px;font-weight:700;color:var(--text);line-height:1.25;margin-top:2px;
+    font-variant-numeric:tabular-nums;white-space:nowrap;
+    overflow:hidden;text-overflow:ellipsis;
+  }
+  .pr-page .pr-table{
+    background:var(--surface);border:1px solid var(--outline);
+    border-radius:var(--radius-lg);overflow:hidden;box-shadow:var(--shadow-soft);
+  }
+  .pr-page .pr-head,
+  .pr-page .pr-row{
+    display:grid;align-items:center;gap:12px;padding:9px 16px;
+  }
+  .pr-page .pr-table.is-song .pr-head,
+  .pr-page .pr-table.is-song .pr-row{grid-template-columns:140px minmax(0,1fr) 140px}
+  .pr-page .pr-table.is-arena .pr-head,
+  .pr-page .pr-table.is-arena .pr-row{grid-template-columns:160px minmax(0,1fr)}
+  .pr-page .pr-head{
+    background:var(--surface-2);border-bottom:1px solid var(--outline);
+    font-size:15.5px;font-weight:600;color:var(--faint);letter-spacing:0;
+  }
+  .pr-page .pr-row{border-bottom:1px solid var(--outline-soft);font-size:22px}
+  .pr-page .pr-row:last-child{border-bottom:0}
+  .pr-page .pr-row:nth-child(even){background:var(--surface-low)}
+  .pr-page .rank-badge{
+    display:inline-flex;align-items:center;justify-content:center;
+    min-width:80px;padding:4px 12px;border-radius:var(--radius-sm);
+    background:var(--surface-3);color:var(--text);
+    font-weight:700;font-size:18px;font-variant-numeric:tabular-nums;
+  }
+  .pr-page .pr-row.top .rank-badge{
+    background:var(--primary-soft);color:var(--primary-deep);
+  }
+  .pr-page .pr-num{
+    font-variant-numeric:tabular-nums;font-weight:700;color:var(--text);
+    white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
+  }
+  .pr-page .pr-muted{color:var(--faint)}
+  .pr-page .tie-chip{
+    display:inline-flex;align-items:center;padding:3px 9px;border-radius:6px;
+    background:var(--primary-soft);color:var(--primary-deep);
+    font-size:15px;font-weight:600;white-space:nowrap;
+  }
+  .pr-page .pr-note{
+    margin-top:12px;padding:10px 14px;border-radius:var(--radius-md);
+    background:var(--surface-low);border:1px solid var(--outline);
+    color:var(--muted);font-size:16px;line-height:1.55;
+  }
+  .pr-page .pr-note b{color:var(--text);font-weight:600}

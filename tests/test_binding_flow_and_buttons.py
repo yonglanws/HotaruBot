@@ -399,7 +399,13 @@ def test_end_to_end_binding_flow_with_qq_buttons_and_fallbacks(tmp_path: Path, m
         async def save_access(self, binding_id: int, *, actor, region):
             if binding_id == 1:
                 raise cloud_mod.CloudError("proof required", status=403, code="proof_required", request_id="abcd1234")
-            return plugin_main.SaveAccess(binding_id, region, "22222222222", 1, 0, "ok")
+            row = next(r for r in self.bindings if r["id"] == binding_id)
+            return plugin_main.SaveAccess(binding_id, region, row["profileId"], 1, 0, "ok")
+
+        async def import_save(self, binding_id: int, *, actor=None, region=None):
+            raise cloud_mod.CloudError(
+                "save not uploaded", status=404, code="save_unavailable", request_id="save40400"
+            )
 
     plugin = plugin_main.BdonPlugin(
         ctx,
@@ -417,31 +423,34 @@ def test_end_to_end_binding_flow_with_qq_buttons_and_fallbacks(tmp_path: Path, m
     plugin.manager.get_dataset = _fake_dataset
 
     async def scenario():
-        # 1. Bare "绑定" when unbound on QQ Official sends onboarding buttons and yields nothing extra.
+        # 1. Bare "绑定" when unbound on QQ Official reaches pairing; this mock
+        # cloud has no binding-link endpoint so it reports the safe failure prompt.
         ev_qq_bind = _FakeQQEvent("绑定", platform_name="qq_official", private=True)
         out = await _collect(plugin.on_bdon_message(ev_qq_bind))
         assert out == []
         assert len(sent_rich_calls) == 1
         md = sent_rich_calls[0]["markdown"]["markdown"]["content"]
-        assert "绑定 Our Notes 账号" in md
+        assert "配对服务暂不可用" in md and "资料ID" in md
+        assert "bdon.moe/account" not in md
         kb_rows = sent_rich_calls[0]["keyboard"]["keyboard"]["content"]["rows"]
-        assert kb_rows[0]["buttons"][0]["action"]["data"] == "https://bdon.moe/account?invite=app_demo"
-        assert kb_rows[0]["buttons"][1]["action"]["data"] == "/绑定 "
-        assert kb_rows[0]["buttons"][1]["action"]["enter"] is False
+        assert kb_rows[0]["buttons"][0]["action"]["data"] == "/绑定 "
+        assert kb_rows[0]["buttons"][0]["action"]["enter"] is False
 
-        # 2. Same bare "绑定" on OneBot yields plain text with link appended.
+        # 2. Same bare "绑定" on OneBot yields plain text with the safe failure.
         ev_ob_bind = _FakeQQEvent("绑定", platform_name="aiocqhttp", private=True)
         out_ob = await _collect(plugin.on_bdon_message(ev_ob_bind))
         assert len(out_ob) == 1 and out_ob[0][0] == "plain"
-        assert "绑定账号引导" in out_ob[0][1]
-        assert "https://bdon.moe/account?invite=app_demo" in out_ob[0][1]
+        assert "暂不可用" in out_ob[0][1] and "资料ID" in out_ob[0][1]
+        assert "bdon.moe/account" not in out_ob[0][1]
 
         # 3. Unbound "查资料" on QQ Official sends button prompt.
         sent_rich_calls.clear()
         out = await _collect(plugin.on_bdon_message(_FakeQQEvent("查资料", platform_name="qq_official")))
         assert out == []
         assert len(sent_rich_calls) == 1
-        assert sent_rich_calls[0]["keyboard"]["keyboard"]["content"]["rows"][0]["buttons"][0]["action"]["data"] == "/绑定 "
+        bind_buttons = sent_rich_calls[0]["keyboard"]["keyboard"]["content"]["rows"][0]["buttons"]
+        assert any(b["action"]["data"] == "/绑定 MoeNotes" for b in bind_buttons)
+        assert any(b["action"]["data"] == "/绑定 " for b in bind_buttons)
 
         # 4. Invalid format & 404 on "绑定" give bind-specific message + retry button.
         out_fmt = await _collect(plugin.on_bdon_message(_FakeQQEvent("绑定 abc", platform_name="aiocqhttp")))
@@ -453,21 +462,28 @@ def test_end_to_end_binding_flow_with_qq_buttons_and_fallbacks(tmp_path: Path, m
         # 5. Bind first TW account -> u1 primary, then second TW account -> u2 non-primary notices primary.
         sent_rich_calls.clear()
         out1 = await _collect(plugin.on_bdon_message(_FakeQQEvent("绑定 21111111111", platform_name="aiocqhttp")))
-        assert "已绑定繁中服公开资料 21111111111（Player_111） · 槽位 u1（主号）" in out1[0][1]
+        assert "已绑定 [繁中服(tw)] 21111111111（Player_111） · u1（主号）" in out1[0][1]
+        assert "仅公开资料" in out1[0][1] or "存档已导入" in out1[0][1]
+        assert cloud.default_region == "tw"
 
         out2 = await _collect(plugin.on_bdon_message(_FakeQQEvent("绑定 22222222222", platform_name="qq_official")))
         assert out2 == []
         md2 = sent_rich_calls[-1]["markdown"]["markdown"]["content"]
-        assert "槽位：`u2`（非主号）" in md2
+        assert "u2" in md2
         assert "21111111111" in md2
+        assert "已配对，存档待导入" in md2 or "存档已导入" in md2
+        assert "尚未上传存档" in md2
         btns2 = [b for r in sent_rich_calls[-1]["keyboard"]["keyboard"]["content"]["rows"] for b in r["buttons"]]
         assert any(b["action"]["data"] == "/查资料 u2" for b in btns2)
         assert any(b["action"]["data"] == "/切换账号 u2" for b in btns2)
+        assert not any(b["action"]["data"] == "/导入存档 u2" for b in btns2)
 
-        # 6. Bound user sending bare "绑定" shows status & quick switch button.
+        # 6. Bound user sending "绑定列表" shows status, save-state tags & quick switch button.
         sent_rich_calls.clear()
-        out_status = await _collect(plugin.on_bdon_message(_FakeQQEvent("绑定", platform_name="qq_official")))
+        out_status = await _collect(plugin.on_bdon_message(_FakeQQEvent("绑定列表", platform_name="qq_official")))
         assert out_status == []
+        md_st = sent_rich_calls[-1]["markdown"]["markdown"]["content"]
+        assert "存档未配对" in md_st and ("已配对·待导入" in md_st or "存档已导入" in md_st)
         btns_st = [b for r in sent_rich_calls[-1]["keyboard"]["keyboard"]["content"]["rows"] for b in r["buttons"]]
         assert any(b["action"]["data"] == "/切换账号 u2" for b in btns_st)
 
@@ -477,7 +493,7 @@ def test_end_to_end_binding_flow_with_qq_buttons_and_fallbacks(tmp_path: Path, m
         out_jp = await _collect(plugin.on_bdon_message(_FakeQQEvent("jp 绑定 123456", platform_name="qq_official")))
         assert out_jp == []
         md_jp = sent_rich_calls[-1]["markdown"]["markdown"]["content"]
-        assert "默认区服当前为繁中服（tw）" in md_jp
+        assert "默认区服为繁中服" in md_jp
         btns_jp = [b for r in sent_rich_calls[-1]["keyboard"]["keyboard"]["content"]["rows"] for b in r["buttons"]]
         assert any(b["action"]["data"] == "/默认区服 jp" for b in btns_jp)
 
@@ -497,19 +513,28 @@ def test_end_to_end_binding_flow_with_qq_buttons_and_fallbacks(tmp_path: Path, m
         btns_sw = [b for r in sent_rich_calls[-1]["keyboard"]["keyboard"]["content"]["rows"] for b in r["buttons"]]
         assert any(b["action"]["data"] == "/切换账号 u2" for b in btns_sw)
 
-        # 10. proof_required in private chat attaches auth link + re-import buttons; snapshotVersion==0 deck attaches import button.
+        # 10. proof_required offers MoeNotes pairing + binding list; auto-import failure reports save unavailable.
         sent_rich_calls.clear()
-        out_pr = await _collect(plugin.on_bdon_message(_FakeQQEvent("导入存档 u1", platform_name="qq_official", private=True)))
+        out_pr = await _collect(
+            plugin.on_bdon_message(
+                _FakeQQEvent("组卡 u1 活动4 迷星叫 ex pt 加成3", platform_name="qq_official", private=True)
+            )
+        )
         assert out_pr == []
         btns_pr = [b for r in sent_rich_calls[-1]["keyboard"]["keyboard"]["content"]["rows"] for b in r["buttons"]]
-        assert any(b["action"]["data"] == "https://bdon.moe/account?invite=app_demo" for b in btns_pr)
-        assert any(b["action"]["data"] == "/导入存档" for b in btns_pr)
+        assert any(b["action"]["data"] == "/绑定 MoeNotes" for b in btns_pr)
+        assert any(b["action"]["data"] == "/绑定列表" for b in btns_pr)
+        assert not any(b["action"]["data"] == "/导入存档" for b in btns_pr)
+        assert not any("bdon.moe/account" in str(b["action"]["data"]) for b in btns_pr)
 
         sent_rich_calls.clear()
-        out_dk = await _collect(plugin.on_bdon_message(_FakeQQEvent("组卡 u2", platform_name="qq_official", private=True)))
-        assert out_dk == []
-        btns_dk = [b for r in sent_rich_calls[-1]["keyboard"]["keyboard"]["content"]["rows"] for b in r["buttons"]]
-        assert any(b["action"]["data"] == "/导入存档" for b in btns_dk)
+        out_dk = await _collect(
+            plugin.on_bdon_message(
+                _FakeQQEvent("组卡 u2 活动4 迷星叫 ex pt 加成3", platform_name="qq_official", private=True)
+            )
+        )
+        assert len(out_dk) == 1 and out_dk[0][0] == "plain"
+        assert "暂未取得可用存档" in out_dk[0][1]
 
         # 11. Config qq_official_buttons=False disables rich sending even on qq_official.
         plugin.config["qq_official_buttons"] = False
@@ -520,3 +545,239 @@ def test_end_to_end_binding_flow_with_qq_buttons_and_fallbacks(tmp_path: Path, m
         await plugin.terminate()
 
     _run(scenario())
+
+
+def test_cloud_binding_save_states_unbind_chooser_and_import_followups(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(plugin_main, "_data_dir", lambda _plugin_name: tmp_path)
+
+    class _Cloud:
+        configured = True
+
+        def __init__(self):
+            self.default_region = ""
+            self.bindings = [
+                {"id": 11, "region": "tw", "profileId": "21111111111", "displayName": "Alpha", "slotOrder": 1, "isPrimary": True},
+                {"id": 12, "region": "tw", "profileId": "22222222222", "displayName": "Beta", "slotOrder": 2, "isPrimary": False},
+                {"id": 13, "region": "jp", "profileId": "21111111111", "displayName": "Gamma", "slotOrder": 1, "isPrimary": True},
+            ]
+            self.snapshots = {11: 0, 12: 2, 13: 0}
+            self.unauthorized = {13}
+            self.unavailable = False
+            self.fail_import_ids: set[int] = set()
+            self.deleted: list[int] = []
+            self.set_primary_calls: list[int] = []
+            self.import_calls: list[int] = []
+
+        async def close(self):
+            return None
+
+        async def openplatform_invite(self):
+            return "https://bdon.moe/account?invite=app_demo"
+
+        async def get_preferences(self, *_args, **_kwargs):
+            return self.default_region
+
+        async def list_bindings_with_preferences(self, _p, _u, *, region=None, **_kwargs):
+            rows = [dict(row) for row in self.bindings if region is None or row["region"] == region]
+            return rows, self.default_region
+
+        async def save_access(self, binding_id: int, *, actor, region):
+            if self.unavailable:
+                raise cloud_mod.CloudError("unavailable", status=503, code="owner_verifier_unavailable")
+            if binding_id in self.unauthorized:
+                raise cloud_mod.CloudError("proof required", status=403, code="proof_required")
+            row = next(item for item in self.bindings if item["id"] == binding_id)
+            return plugin_main.SaveAccess(
+                binding_id, region, row["profileId"], 1, self.snapshots.get(binding_id, 0), "pv"
+            )
+
+        async def delete_binding(self, binding_id: int, *, actor=None, region=None):
+            self.deleted.append(binding_id)
+            self.bindings = [item for item in self.bindings if item["id"] != binding_id]
+            return {"deleted": True}
+
+        async def set_primary_binding(self, binding_id: int, *, actor=None, region=None):
+            self.set_primary_calls.append(binding_id)
+            row = next(item for item in self.bindings if item["id"] == binding_id)
+            for item in self.bindings:
+                if item["region"] == row["region"]:
+                    item["isPrimary"] = item["id"] == binding_id
+            return dict(row)
+
+        async def import_save(self, binding_id: int, *, actor=None, region=None):
+            self.import_calls.append(binding_id)
+            if binding_id in self.fail_import_ids:
+                raise cloud_mod.CloudError("save not uploaded", status=404, code="save_unavailable")
+            self.snapshots[binding_id] = 2
+            row = next(item for item in self.bindings if item["id"] == binding_id)
+            return {
+                "bindingId": binding_id,
+                "region": region,
+                "profileId": row["profileId"],
+                "generation": 1,
+                "snapshotVersion": 2,
+                "proofVersion": "pv",
+                "memberCardCount": 27,
+                "supportCardCount": 9,
+            }
+
+        async def save_progression(
+            self, binding_id: int, *, refresh=False, auto_import=True, actor=None, region=None
+        ):
+            row = next(item for item in self.bindings if item["id"] == binding_id)
+            if auto_import and self.snapshots.get(binding_id, 0) == 0:
+                await self.import_save(binding_id, actor=actor, region=region)
+            return {
+                "bindingId": binding_id,
+                "region": region,
+                "profileId": row["profileId"],
+                "generation": 1,
+                "snapshotVersion": self.snapshots.get(binding_id, 0),
+                "proofVersion": "pv",
+                "characterExps": {},
+                "songProgress": [],
+                "highScores": {},
+                "topHighScoreRatings": {},
+                "songHighScoreRatings": {},
+                "memberCards": [],
+                "supportCards": [],
+                "arenaRanks": {},
+                "arenaLp": {},
+                "arenaPresent": False,
+                "missionStageCounts": {},
+            }
+
+    plugin = plugin_main.BdonPlugin(
+        None,
+        {"cloud_base": "http://127.0.0.1:8081", "cloud_api_key": "k", "qq_official_buttons": False},
+    )
+    plugin.data_dir = tmp_path
+    cloud = _Cloud()
+    plugin._cloud_client = cloud
+    plugin._cloud_client_key = ("http://127.0.0.1:8081", "k")
+    plugin.manager.has_required_data = lambda _region: True
+
+    async def _fake_dataset(_region: str, _script: str):
+        return SimpleNamespace(characters={}, songs=[])
+
+    plugin.manager.get_dataset = _fake_dataset
+
+    async def _ranks(*_args, **_kwargs):
+        return []
+
+    plugin._character_rank_rows = _ranks  # type: ignore[method-assign]
+
+    async def _render_page(*_args, **_kwargs):
+        return tmp_path / "rendered.png"
+
+    plugin.renderer.render = _render_page  # type: ignore[method-assign]
+
+    async def scenario():
+        out = await _collect(plugin.on_bdon_message(_FakeQQEvent("绑定列表", platform_name="aiocqhttp", private=True)))
+        text = out[0][1]
+        assert "存档已导入" in text and "存档未配对" in text
+        assert "私聊发送「绑定」配对存档" in text
+        assert cloud.import_calls == [11]
+
+        plugin._binding_save_cache.clear()
+        cloud.snapshots[11] = 0
+        cloud.fail_import_ids = {11}
+        out_fail = await _collect(
+            plugin.on_bdon_message(_FakeQQEvent("绑定列表", platform_name="aiocqhttp", private=True))
+        )
+        assert "已配对·待导入" in out_fail[0][1]
+        assert "尚未上传存档" in out_fail[0][1]
+        cloud.fail_import_ids = set()
+
+        plugin._binding_save_cache.clear()
+        cloud.unavailable = True
+        out_un = await _collect(plugin.on_bdon_message(_FakeQQEvent("绑定列表", platform_name="aiocqhttp", private=True)))
+        assert "存档核验暂不可用" in out_un[0][1]
+        assert "存档核验不可用" in out_un[0][1]
+        cloud.unavailable = False
+        plugin._binding_save_cache.clear()
+
+        out_choose = await _collect(plugin.on_bdon_message(_FakeQQEvent("解绑存档", platform_name="aiocqhttp", private=True)))
+        assert "请选择要解绑的账号槽位" in out_choose[0][1]
+        assert cloud.deleted == []
+
+        out_amb = await _collect(
+            plugin.on_bdon_message(_FakeQQEvent("切换账号 21111111111", platform_name="aiocqhttp", private=True))
+        )
+        assert "在多个区服都有绑定" in out_amb[0][1]
+        assert cloud.set_primary_calls == []
+
+        out_unbind_amb = await _collect(
+            plugin.on_bdon_message(_FakeQQEvent("解绑存档 21111111111", platform_name="aiocqhttp", private=True))
+        )
+        assert "在多个区服都有绑定" in out_unbind_amb[0][1]
+        assert cloud.deleted == []
+        out_unbind_jp = await _collect(
+            plugin.on_bdon_message(_FakeQQEvent("jp 解绑存档 21111111111", platform_name="aiocqhttp", private=True))
+        )
+        assert "已解绑" in out_unbind_jp[0][1]
+        assert cloud.deleted == [13]
+
+        # First save-dependent command auto-imports the authorized slot, then renders.
+        assert cloud.snapshots[11] == 0
+        out_sp = await _collect(
+            plugin.on_bdon_message(_FakeQQEvent("查歌曲进度", platform_name="aiocqhttp", private=True))
+        )
+        assert out_sp and out_sp[0][0] == "image"
+        assert cloud.snapshots[11] == 2
+        assert cloud.import_calls[-1] == 11
+
+        out_u1 = await _collect(plugin.on_bdon_message(_FakeQQEvent("解绑存档 u1", platform_name="aiocqhttp", private=True)))
+        assert "已解绑" in out_u1[0][1]
+        assert cloud.deleted == [13, 11]
+
+        out_all = await _collect(plugin.on_bdon_message(_FakeQQEvent("解绑存档 全部", platform_name="aiocqhttp", private=True)))
+        assert "已解绑" in out_all[0][1]
+        assert sorted(cloud.deleted) == [11, 12, 13]
+        await plugin.terminate()
+
+    _run(scenario())
+
+
+def test_binding_prompt_builders_save_states_unbind_and_auto_import() -> None:
+    rows = [
+        {"id": 1, "region": "tw", "profileId": "21111111111", "displayName": "A", "slotOrder": 1, "isPrimary": True},
+        {"id": 2, "region": "tw", "profileId": "22222222222", "displayName": "B", "slotOrder": 2, "isPrimary": False},
+        {"id": 3, "region": "jp", "profileId": "123456", "displayName": "C", "slotOrder": 1, "isPrimary": True},
+    ]
+    status = binding_ui.build_bind_status_prompt(
+        rows,
+        default_region="tw",
+        save_states={1: binding_ui.SAVE_STATE_IMPORTED, 2: binding_ui.SAVE_STATE_AUTHORIZED},
+        is_private=True,
+        has_cloud=True,
+        invite_url="https://bdon.moe/account?invite=app_demo",
+    )
+    assert "存档已导入" in status.plain_text and "确认已上传存档后" in status.plain_text
+    status_data = [btn.data for btn in status.buttons]
+    assert "/查歌曲进度" in status_data and "/组卡" in status_data
+    assert "/绑定 MoeNotes" in status_data
+    assert not any(data.startswith("/导入存档") for data in status_data)
+    assert "https://bdon.moe/account?invite=app_demo" not in status_data
+
+    unbind = binding_ui.build_unbind_prompt(rows, default_region="tw")
+    assert "请选择要解绑的账号槽位" in unbind.plain_text
+    unbind_data = [btn.data for btn in unbind.buttons]
+    assert "/解绑存档 u1" in unbind_data and "/解绑存档 u2" in unbind_data
+    assert "/jp 解绑存档 u1" in unbind_data
+
+    success = binding_ui.build_bind_success_prompt(
+        region="tw",
+        profile_id="21111111111",
+        slot_order=2,
+        is_primary=False,
+        save_state=binding_ui.SAVE_STATE_IMPORTED,
+        is_private=True,
+        has_cloud=True,
+    )
+    assert "存档已导入" in success.plain_text
+    success_data = [btn.data for btn in success.buttons]
+    assert "/查歌曲进度 u2" in success_data and "/组卡 u2" in success_data
+    assert not any(data.startswith("/导入存档") for data in success_data)

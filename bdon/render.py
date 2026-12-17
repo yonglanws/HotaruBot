@@ -116,6 +116,9 @@ RENDER_CACHE_TTL: dict[str, float] = {
     "help.html": 1800.0,
     "catalog.html": 1800.0,
     "ranking.html": 30.0,
+    "song_ranking.html": 30.0,
+    "arena_ranking.html": 30.0,
+    "arena_player.html": 30.0,
     "profile.html": 600.0,
     "song_progress.html": 300.0,
     "chart_preview.html": 3600.0,
@@ -549,18 +552,21 @@ def _save_render(
         temporary.replace(path)
     finally:
         temporary.unlink(missing_ok=True)
+    stamped: list[tuple[float, Path]] = []
     try:
-        files = sorted(
-            output_dir.glob("bdon-*"),
-            key=lambda item: item.stat().st_mtime,
-            reverse=True,
-        )
+        candidates = list(output_dir.glob("bdon-*"))
     except OSError:
         return path
-    cutoff = time.time() - 3 * 24 * 3600
-    for index, old in enumerate(files):
+    for item in candidates:
         try:
-            if old != path and (index >= keep_files or old.stat().st_mtime < cutoff):
+            stamped.append((item.stat().st_mtime, item))
+        except OSError:
+            continue
+    stamped.sort(key=lambda pair: pair[0], reverse=True)
+    cutoff = time.time() - 3 * 24 * 3600
+    for index, (mtime, old) in enumerate(stamped):
+        try:
+            if old != path and (index >= keep_files or mtime < cutoff):
                 old.unlink()
         except OSError:
             continue

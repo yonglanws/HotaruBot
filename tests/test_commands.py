@@ -633,7 +633,8 @@ def test_sync_lifecycle_gating_and_chart_cache_clear(tmp_path) -> None:
     asyncio.run(run())
 
 
-def test_gacha_single_sync_and_chart_jacket_error_guards() -> None:
+def test_gacha_single_sync_and_chart_jacket_error_guards(monkeypatch, tmp_path) -> None:
+    monkeypatch.setattr(plugin_main, "_data_dir", lambda _: tmp_path)
     plugin = plugin_main.BdonPlugin(None, {"auto_sync": False})
 
     # _handle_gacha should not call sync_region before get_dataset(..., force_sync=True).

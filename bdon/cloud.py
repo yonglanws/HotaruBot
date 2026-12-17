@@ -1,12 +1,13 @@
-"""Async HTTP client for ournotes-cloud (Go backend + Haneoka worker)."""
+"""Async HTTP client for ournotes-cloud (Go backend + ournotes-deck worker)."""
 
 from __future__ import annotations
 
 import asyncio
 import json
+import re
 import uuid
 from typing import Any
-from urllib.parse import quote
+from urllib.parse import parse_qsl, quote, urlsplit
 
 import aiohttp
 
@@ -80,6 +81,58 @@ def parse_cloud_profile(payload: Any, region: str, profile_id: str) -> PlayerPro
     )
 
 
+_DEFAULT_INVITE_BASE = "https://bdon.moe/account"
+
+
+def _invite_base_parts(base: str) -> Any:
+    try:
+        parts = urlsplit((base or "").strip())
+        port = parts.port
+    except ValueError:
+        return None
+    if (
+        parts.scheme != "https" or not parts.hostname
+        or parts.username is not None or parts.password is not None
+        or parts.query or parts.fragment or not parts.path.rstrip("/")
+    ):
+        return None
+    return parts
+
+
+def validate_binding_link(data: Any, *, invite_base: str = _DEFAULT_INVITE_BASE) -> dict[str, Any]:
+    """Accept only the configured https MoeNotes account page and matching ticket."""
+    expected = _invite_base_parts(invite_base) or _invite_base_parts(_DEFAULT_INVITE_BASE)
+    if isinstance(data, dict) and expected is not None:
+        ticket, code = data.get("ticket"), data.get("code")
+        invite, ttl = data.get("invite"), data.get("expiresIn")
+        if (
+            isinstance(ticket, str) and re.fullmatch(r"[A-Za-z0-9_-]{43}", ticket)
+            and isinstance(code, str) and re.fullmatch(r"[0-9]{6}", code)
+            and isinstance(invite, str)
+            and type(ttl) is int and 0 < ttl <= 300
+        ):
+            try:
+                parts = urlsplit(invite)
+                port = parts.port
+            except ValueError:
+                parts, port = None, None
+            query = parse_qsl(parts.query, keep_blank_values=True) if parts is not None else []
+            if (
+                parts is not None
+                and parts.scheme == "https"
+                and parts.hostname is not None
+                and parts.hostname.lower() == expected.hostname.lower()
+                and (port or 443) == (expected.port or 443)
+                and parts.username is None and parts.password is None
+                and parts.path.rstrip("/") == expected.path.rstrip("/")
+                and len(query) == 1 and query[0][0] == "invite"
+                and bool(re.fullmatch(r"[A-Za-z0-9._~%+-]+", query[0][1] or ""))
+                and parts.fragment == "bind=" + ticket
+            ):
+                return data
+    raise CloudError("MoeNotes 绑定链接格式无效", code="protocol")
+
+
 class CloudClient:
     """Thin async client for ``ournotes-cloud``."""
 
@@ -89,10 +142,12 @@ class CloudClient:
         api_key: str = "",
         timeout: int = 20,
         session: aiohttp.ClientSession | None = None,
+        invite_base: str = "",
     ) -> None:
         self.base = (base or "").strip().rstrip("/")
         self.api_key = (api_key or "").strip()
         self.timeout = max(3, int(timeout))
+        self.invite_base = (invite_base or _DEFAULT_INVITE_BASE).strip().rstrip("/")
         self._session = session
         self._owns_session = session is None
 
@@ -128,6 +183,7 @@ class CloudClient:
         actor: Actor | None = None,
         region: str | None = None,
         request_id: str | None = None,
+        timeout: float | None = None,
     ) -> Any:
         if not self.configured:
             raise CloudError("尚未配置 ournotes-cloud 地址（cloud_base）", code="not_configured")
@@ -136,7 +192,9 @@ class CloudClient:
         headers: dict[str, str] = {"Accept": accept, "X-Request-Id": req_id}
         if self.api_key:
             headers["Authorization"] = f"Bearer {self.api_key}"
-        options = {}
+        options: dict[str, Any] = {}
+        if timeout is not None and timeout > 0:
+            options["timeout"] = aiohttp.ClientTimeout(total=float(timeout))
         if actor is not None:
             headers.update(actor.headers(region))
             options["allow_redirects"] = False
@@ -269,6 +327,54 @@ class CloudClient:
         )
         return payload if isinstance(payload, dict) else {}
 
+    async def music_ranking(self, region: str, music_id: int) -> dict[str, Any]:
+        """Public score leaderboard for one song."""
+        payload = await self.get_json(
+            f"/v1/music/{quote(region, safe='')}/{int(music_id)}/ranking"
+        )
+        if not isinstance(payload, dict):
+            raise CloudError("ournotes-cloud 返回了无法识别的歌曲排位格式", code="protocol")
+        return payload
+
+    async def arena_ranking(
+        self,
+        region: str,
+        season_id: int,
+        ranking_start: int,
+        ranking_end: int,
+        *,
+        band_id: int | None = None,
+    ) -> dict[str, Any]:
+        """Public Arena leaderboard; an explicit ``band_id=0`` remains a query parameter."""
+        params = {"bandId": str(int(band_id))} if band_id is not None else None
+        payload = await self.get_json(
+            f"/v1/arena/{quote(region, safe='')}/{int(season_id)}/ranking/"
+            f"{int(ranking_start)}/{int(ranking_end)}",
+            params=params,
+        )
+        if not isinstance(payload, dict):
+            raise CloudError("ournotes-cloud 返回了无法识别的激奏舞台排行格式", code="protocol")
+        return payload
+
+    async def arena_player(
+        self,
+        region: str,
+        season_id: int,
+        band_id: int,
+        profile_id: str,
+        *,
+        window: int = 5,
+    ) -> dict[str, Any]:
+        """Personal Arena row and surrounding rank window for one profile id."""
+        payload = await self.get_json(
+            f"/v1/arena/{quote(region, safe='')}/{int(season_id)}/player/"
+            f"{quote(str(profile_id), safe='')}",
+            params={"bandId": str(int(band_id)), "window": str(int(window))},
+        )
+        if not isinstance(payload, dict):
+            raise CloudError("ournotes-cloud 返回了无法识别的个人激奏排行格式", code="protocol")
+        return payload
+
     async def ranking_line(self, region: str, event_id: int, ranks: str = "1,10,100") -> dict[str, Any]:
         """Current line from the optional ranking history service."""
         payload = await self.get_json(
@@ -321,6 +427,27 @@ class CloudClient:
         return None
 
     # -- binding / save / deck endpoints --------------------------------------
+
+    @staticmethod
+    def _require_private_actor(actor: Actor) -> None:
+        if not actor.private or actor.group:
+            raise CloudError("MoeNotes 绑定仅限私聊", status=403, code="binding_scope_required")
+
+    async def create_binding_link(self, *, actor: Actor) -> dict[str, Any]:
+        self._require_private_actor(actor)
+        data = await self.request("POST", "/v1/binding-links", json_body={}, actor=actor)
+        return validate_binding_link(data, invite_base=self.invite_base)
+
+    async def binding_link_status(self, ticket: str, *, actor: Actor) -> dict[str, Any]:
+        self._require_private_actor(actor)
+        if not isinstance(ticket, str) or not re.fullmatch(r"[A-Za-z0-9_-]{43}", ticket):
+            raise CloudError("MoeNotes 绑定状态无效", code="protocol")
+        data = await self.request(
+            "POST", "/v1/binding-links/status", json_body={"ticket": ticket}, actor=actor,
+        )
+        if not isinstance(data, dict) or data.get("state") not in ("pending", "expired", "completed"):
+            raise CloudError("MoeNotes 绑定状态无效", code="protocol")
+        return data
 
     async def list_bindings_with_preferences(
         self, platform: str, user_id: str, *, actor: Actor | None = None, region: str | None = None
@@ -419,7 +546,7 @@ class CloudClient:
         access = SaveAccess.from_response(payload, binding_id, region)
         if access is None:
             raise CloudError(
-                "无法核验当前存档归属（需要 bdon.moe 存档授权与云端核验来源）",
+                "当前账号尚未完成 MoeNotes 存档配对，请私聊发送「绑定 MoeNotes」重新配对",
                 status=403, code="proof_required",
             )
         return access
@@ -429,7 +556,7 @@ class CloudClient:
     ) -> dict[str, Any]:
         payload = await self.request(
             "POST", "/v1/saves/import", json_body={"bindingId": int(binding_id)},
-            actor=actor, region=region,
+            actor=actor, region=region, timeout=max(float(self.timeout), 60.0),
         )
         return payload if isinstance(payload, dict) else {}
 
@@ -441,8 +568,10 @@ class CloudClient:
             "refresh": "1" if refresh else "0",
             "autoImport": "1" if auto_import else "0",
         }
+        req_timeout = max(float(self.timeout), 60.0) if (auto_import or refresh) else None
         payload = await self.request(
-            "GET", f"/v1/saves/progression/{int(binding_id)}", params=params, actor=actor, region=region
+            "GET", f"/v1/saves/progression/{int(binding_id)}", params=params, actor=actor, region=region,
+            timeout=req_timeout,
         )
         return payload if isinstance(payload, dict) else {}
 
@@ -470,7 +599,7 @@ class CloudClient:
                 "difficulty": difficulty,
                 "goal": goal,
             },
-            actor=actor, region=region,
+            actor=actor, region=region, timeout=max(float(self.timeout), 60.0),
         )
         return payload if isinstance(payload, dict) else {}
 
