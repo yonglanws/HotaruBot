@@ -245,7 +245,7 @@ def test_help_template_tolerates_empty_or_missing_groups() -> None:
         assert '<article class="cmd-card' not in html
 
 
-def test_full_help_page_shows_registry_usage_aliases_and_project_credits() -> None:
+def test_full_help_page_shows_registry_usage_aliases_without_credits() -> None:
     full_groups = help_mod.help_groups(full=True)
     html = _render_help_page(full_groups, full_help=True)
 
@@ -256,9 +256,15 @@ def test_full_help_page_shows_registry_usage_aliases_and_project_credits() -> No
                 assert 'class="cmd-usage"' in html
             for alias in item["aliases"]:
                 assert f'<span class="alias-chip">{alias}</span>' in html, alias
-    assert "搜索技巧" in html and "致谢与关联项目" in html
+    # The full guide is command reference only: no tips/credits/footer or
+    # blue-background decorative labels.
+    assert "搜索技巧" not in html and "致谢与关联项目" not in html
+    assert "其他查看方式" not in html and "更多帮助" not in html
+    assert 'class="cmd-badge"' not in html
+    assert 'class="help-format-main"' not in html
+    assert "help-credit-note" not in html
     for credit in ("StarMoe / bdon.moe", "moenotes-chart-renderer", "StarMoe-org/ournotes-deck", "AstrBot", "HotaruBot"):
-        assert credit in html, credit
+        assert credit not in html, credit
 
 
 def test_registry_drives_default_and_full_help_groups() -> None:

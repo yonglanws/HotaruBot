@@ -12,11 +12,10 @@
   .help-title{font-size:36px;line-height:1.18;font-weight:700;margin:2px 0 0;color:var(--text)}
   .help-intro{font-size:17px;line-height:1.58;margin:7px 0 0;color:var(--muted)}
   .help-format{display:flex;align-items:center;flex-wrap:wrap;gap:7px;margin-top:12px}
-  .help-format span,.help-tip-code{
+  .help-format span{
     display:inline-flex;align-items:center;padding:3px 10px;border:1px solid var(--outline);
     border-radius:var(--radius-sm);background:var(--surface-low);font-size:14.5px;color:var(--text)
   }
-  .help-format .help-format-main{background:var(--primary-soft);border-color:color-mix(in srgb,var(--primary) 26%,transparent);color:var(--primary-deep);font-weight:600}
   .help-pills{display:flex;align-items:center;flex-wrap:wrap;gap:6px;margin-top:11px}
   .help-pill{
     display:inline-flex;align-items:center;padding:3px 9px;border-radius:999px;
@@ -43,10 +42,6 @@
   }
   .cmd-name{font-size:20px;line-height:1.3;font-weight:700;color:var(--text);overflow-wrap:anywhere}
   .help-page.is-full .cmd-name{font-size:18.5px}
-  .cmd-badge{
-    margin-left:auto;padding:2px 7px;border-radius:6px;flex:0 0 auto;
-    background:var(--primary-soft);color:var(--primary-deep);font-size:12.5px;font-weight:600
-  }
   .cmd-desc{margin:6px 0 0;color:var(--muted);font-size:16px;line-height:1.5}
   .help-page.is-full .cmd-desc{font-size:14.5px;line-height:1.45}
   .cmd-usage{
@@ -70,32 +65,13 @@
   }
   .help-footer-label{margin-right:3px;color:var(--muted);font-size:15.5px;font-weight:500}
   .help-footer-code{
-    padding:4px 10px;border-radius:7px;background:var(--primary-soft);
-    color:var(--primary-deep);font-size:14.5px;font-weight:600;
+    padding:4px 10px;border-radius:7px;background:var(--surface-low);
+    border:1px solid var(--outline);color:var(--text);font-size:14.5px;font-weight:600;
     font-family:"SFMono-Regular",Consolas,"Noto Sans Mono",monospace
   }
 
-  .help-note-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
-  .help-note{
-    padding:12px 14px;border:1px solid var(--outline);border-radius:var(--radius-md);
-    background:var(--surface);color:var(--muted);font-size:14.5px;line-height:1.58;
-    box-shadow:var(--shadow-soft)
-  }
-  .help-note strong{color:var(--text);font-weight:600}
-  .help-tip-code{font-size:13.5px;padding:1px 7px;margin:0 1px}
-  .help-credits{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
-  .help-credit{
-    padding:11px 14px;border:1px solid var(--outline);border-radius:var(--radius-md);
-    background:var(--surface);box-shadow:var(--shadow-soft)
-  }
-  .help-credit-title{font-size:16px;font-weight:700;color:var(--text)}
-  .help-credit-body{margin-top:3px;font-size:14px;line-height:1.5;color:var(--muted)}
-  .help-credit-note{
-    grid-column:1/-1;margin:0;padding:10px 14px;border-radius:var(--radius-md);
-    background:var(--primary-soft);color:var(--primary-deep);font-size:14px;line-height:1.5
-  }
   @media (max-width:720px){
-    .cmd-grid,.help-page.is-full .cmd-grid,.help-note-grid,.help-credits{grid-template-columns:1fr}
+    .cmd-grid,.help-page.is-full .cmd-grid{grid-template-columns:1fr}
     .cmd-card.wide{grid-column:auto}
     .help-title{font-size:29px}
   }
@@ -113,7 +89,7 @@
     {% if full_help %}
     <p class="help-intro">直接发送指令即可，不必加斜杠。资料与组卡默认使用主号；支持多词组合筛图鉴、p2 翻页与群内 @群友 查询。</p>
     <div class="help-format">
-      <span>区服前缀</span><span class="help-format-main">指令</span><span>关键词 / u1..uN / 条件</span>
+      <span>区服前缀</span><span>指令</span><span>关键词 / u1..uN / 条件</span>
       <span>例：{{ region_prefix }}查歌 迷星叫</span>
       <span>例：{{ region_prefix }}查卡 MyGO 4星</span>
     </div>
@@ -134,7 +110,6 @@
       <div class="cmd-head">
         <span class="cmd-icon">{{ item.get('icon', '•') }}</span>
         <span class="cmd-name">{{ item.get('command', '') }}</span>
-        {% if full_help and item.get('badge') %}<span class="cmd-badge">{{ item.badge }}</span>{% endif %}
       </div>
       {% if item.get('desc') %}<p class="cmd-desc">{{ item.desc }}</p>{% endif %}
       {% if full_help and item.get('usage') %}<div class="cmd-usage">用法：{{ item.usage }}</div>{% endif %}
@@ -151,45 +126,7 @@
   </div>
   {% endfor %}
 
-  {% if full_help %}
-  {{ section_title('搜索技巧', '关键词、区服与账号') }}
-  <div class="help-note-grid">
-    <div class="help-note"><strong>区服与简繁：</strong>支持 <span class="help-tip-code">jp查歌</span> / <span class="help-tip-code">jp 查歌</span>；<span class="help-tip-code">cn</span> 显示繁中服简体、<span class="help-tip-code">tw</span>/<span class="help-tip-code">hk</span> 显示繁体，发送 <span class="help-tip-code">默认区服 jp</span> 可长期保存偏好。</div>
-    <div class="help-note"><strong>多词筛选与别名：</strong><span class="help-tip-code">查歌</span> / <span class="help-tip-code">查卡</span> / <span class="help-tip-code">查支援卡</span> 支持空格多词组合过滤（如 <span class="help-tip-code">查卡 MyGO 4星 红赤</span>、<span class="help-tip-code">查歌 EX>=27</span>），结果过多可接 <span class="help-tip-code">p2</span> 翻页；支持角色与歌曲投稿别名。</div>
-    <div class="help-note"><strong>多账号、@群友与隐私：</strong>多账号可用 <span class="help-tip-code">u1..uN</span> 切换，群内支持 <span class="help-tip-code">@群友</span> 查资料/名片/个人排行；发送 <span class="help-tip-code">隐私设置</span>（<span class="help-tip-code">隐藏id</span> / <span class="help-tip-code">隐藏资料</span> / <span class="help-tip-code">隐藏sk</span>）可按需隐藏。</div>
-    <div class="help-note"><strong>组卡与单条帮助：</strong><span class="help-tip-code">组卡</span> 支持加 <span class="help-tip-code">顶配</span> 模拟全卡满练；高级条件见 <span class="help-tip-code">组卡说明</span>。任意指令后加 <span class="help-tip-code">help</span> 可看纯文本详细用法。</div>
-  </div>
-
-  {{ section_title('致谢与关联项目', '开源代码、数据与服务') }}
-  <div class="help-credits">
-    <article class="help-credit">
-      <div class="help-credit-title">StarMoe / bdon.moe</div>
-      <div class="help-credit-body">提供 MasterData、游戏素材、Open Platform、存档授权及图鉴数值计算参考。</div>
-    </article>
-    <article class="help-credit">
-      <div class="help-credit-title">moenotes-chart-renderer</div>
-      <div class="help-credit-body">参考并移植 2D 24 轨谱面解析、物量统计与整谱排版。项目：luoxiadesu/moenotes-chart-renderer（MIT）。</div>
-    </article>
-    <article class="help-credit">
-      <div class="help-credit-title">ournotes-deck</div>
-      <div class="help-credit-body">组卡搜索引擎与数据集来自 StarMoe-org/ournotes-deck，采用 MIT / Apache-2.0 双许可。</div>
-    </article>
-    <article class="help-credit">
-      <div class="help-credit-title">AstrBot · HotaruBot · Haneoka</div>
-      <div class="help-credit-body">AstrBot 提供插件框架；HotaruBot 提供云端缓存、榜线历史、加密存档与组卡调度；Haneoka 提供个人激奏排行查询。</div>
-    </article>
-    <p class="help-credit-note">MasterData、游戏素材与原图版权归 StarMoe 及游戏权利方所有；本插件代码采用 GPL-3.0。Deck search by ournotes-deck — https://github.com/StarMoe-org/ournotes-deck</p>
-  </div>
-
-  <footer class="help-footer">
-    <span class="help-footer-label">其他查看方式</span>
-    <span class="help-footer-code">帮助 常用</span>
-    <span class="help-footer-code">&lt;指令&gt; help</span>
-    <span class="help-footer-code">组卡说明</span>
-    <span class="help-footer-code">默认区服</span>
-    <span class="help-footer-code">隐私设置</span>
-  </footer>
-  {% else %}
+  {% if not full_help %}
   <footer class="help-footer">
     <span class="help-footer-label">更多帮助</span>
     <span class="help-footer-code">帮助</span>
@@ -202,3 +139,4 @@
   {% endif %}
 </div>
 {% endblock %}
+{% block footer %}{% endblock %}
