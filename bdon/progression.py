@@ -23,6 +23,7 @@ import struct
 from typing import Any, Callable, Iterable, Mapping
 
 from .models import Dataset
+from .numeric import coerce_int
 from .save import OwnedCard, SaveSummary
 
 TableReader = Callable[[str, str], list[dict[str, Any]]]
@@ -67,7 +68,9 @@ def _group_rows(
 ) -> dict[int, list[Mapping[str, Any]]]:
     grouped: dict[int, list[Mapping[str, Any]]] = {}
     for row in rows:
-        group = int(row.get(key) or 0)
+        if not isinstance(row, Mapping):
+            continue
+        group = coerce_int(row.get(key), 0)
         grouped.setdefault(group, []).append(row)
     return grouped
 
@@ -76,43 +79,49 @@ def _level_row(
     rows: list[Mapping[str, Any]], exp: int
 ) -> Mapping[str, Any] | None:
     """The last row whose cumulative experience does not exceed ``exp``."""
+    rows = [row for row in rows if isinstance(row, Mapping)]
+    if not rows:
+        return None
     current: Mapping[str, Any] | None = None
-    for row in sorted(rows, key=lambda item: int(item.get("_level") or 0)):
-        if int(row.get("_exp") or 0) <= exp:
+    for row in sorted(rows, key=lambda item: coerce_int(item.get("_level"), 0)):
+        if coerce_int(row.get("_exp"), 0) <= exp:
             current = row
         else:
             break
-    return current or (sorted(rows, key=lambda item: int(item.get("_level") or 0))[0] if rows else None)
+    return current or sorted(rows, key=lambda item: coerce_int(item.get("_level"), 0))[0]
 
 
 def _current_row(
     rows: list[Mapping[str, Any]], key: str, value: int
 ) -> Mapping[str, Any] | None:
     """The last row whose step does not exceed ``value``."""
+    rows = [row for row in rows if isinstance(row, Mapping)]
+    if not rows:
+        return None
     current: Mapping[str, Any] | None = None
-    for row in sorted(rows, key=lambda item: int(item.get(key) or 0)):
-        if int(row.get(key) or 0) <= value:
+    for row in sorted(rows, key=lambda item: coerce_int(item.get(key), 0)):
+        if coerce_int(row.get(key), 0) <= value:
             current = row
         else:
             break
-    return current or (sorted(rows, key=lambda item: int(item.get(key) or 0))[0] if rows else None)
+    return current or sorted(rows, key=lambda item: coerce_int(item.get(key), 0))[0]
 
 
 def _rates(row: Mapping[str, Any] | None) -> tuple[int, int, int]:
     if row is None:
         return (0, 0, 0)
     return (
-        int(row.get("_performanceRate") or 0),
-        int(row.get("_technicRate") or 0),
-        int(row.get("_visualRate") or 0),
+        coerce_int(row.get("_performanceRate"), 0),
+        coerce_int(row.get("_technicRate"), 0),
+        coerce_int(row.get("_visualRate"), 0),
     )
 
 
 def _base(row: Mapping[str, Any]) -> tuple[int, int, int]:
     return (
-        int(row.get("_performancePowerMax") or 0),
-        int(row.get("_technicPowerMax") or 0),
-        int(row.get("_visualPowerMax") or 0),
+        coerce_int(row.get("_performancePowerMax"), 0),
+        coerce_int(row.get("_technicPowerMax"), 0),
+        coerce_int(row.get("_visualPowerMax"), 0),
     )
 
 
@@ -123,14 +132,14 @@ def _member_power(
     awakes: Mapping[int, list[Mapping[str, Any]]],
     ranks: Mapping[int, list[Mapping[str, Any]]],
 ) -> int:
-    level = _level_row(levels.get(int(row.get("_memberCardLevelGroup") or 0), []), owned.exp)
+    level = _level_row(levels.get(coerce_int(row.get("_memberCardLevelGroup"), 0), []), owned.exp)
     awake = _current_row(
-        awakes.get(int(row.get("_memberCardAwakeGroup") or 0), []),
+        awakes.get(coerce_int(row.get("_memberCardAwakeGroup"), 0), []),
         "_awakeCount",
         owned.awake,
     )
     rank = _current_row(
-        ranks.get(int(row.get("_memberCardRankGroup") or 0), []),
+        ranks.get(coerce_int(row.get("_memberCardRankGroup"), 0), []),
         "_rank",
         owned.rank,
     )
@@ -152,7 +161,7 @@ def _support_power(
     levels: Mapping[int, list[Mapping[str, Any]]],
 ) -> int:
     level = _level_row(
-        levels.get(int(row.get("_supportCardLevelGroup") or 0), []), owned.exp
+        levels.get(coerce_int(row.get("_supportCardLevelGroup"), 0), []), owned.exp
     )
     base = _base(row)
     rates = _rates(level)
@@ -167,7 +176,11 @@ def _band_power(
 ) -> dict[int, int]:
     totals: dict[int, int] = {}
     if summary.member_cards:
-        rows = {int(row.get("_id") or 0): row for row in read_table(region, "MasterMemberCard")}
+        rows = {
+            coerce_int(row.get("_id"), 0): row
+            for row in read_table(region, "MasterMemberCard")
+            if isinstance(row, Mapping)
+        }
         levels = _group_rows(read_table(region, "MasterMemberCardLevel"))
         awakes = _group_rows(read_table(region, "MasterMemberCardAwake"))
         ranks = _group_rows(read_table(region, "MasterMemberCardRank"))
@@ -175,19 +188,23 @@ def _band_power(
         for owned in summary.member_cards:
             row = rows.get(owned.master_id)
             band_id = card_band.get(owned.master_id)
-            if not row or not band_id:
+            if not row or coerce_int(band_id, 0) <= 0:
                 continue
             totals[band_id] = totals.get(band_id, 0) + _member_power(
                 row, owned, levels, awakes, ranks
             )
     if summary.support_cards:
-        rows = {int(row.get("_id") or 0): row for row in read_table(region, "MasterSupportCard")}
+        rows = {
+            coerce_int(row.get("_id"), 0): row
+            for row in read_table(region, "MasterSupportCard")
+            if isinstance(row, Mapping)
+        }
         levels = _group_rows(read_table(region, "MasterSupportCardLevel"))
         support_band = {support.id: support.band_id for support in dataset.supports}
         for owned in summary.support_cards:
             row = rows.get(owned.master_id)
             band_id = support_band.get(owned.master_id)
-            if not row or not band_id:
+            if not row or coerce_int(band_id, 0) <= 0:
                 continue
             totals[band_id] = totals.get(band_id, 0) + _support_power(row, owned, levels)
     return totals

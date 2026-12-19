@@ -6,6 +6,7 @@ import asyncio
 from collections import OrderedDict
 import json
 import logging
+import math
 import os
 import shutil
 import threading
@@ -32,10 +33,16 @@ from .constants import (
     SCRIPT_TEXT_FIELDS,
 )
 from .models import Dataset, DatasetBuilder
+from .numeric import strict_json_loads
 
 logger = logging.getLogger("astrbot")
 
 _ATOMIC_WRITE_LOCK = threading.Lock()
+
+
+def _parse_json_bytes(data: bytes) -> Any:
+    """Decode and parse downloaded JSON; intended to run in a worker thread."""
+    return strict_json_loads(data.decode("utf-8"))
 
 _GITHUB_API_HOST = "api.github.com"
 _VERSION_CACHE_TTL = 20.0
@@ -945,7 +952,7 @@ class MasterDataManager:
             return probe
 
         try:
-            payload = json.loads(body.decode("utf-8"))
+            payload = await asyncio.to_thread(_parse_json_bytes, body)
         except (UnicodeDecodeError, ValueError):
             return None
         if not isinstance(payload, dict) or not payload.get("sha"):
@@ -978,7 +985,7 @@ class MasterDataManager:
                 status, _, body = await self._request_bytes(url, dict(_GITHUB_HEADERS))
                 if status != 200:
                     return None
-                payload = json.loads(body.decode("utf-8"))
+                payload = await asyncio.to_thread(_parse_json_bytes, body)
             except Exception as exc:  # noqa: BLE001 - fall back to Tier 2
                 logger.debug("[bdon] GitHub tree fetch failed, falling back: %s", exc)
                 return None
@@ -1036,7 +1043,7 @@ class MasterDataManager:
                                 self._version_cache = (time.time(), cached_payload, new_etag)
                                 payload = cached_payload
                                 break
-                            parsed = json.loads(data.decode("utf-8"))
+                            parsed = await asyncio.to_thread(_parse_json_bytes, data)
                             if isinstance(parsed, dict):
                                 new_etag = _header_ci(resp_headers, "etag")
                                 self._version_cache = (time.time(), parsed, new_etag)
@@ -1070,7 +1077,8 @@ class MasterDataManager:
                 status, resp_headers, data = await self._request_bytes(url, headers)
                 if status == 304:
                     return None, _header_ci(resp_headers, "etag") or etag or "", True
-                return json.loads(data.decode("utf-8")), _header_ci(resp_headers, "etag"), False
+                parsed = await asyncio.to_thread(_parse_json_bytes, data)
+                return parsed, _header_ci(resp_headers, "etag"), False
             except Exception as exc:  # noqa: BLE001 - try the next mirror
                 errors.append(f"{source}: {exc}")
         raise MasterDataError("; ".join(errors[-2:]) or "no source available")
@@ -1085,35 +1093,45 @@ class MasterDataManager:
             raise MasterDataError("GitHub API 配额已用尽")
         return await self._fetch_bytes(url, headers)
 
-    def _note_github_quota(self, url: str, response: aiohttp.ClientResponse) -> None:
-        """Remembers when the GitHub API quota runs out so later files skip it."""
+    def _persist_blocked_quota(self) -> None:
+        repo_meta = self.local_repo_meta()
+        repo_meta["api_blocked_until"] = self._api_blocked_until
+        try:
+            _write_json_atomic(self.repo_meta_path(), repo_meta)
+        except OSError:
+            pass
+
+    def _note_github_quota(
+        self, url: str, response: aiohttp.ClientResponse
+    ) -> bool:
+        """Updates the in-memory quota state; returns True when metadata must persist."""
         if not is_github_api_source(url):
-            return
+            return False
         try:
             remaining = int(response.headers.get("x-ratelimit-remaining", "1"))
         except (TypeError, ValueError):
-            return
+            return False
         if remaining > 0:
-            return
+            return False
         try:
             reset_at = float(response.headers.get("x-ratelimit-reset", "0"))
         except (TypeError, ValueError):
             reset_at = 0.0
-        if reset_at <= time.time():
-            reset_at = time.time() + 60
-        if reset_at > time.time():
+        now = time.time()
+        if not math.isfinite(reset_at) or reset_at <= now:
+            reset_at = now + 60
+        reset_at = min(reset_at, now + 86400.0)
+        should_persist = False
+        if reset_at > now:
+            before = self._api_blocked_until
             self._api_blocked_until = max(self._api_blocked_until, reset_at)
-            repo_meta = self.local_repo_meta()
-            repo_meta["api_blocked_until"] = self._api_blocked_until
-            try:
-                _write_json_atomic(self.repo_meta_path(), repo_meta)
-            except OSError:
-                pass
+            should_persist = self._api_blocked_until > before
         if not self._api_quota_warned:
             self._api_quota_warned = True
             logger.info(
                 "[bdon] GitHub API quota exhausted; falling back to the raw mirror"
             )
+        return should_persist
 
     async def _request_bytes(
         self, url: str, extra_headers: dict[str, str] | None = None
@@ -1149,7 +1167,8 @@ class MasterDataManager:
                 timeout=timeout,
                 allow_redirects=False,
             ) as response:
-                self._note_github_quota(current, response)
+                if self._note_github_quota(current, response):
+                    await asyncio.to_thread(self._persist_blocked_quota)
                 if response.status == 304:
                     return 304, dict(response.headers), b""
                 if response.status in {301, 302, 303, 307, 308}:

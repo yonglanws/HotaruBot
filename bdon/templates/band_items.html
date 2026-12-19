@@ -32,6 +32,10 @@
   {% endfor %}
 </div>
 {% else %}
+{% if bi.query %}
+{{ empty_state('没有找到匹配的乐队道具', '试试乐队名或道具关键词，或留空查看全部道具。') }}
+{% else %}
 {{ empty_state('暂无乐队道具数据', '') }}
+{% endif %}
 {% endif %}
 {% endblock %}

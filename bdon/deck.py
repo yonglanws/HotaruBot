@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import re
 import time
 import unicodedata
@@ -19,6 +20,7 @@ from .constants import (
     UNSUPPORTED_DIFFICULTY_WORDS,
 )
 from .icons import attribute_icon, frame_icon, rank_icon, rarity_icon
+from .numeric import coerce_float, coerce_int
 
 DECK_DIFFICULTIES = {
     "easy": "easy",
@@ -126,7 +128,7 @@ DECK_GUIDE_TEXT = (
     "3. 演奏与搜索条件\n"
     "   · 平均（默认）按 120 种技能顺序取平均；最高 / 理论最高取最佳顺序。\n"
     "   · 最佳时序 / 最差时序 / 名义时序：配合「最高」用于自由 Live / 挑战 Live 的累计留影时序。\n"
-    "   · great5 just95 / good / bad / miss：判定百分比；每10miss：每 N 个判定音符固定 Miss。\n"
+    "   · great5 / just95（仅激奏场地）/ good / bad / miss：判定百分比，总和不能超过 100%；每10miss：每 N 个判定音符固定 Miss。\n"
     "   · 60hz / 帧率60：30/60/90/120 Hz；30s / 60s / 120s：最长计算时间（最多 120 秒）。\n"
     "   · 加成N：演出加成 0–10；挑战场景用 消耗800 / cp800（200/400/800/1600）。\n"
     "   · 名次1 / 第1名；房间5人；队友均分900000；solo / 协力。\n"
@@ -240,6 +242,32 @@ def pick_name(value: Any) -> str:
     return ""
 
 
+def _as_dict(value: Any) -> dict[str, Any]:
+    return value if isinstance(value, dict) else {}
+
+
+def _as_list(value: Any) -> list[Any]:
+    return value if isinstance(value, list) else []
+
+
+def _as_dict_list(value: Any) -> list[dict[str, Any]]:
+    return [item for item in _as_list(value) if isinstance(item, dict)]
+
+
+def _catalog_map(catalog: Any, key: str) -> dict[Any, Any]:
+    value = _as_dict(catalog).get(key)
+    return value if isinstance(value, dict) else {}
+
+
+def _catalog_item(catalog: Any, key: str, item_id: Any) -> dict[str, Any]:
+    mapping = _catalog_map(catalog, key)
+    try:
+        value = mapping.get(item_id)
+    except TypeError:
+        return {}
+    return value if isinstance(value, dict) else {}
+
+
 def index_catalog(data: dict[str, Any]) -> dict[str, Any]:
     """Attaches fast integer-ID lookup maps to a worker catalog payload."""
     if not isinstance(data, dict):
@@ -247,8 +275,8 @@ def index_catalog(data: dict[str, Any]) -> dict[str, Any]:
 
     def index(key: str) -> dict[int, dict[str, Any]]:
         result: dict[int, dict[str, Any]] = {}
-        for row in data.get(key) or []:
-            if isinstance(row, dict) and isinstance(row.get("id"), int):
+        for row in _as_list(data.get(key)):
+            if isinstance(row, dict) and type(row.get("id")) is int:
                 result[row["id"]] = row
         return result
 
@@ -268,9 +296,11 @@ def deck_region(tokens: list[str]) -> str | None:
 def current_event(catalog: dict[str, Any], region: str) -> dict[str, Any] | None:
     try:
         return resolve_event_selector(
-            catalog.get("events") or [], "当期", timezone_name=REGIONS[region].timezone
+            _as_dict_list(_as_dict(catalog).get("events")),
+            "当期",
+            timezone_name=REGIONS[region].timezone,
         )
-    except EventSelectorError:
+    except (EventSelectorError, KeyError, TypeError):
         return None
 
 
@@ -280,8 +310,8 @@ def resolve_event(
 ) -> dict[str, Any]:
     events = {
         row["id"]: row
-        for row in catalog.get("events") or []
-        if isinstance(row, dict) and type(row.get("id")) is int
+        for row in _as_dict_list(_as_dict(catalog).get("events"))
+        if type(row.get("id")) is int
     }
     if isinstance(value, str) and parse_event_selector(value) is not None:
         try:
@@ -318,18 +348,18 @@ def find_songs(catalog: dict[str, Any], keyword: str) -> list[dict[str, Any]]:
     keyword = unicodedata.normalize("NFKC", keyword).strip().lower()
     if not keyword:
         return []
-    songs = list((catalog.get("_musics") or {}).values())
+    songs = [song for song in _catalog_map(catalog, "_musics").values() if isinstance(song, dict)]
     if keyword.isascii() and keyword.isdigit():
         if len(keyword) > 12:
             return []
-        exact = (catalog.get("_musics") or {}).get(int(keyword))
+        exact = _catalog_item(catalog, "_musics", int(keyword))
         return [exact] if exact else []
     matched = [
         song
         for song in songs
         if keyword in _song_text(song) or keyword in pick_name(song.get("title")).lower()
     ]
-    matched.sort(key=lambda song: int(song.get("id") or 0))
+    matched.sort(key=lambda song: coerce_int(song.get("id"), 0))
     return matched
 
 
@@ -356,8 +386,8 @@ def resolve_song(
         and len(value) <= 12
     )
     if numeric_id:
-        song = (catalog.get("_musics") or {}).get(int(value))
-        if song is None:
+        song = _catalog_item(catalog, "_musics", int(value))
+        if not song:
             raise DeckUsageError(f"歌曲 {value} 不在当前数据集中；用「组卡歌曲 <关键词>」查询。")
     else:
         matches = find_songs(catalog, str(value))
@@ -378,13 +408,13 @@ def resolve_song(
 def challenge_rows(catalog: dict[str, Any], event_id: int | None) -> list[dict[str, Any]]:
     return [
         row
-        for row in catalog.get("challengeMusics") or []
-        if isinstance(row, dict) and (event_id is None or row.get("eventId") == event_id)
+        for row in _as_dict_list(_as_dict(catalog).get("challengeMusics"))
+        if event_id is None or row.get("eventId") == event_id
     ]
 
 
 def challenge_label(catalog: dict[str, Any], row: dict[str, Any]) -> str:
-    song = (catalog.get("_musics") or {}).get(row.get("musicId")) or {}
+    song = _catalog_item(catalog, "_musics", row.get("musicId"))
     return f"挑战曲 {row.get('id')} · {song_label(song)}"
 
 
@@ -671,10 +701,10 @@ def parse_deck_args(
 
     event_ids = {
         int(item["id"])
-        for item in catalog.get("events") or []
-        if isinstance(item.get("id"), int)
+        for item in _as_dict_list(_as_dict(catalog).get("events"))
+        if type(item.get("id")) is int
     }
-    music_ids = set((catalog.get("_musics") or {}).keys())
+    music_ids = set(_catalog_map(catalog, "_musics").keys())
     songs: list[int] = []
     if event_id is None:
         if compare:
@@ -801,7 +831,7 @@ def parse_deck_args(
     if event_id is None and goal in {"challenge", "challengeSkip"} and songs:
         matches = [
             row
-            for row in catalog.get("challengeMusics") or []
+            for row in _as_dict_list(_as_dict(catalog).get("challengeMusics"))
             if row.get("musicId") == songs[0]
         ]
         if len(matches) == 1:
@@ -896,14 +926,33 @@ def parse_deck_args(
         consumption = max(0, min(10, consumption))
 
     if play:
-        total = sum(
-            play.get(key, 0.0)
-            for key in ("greatFraction", "goodFraction", "badFraction", "missFraction")
-        )
-        play.setdefault("justFraction", max(0.0, 1.0 - total))
+        gekisou = kind in {"battle", "mission"}
+        fractions = ("greatFraction", "goodFraction", "badFraction", "missFraction")
+        total = sum(play.get(key, 0.0) for key in fractions)
+        explicit_just = play.get("justFraction")
+        if gekisou:
+            if any(play.get(key, 0.0) > 0 for key in fractions[1:]):
+                raise DeckUsageError(
+                    "激奏 Live / 单人 Mission 只支持 great 与 just 判定比例，不能使用 good / bad / miss。"
+                )
+            if explicit_just is not None and total + explicit_just > 1.0 + 1e-9:
+                raise DeckUsageError("判定比例总和不能超过 100%（great / just）。")
+            if total > 1.0 + 1e-9:
+                raise DeckUsageError("判定比例总和不能超过 100%。")
+            play.setdefault("justFraction", max(0.0, 1.0 - total))
+        else:
+            if explicit_just is not None:
+                raise DeckUsageError(
+                    "Just 判定仅适用于激奏 Live / 单人 Mission；自由 Live 或挑战请使用 great / good / bad / miss。"
+                )
+            if total > 1.0 + 1e-9:
+                raise DeckUsageError(
+                    "判定比例总和不能超过 100%（great + good + bad + miss）。"
+                )
+            play.pop("justFraction", None)
 
-    member_ids = set((catalog.get("_memberCards") or {}).keys())
-    support_ids = set((catalog.get("_supportCards") or {}).keys())
+    member_ids = set(_catalog_map(catalog, "_memberCards").keys())
+    support_ids = set(_catalog_map(catalog, "_supportCards").keys())
     for key in ("includeMembers", "excludeMembers"):
         for value in constraints.get(key) or []:
             if member_ids and value not in member_ids:
@@ -986,25 +1035,41 @@ def parse_deck_args(
     }
 
 
+def _finite_number(value: Any) -> int | float | None:
+    """Return a bounded finite int/float, or None for invalid/huge values."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    if isinstance(value, int):
+        return value if -(2**63) <= value <= 2**63 - 1 else None
+    return value if math.isfinite(value) else None
+
+
 def _format_int(value: Any) -> str:
-    if isinstance(value, (int, float)):
-        return f"{value:,.0f}"
-    return "-"
+    number = _finite_number(value)
+    if number is None:
+        return "-"
+    if isinstance(number, int):
+        return f"{number:,}"
+    return f"{number:,.0f}"
 
 
 def _format_number(value: Any) -> str:
-    if not isinstance(value, (int, float)):
+    number = _finite_number(value)
+    if number is None:
         return "-"
-    if abs(value - round(value)) < 0.05:
-        return f"{round(value):,}"
-    return f"{value:,.1f}"
+    if isinstance(number, int):
+        return f"{number:,}"
+    if abs(number) < 1e15 and abs(number - round(number)) < 0.05:
+        return f"{round(number):,}"
+    return f"{number:,.1f}"
 
 
 def _num(value: Any) -> float | None:
     try:
-        return float(str(value).replace(",", "").replace("−", "-"))
-    except (TypeError, ValueError):
+        number = float(str(value).replace(",", "").replace("−", "-"))
+    except (TypeError, ValueError, OverflowError):
         return None
+    return number if math.isfinite(number) else None
 
 
 def _behind_text(best_value: Any, value: Any) -> str:
@@ -1080,8 +1145,10 @@ def _jacket_url(
 def _card_meta(cards: dict[str, Any], kind: str, card_id: Any) -> dict[str, Any]:
     if not isinstance(card_id, int):
         return {}
-    bucket = cards.get("members" if kind == "member" else "supports") or {}
-    return bucket.get(str(card_id)) or bucket.get(card_id) or {}
+    cards = _as_dict(cards)
+    bucket = _as_dict(cards.get("members" if kind == "member" else "supports"))
+    value = bucket.get(str(card_id)) or bucket.get(card_id)
+    return value if isinstance(value, dict) else {}
 
 
 def _member_view(
@@ -1093,8 +1160,8 @@ def _member_view(
     asset_base: str,
     script: str,
 ) -> dict[str, Any]:
-    card = (catalog.get("_memberCards") or {}).get(card_id) or {}
-    character = (catalog.get("_characters") or {}).get(card.get("characterId")) or {}
+    card = _catalog_item(catalog, "_memberCards", card_id)
+    character = _catalog_item(catalog, "_characters", card.get("characterId"))
     meta = _card_meta(cards, "member", card_id)
     level = meta.get("level") if isinstance(meta.get("level"), int) else None
     rank = meta.get("rank") if isinstance(meta.get("rank"), int) else None
@@ -1162,19 +1229,19 @@ def _snap_view(
 ) -> dict[str, Any]:
     if not isinstance(card_id, int):
         return {"id": None, "name": "无支援", "meta": "", "color": None, "art": None}
-    card = (catalog.get("_supportCards") or {}).get(card_id) or {}
+    card = _catalog_item(catalog, "_supportCards", card_id)
     character_ids = [
-        value for value in (card.get("characterIds") or []) if isinstance(value, int)
+        value for value in _as_list(card.get("characterIds")) if isinstance(value, int)
     ]
     names = []
     for character_id in character_ids[:2]:
-        character = (catalog.get("_characters") or {}).get(character_id) or {}
+        character = _catalog_item(catalog, "_characters", character_id)
         name = pick_name(character.get("name"))
         if name:
             names.append(name)
     color = None
     if character_ids:
-        color = ((catalog.get("_characters") or {}).get(character_ids[0]) or {}).get("color")
+        color = _catalog_item(catalog, "_characters", character_ids[0]).get("color")
     meta = _card_meta(cards, "support", card_id)
     level = meta.get("level") if isinstance(meta.get("level"), int) else None
     rank = meta.get("rank") if isinstance(meta.get("rank"), int) else None
@@ -1245,26 +1312,30 @@ def deck_early_text(data: dict[str, Any]) -> str | None:
 
 
 def _metric_value_text(value: Any, metric_kind: str | None) -> str:
-    if not isinstance(value, (int, float)):
+    number = _finite_number(value)
+    if number is None:
         return "-"
     if metric_kind in {"eventPoints", "challengePoints", "eventItems"}:
-        text = f"{value:,.2f}".rstrip("0").rstrip(".")
+        if isinstance(number, int):
+            return f"{number:,}"
+        text = f"{number:,.2f}".rstrip("0").rstrip(".")
         return text or "0"
-    return f"{value:,.0f}"
+    if isinstance(number, int):
+        return f"{number:,}"
+    return f"{number:,.0f}"
 
 
 def _interval_endpoint(value: Any) -> float | None:
-    if isinstance(value, (int, float)):
-        return float(value)
+    number = _finite_number(value)
+    if number is not None:
+        return float(number)
     if isinstance(value, dict):
-        numerator = value.get("numerator")
-        denominator = value.get("denominator")
-        try:
-            denominator_value = float(denominator)
-            if denominator_value:
-                return float(numerator) / denominator_value
-        except (TypeError, ValueError):
+        numerator = coerce_float(value.get("numerator"), math.nan)
+        denominator = coerce_float(value.get("denominator"), math.nan)
+        if not math.isfinite(numerator) or not math.isfinite(denominator) or denominator == 0:
             return None
+        result = numerator / denominator
+        return result if math.isfinite(result) else None
     return None
 
 
@@ -1273,15 +1344,24 @@ def _interval_text(interval: Any, metric_kind: str | None) -> str:
         return ""
     lower = _interval_endpoint(interval.get("lower"))
     upper = _interval_endpoint(interval.get("upper"))
-    if lower is None or upper is None or upper - lower < 0.5:
+    if lower is None or upper is None:
+        return ""
+    span = upper - lower
+    if not math.isfinite(span) or span < 0.5:
         return ""
     return f"{_metric_value_text(lower, metric_kind)} – {_metric_value_text(upper, metric_kind)}"
 
 
 def _percent_text(value: Any) -> str:
-    if not isinstance(value, (int, float)):
+    number = _finite_number(value)
+    if number is None:
         return ""
-    percent = round(float(value) * 100, 2)
+    scaled = number * 100
+    if not math.isfinite(scaled):
+        return ""
+    percent = round(scaled, 2)
+    if not math.isfinite(percent):
+        return ""
     return f"{percent:g}%"
 
 
@@ -1333,16 +1413,14 @@ def _reward_texts(inner: dict[str, Any]) -> tuple[str, str]:
     first = [term for term in levels[0] if isinstance(term, dict)]
     if not first:
         return "", ""
-    try:
-        base_weight = float(first[0].get("weight") or 1)
-    except (TypeError, ValueError):
+    base_weight = coerce_float(first[0].get("weight") or 1, 1.0)
+    if base_weight <= 0:
         base_weight = 1.0
     terms = []
     for term in first:
         label = labels.get(str(term.get("kind")), str(term.get("kind") or "收益"))
-        try:
-            rate = float(term.get("weight") or 1) / base_weight
-        except (TypeError, ValueError):
+        rate = coerce_float(term.get("weight") or 1, 1.0) / base_weight
+        if not math.isfinite(rate) or rate <= 0:
             rate = 1.0
         terms.append(f"{label} ×{rate:g}")
     formula = f"排序依据：{' + '.join(terms)}" if len(terms) > 1 or first[0].get("weight") != base_weight else ""
@@ -1365,8 +1443,8 @@ def _order_names(order: Any, catalog: dict[str, Any]) -> str:
         return ""
     names: list[str] = []
     for card_id in order:
-        card = (catalog.get("_memberCards") or {}).get(card_id) or {}
-        character = (catalog.get("_characters") or {}).get(card.get("characterId")) or {}
+        card = _catalog_item(catalog, "_memberCards", card_id)
+        character = _catalog_item(catalog, "_characters", card.get("characterId"))
         names.append(pick_name(character.get("name")) or f"#{card_id}")
     return " → ".join(names)
 
@@ -1379,28 +1457,32 @@ def build_deck_view(
     asset_base: str = "https://assets.bdon.moe",
     script: str = "simplified",
 ) -> dict[str, Any]:
-    envelope = data["result"]
-    inner = envelope["result"]
+    if not isinstance(data, dict):
+        raise DeckUsageError("组卡结果无效，请重新组卡。")
+    envelope = _as_dict(data.get("result"))
+    inner = _as_dict(envelope.get("result"))
+    if not envelope or not inner:
+        raise DeckUsageError("组卡结果无效，请重新组卡。")
     region = str(data.get("region") or default_region)
-    cards = inner.get("cards") if isinstance(inner.get("cards"), dict) else {}
+    cards = _as_dict(inner.get("cards"))
     song_id = data.get("songId")
     event_id = data.get("eventId") or 0
-    music = (catalog.get("_musics") or {}).get(song_id) if song_id else None
-    title = pick_name((music or {}).get("title")) or (
+    music = _catalog_item(catalog, "_musics", song_id) if song_id else {}
+    title = pick_name(music.get("title")) or (
         f"歌曲 {song_id}" if song_id else "综合力组卡"
     )
     difficulty = str(data.get("difficulty") or "expert").lower()
-    band_ids = (music or {}).get("bandIds")
-    band = None
-    if isinstance(band_ids, list) and band_ids:
-        band = (catalog.get("_bands") or {}).get(band_ids[0])
-    band_name = pick_name((band or {}).get("name"))
-    band_color = _safe_color((band or {}).get("mainColor"), "#0072c2") if band else ""
-    goal = data.get("goal") if isinstance(data.get("goal"), dict) else {}
+    band_ids = _as_list(music.get("bandIds"))
+    band = {}
+    if band_ids:
+        band = _catalog_item(catalog, "_bands", band_ids[0])
+    band_name = pick_name(band.get("name"))
+    band_color = _safe_color(band.get("mainColor"), "#0072c2") if band else ""
+    goal = _as_dict(data.get("goal"))
     request_goal_kind = str(goal.get("kind") or "")
     venue = str(inner.get("goalKind") or "")
     goal_kind = request_goal_kind or venue
-    metric_kind = (inner.get("metric") or {}).get("kind")
+    metric_kind = _as_dict(inner.get("metric")).get("kind")
     if not metric_kind and goal_kind == "power":
         metric_kind = "power"
     metric_kind = str(metric_kind or "score")
@@ -1512,13 +1594,13 @@ def build_deck_view(
 
     teams: list[dict[str, Any]] = []
     raw_layouts: list[tuple[list[Any], list[Any]]] = []
-    for team in (inner.get("teams") or [])[:5]:
+    for team in _as_list(inner.get("teams"))[:5]:
         if not isinstance(team, dict):
             continue
-        leader = (team.get("leader") or {}).get("member")
-        layout = team.get("layout") or {}
-        member_ids = layout.get("members") or team.get("members") or []
-        snap_ids = layout.get("snaps") or team.get("snaps") or []
+        leader = _as_dict(team.get("leader")).get("member")
+        layout = _as_dict(team.get("layout"))
+        member_ids = _as_list(layout.get("members")) or _as_list(team.get("members"))
+        snap_ids = _as_list(layout.get("snaps")) or _as_list(team.get("snaps"))
         raw_layouts.append((list(member_ids[:5]), list(snap_ids[:5])))
         members = [
             _member_view(
@@ -1578,7 +1660,7 @@ def build_deck_view(
         team_view["intervalText"] = _interval_text(interval, metric_kind)
         team_song = team.get("song") if isinstance(team.get("song"), dict) else None
         if team_song:
-            song_meta = (catalog.get("_musics") or {}).get(team_song.get("musicId")) or {}
+            song_meta = _catalog_item(catalog, "_musics", team_song.get("musicId"))
             song_title = pick_name(song_meta.get("title")) or f"歌曲 {team_song.get('musicId')}"
             team_difficulty = str(team_song.get("difficulty") or "").upper()
             team_view["songLabel"] = (
@@ -1621,8 +1703,8 @@ def build_deck_view(
             for entry in aggregate["songs"]:
                 if not isinstance(entry, dict):
                     continue
-                entry_song = entry.get("song") if isinstance(entry.get("song"), dict) else {}
-                entry_meta = (catalog.get("_musics") or {}).get(entry_song.get("musicId")) or {}
+                entry_song = _as_dict(entry.get("song"))
+                entry_meta = _catalog_item(catalog, "_musics", entry_song.get("musicId"))
                 entry_title = pick_name(entry_meta.get("title")) or f"歌曲 {entry_song.get('musicId')}"
                 rows.append(
                     {
@@ -1716,8 +1798,8 @@ def build_deck_view(
             f"覆盖 {coverage.get('covered', 0)}/{coverage.get('total')} 首"
             f"（已证明 {coverage.get('proven', 0)}）"
         )
-    elapsed_ms = inner.get("elapsedMs")
-    elapsed_text = f"{elapsed_ms / 1000:.1f}s" if isinstance(elapsed_ms, (int, float)) else ""
+    elapsed_ms = _finite_number(inner.get("elapsedMs"))
+    elapsed_text = f"{elapsed_ms / 1000:.1f}s" if elapsed_ms is not None else ""
     proven = inner.get("proven") is True
     exit_reason = str(inner.get("exitReason") or "")
     if proven:
@@ -1726,22 +1808,22 @@ def build_deck_view(
         proof_badge = "已到时间上限 · 当前最优（未证明）"
     else:
         proof_badge = "当前最优（未证明）"
-    lower_bound = inner.get("lowerBound")
-    upper_bound = inner.get("upperBound")
+    lower_bound = _finite_number(inner.get("lowerBound"))
+    upper_bound = _finite_number(inner.get("upperBound"))
     bounds_text = ""
     gap_text = ""
-    if (
-        not proven
-        and isinstance(lower_bound, (int, float))
-        and isinstance(upper_bound, (int, float))
-    ):
+    if not proven and lower_bound is not None and upper_bound is not None:
         bounds_text = (
             f"当前最好 {_metric_value_text(lower_bound, metric_kind)}，"
             f"最优不超过 {_metric_value_text(upper_bound, metric_kind)}"
         )
         if lower_bound > 0 and upper_bound >= lower_bound:
-            gap = (upper_bound - lower_bound) / lower_bound * 100
-            gap_text = f"差距 {gap:.2f}".rstrip("0").rstrip(".") + "%"
+            try:
+                gap = (float(upper_bound) - float(lower_bound)) / float(lower_bound) * 100
+            except (OverflowError, ZeroDivisionError):
+                gap = math.nan
+            if math.isfinite(gap) and gap >= 0:
+                gap_text = f"差距 {gap:.2f}".rstrip("0").rstrip(".") + "%"
     empty_reason = {
         "timeLimit": "达到时间上限，未找到合法队伍",
         "complete": "搜索完成，没有合法队伍",
@@ -1878,12 +1960,16 @@ def compare_deck_with_save(
     current_power = getattr(current_deck, "total_power", None)
     if current_power is None and isinstance(current_deck, dict):
         current_power = current_deck.get("total_power")
-    top_power = top.get("power")
+    top_power = _finite_number(top.get("power"))
     power_delta_text = ""
-    if isinstance(current_power, int) and current_power > 0 and isinstance(top_power, (int, float)):
-        delta = int(round(top_power)) - current_power
-        sign = "+" if delta > 0 else ""
-        power_delta_text = f"综合力 {sign}{delta:,}"
+    if isinstance(current_power, int) and current_power > 0 and top_power is not None:
+        try:
+            delta = int(round(top_power)) - current_power
+        except (OverflowError, ValueError):
+            delta = None
+        if delta is not None:
+            sign = "+" if delta > 0 else ""
+            power_delta_text = f"综合力 {sign}{delta:,}"
     if not added and not removed:
         summary = "与当前主编制成员完全一致"
     else:

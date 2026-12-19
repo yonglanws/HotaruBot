@@ -48,5 +48,11 @@
   {% endfor %}
 </div>
 {% endif %}
-{% if not ex.shops and not ex['items'] %}{{ empty_state('暂无数据', '') }}{% endif %}
+{% if not ex.shops and not ex['items'] %}
+{% if ex.query %}
+{{ empty_state('没有找到匹配的兑换所或道具', '试试商店名、道具名或道具 ID，或留空查看全部。') }}
+{% else %}
+{{ empty_state('暂无数据', '') }}
+{% endif %}
+{% endif %}
 {% endblock %}

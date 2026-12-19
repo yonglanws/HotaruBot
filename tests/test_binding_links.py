@@ -249,7 +249,10 @@ async def test_disabled_or_old_cloud_keeps_manual_and_legacy_invitation(bot, sta
     for command in ("绑定", "绑定 MoeNotes"):
         event = _Event(command)
         text = await _command(plugin, event)
-        assert "资料ID" in text and "暂不可用" in text
+        expected = "未启用" if code == "binding_links_disabled" else "暂不可用"
+        assert "资料ID" in text and expected in text
+        if code == "binding_links_disabled":
+            assert "配对服务暂不可用" not in text
         assert LEGACY_INVITE not in text and "旧版" not in text and "#bind=" not in text
         assert "do-not-echo" not in text and "已绑定" not in text
         assert not event.sent
@@ -315,6 +318,26 @@ async def test_retry_after_cannot_outlive_expiry(bot):
     assert cloud.link_count == 1
     assert "已导入" not in await event.notification()
     assert len(cloud.polls) == 1 and sum(waits) <= 300
+    await plugin.terminate()
+
+
+@_run_async
+async def test_protocol_status_error_stops_polling_immediately(bot):
+    plugin, cloud, waits = bot
+    cloud.create_binding_link = AsyncMock(return_value=_link())
+    calls = 0
+
+    async def invalid_status(ticket, *, actor):
+        nonlocal calls
+        calls += 1
+        raise CloudError("bad status payload", code="protocol")
+
+    cloud.binding_link_status = invalid_status
+    event = _Event()
+    await _command(plugin, event)
+    assert binding_ui.PAIR_UNCONFIRMED in await event.notification()
+    assert calls == 1
+    assert len(waits) <= 2
     await plugin.terminate()
 
 

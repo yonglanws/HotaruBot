@@ -510,6 +510,18 @@ def test_deck_calendar_error_and_explicit_worker_id_compatibility(calendar, toke
         assert "backend detail" not in reply[1] and not submitted
 
 
+@pytest.mark.parametrize("command, tail", [("查榜", "#100 5m"), ("时速", "#100 5m"), ("查榜", "#100")])
+def test_hash_rank_examples_use_the_current_event(command, tail) -> None:
+    plugin = plugin_main.BdonPlugin(None, {"auto_sync": False})
+    plugin.manager = _FakeManager(_events())
+    plugin.renderer = _FailingRenderer()
+    cloud = _FakeCloud()
+    plugin._get_cloud_client = lambda: cloud
+    reply, = asyncio.run(_collect(plugin.on_bdon_message(_FakeEvent(f"{command} {tail}"))))
+    assert cloud.calls == [("tw", 2, "100")]
+    assert reply[0] == "plain" and "活动 2" in reply[1]
+
+
 @pytest.mark.parametrize("token", ["42", "#42", "＃４２"])
 def test_explicit_event_ids_work_with_no_calendar(token) -> None:
     plugin = plugin_main.BdonPlugin(None, {"auto_sync": False})

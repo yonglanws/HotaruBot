@@ -129,7 +129,7 @@
   <div class="ap-hero-main">
     <div class="ap-kicker">激奏舞台 · 乐团榜</div>
     <h1 class="ap-title">{{ band_name }}</h1>
-    <div class="ap-sub">{{ region.label }} · 赛季 {{ season_id }}{% if remaining_label %} · 距结束 {{ remaining_label }}{% endif %}</div>
+    <div class="ap-sub">{{ region.label }} · 赛季 {{ season_id }}{% if remaining_label %} · {% if remaining_label == '已结束' %}{{ remaining_label }}{% else %}距结束 {{ remaining_label }}{% endif %}{% endif %}</div>
   </div>
   <div class="ap-hero-rank">
     <div class="ap-rank-k">我的排名</div>

@@ -103,6 +103,8 @@ def test_public_url_filter() -> None:
     # client can still reach through the proxy.
     assert is_public_http_url("https://assets.bdon.moe/zh-Hans/Live/MusicScore/1.json")
     assert is_public_http_url("http://example.com/image.png")
+    assert is_public_http_url("https://例え.jp/image.png")
+    assert is_public_http_url("https://[2606:4700:4700::1111]/x")
     for blocked in (
         "http://127.0.0.1:8999/x",
         "http://localhost/x",
@@ -110,6 +112,24 @@ def test_public_url_filter() -> None:
         "http://[::1]/x",
         "https://198.18.0.2/x",
         "ftp://example.com/x",
+        "http://127.1/x",
+        "http://2130706433/x",
+        "http://0x7f000001/x",
+        "http://0177.0.0.1/x",
+        "http://user:pass@example.com/x",
+        "http://[::ffff:127.0.0.1]/x",
+        "http://[::127.0.0.1]/x",
+        "http://[64:ff9b::7f00:1]/x",
+        "http://[64:ff9b:1::1]/x",
+        "http://[2002:7f00:1::1]/x",
+        "http://[2001:0:4136:e378:8000:63bf:3fff:fdd2]/x",
+        "http://[::ffff:0:127.0.0.1]/x",
+        "http://[::ffff:0:10.0.0.1]/x",
+        "http://１２７.０.０.１/x",
+        "http://１２７。０。０。１/x",
+        "http://localhost。/x",
+        "http://localhost%2e/x",
+        "http://127.0.0.1%2e/x",
     ):
         assert not is_public_http_url(blocked), blocked
 
@@ -1025,7 +1045,7 @@ def test_builtin_renderer() -> None:
         assert "viewport" not in options
         assert options["full_page"] is True
         assert "body{color:red}" in tmpl
-        assert "{{title}}" not in tmpl and "&#123;{title}}" in tmpl
+        assert "{{title}}" not in tmpl and "&#123;&#123;title}}" in tmpl
 
         calls.clear()
         await service.render("<html></html>", scale="ultra")
@@ -1666,6 +1686,7 @@ def test_moenotes_data_alignment() -> None:
     assert ev.characters and ev.characters[0].id == 1
     assert ev.event_cards and ev.event_cards[0].id == 1001
     assert ev.story_episodes and ev.story_episodes[0].title == "前篇剧情"
+    assert ev.story_episodes[0].adv_id == 700
     assert ev.missions and ev.missions[0].description == "任务一描述"
     assert ev.box_gacha is not None and ev.box_gacha.cost == 10
     assert ev.ranking_rewards and ev.ranking_rewards[0].rank_end == 100

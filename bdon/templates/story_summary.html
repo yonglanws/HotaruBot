@@ -1,0 +1,145 @@
+{% extends "base.html" %}
+{% from "_macros.html" import img, section_title %}
+{% block styles %}
+  .ss-page{font-size:17px}
+  .ss-spoiler{
+    display:flex;align-items:center;gap:12px;margin:0 0 14px;padding:11px 16px;
+    border-radius:var(--radius-md);background:var(--warning-soft);
+    border:1px solid color-mix(in srgb,var(--warning) 34%, #ffffff);
+    color:var(--warning-deep);
+  }
+  .ss-spoiler-mark{font-size:20px;line-height:1;flex:0 0 auto}
+  .ss-spoiler-title{font-size:17px;font-weight:700;line-height:1.35}
+  .ss-spoiler-text{font-size:15px;line-height:1.45;opacity:.92;margin-top:2px}
+  .ss-hero{
+    display:flex;align-items:center;gap:18px;margin:0 0 14px;padding:17px 20px;
+    border-radius:var(--radius-lg);background:linear-gradient(125deg,color-mix(in srgb,var(--accent) 18%, #ffffff),#ffffff 62%);
+    border:1px solid color-mix(in srgb,var(--accent) 26%, #ffffff);box-shadow:var(--shadow-soft);
+    position:relative;overflow:hidden;
+  }
+  .ss-hero::before{
+    content:"";position:absolute;left:0;top:0;bottom:0;width:7px;
+    background:linear-gradient(to bottom,var(--accent) 0 64%,color-mix(in srgb,var(--accent) 58%, #ffffff) 64% 100%);
+  }
+  .ss-logo{flex:0 0 auto;padding-left:4px;max-width:190px}
+  .ss-logo img{display:block;max-width:180px;max-height:62px;object-fit:contain}
+  .ss-hero-main{min-width:0;flex:1;padding-left:4px}
+  .ss-kicker{font-size:14.5px;font-weight:700;letter-spacing:.08em;color:var(--primary-deep)}
+  .ss-title{font-size:34px;line-height:1.22;font-weight:800;margin:3px 0 0;color:var(--text);overflow-wrap:anywhere}
+  .ss-subtitle{font-size:17px;line-height:1.45;color:var(--muted);margin-top:4px;overflow-wrap:anywhere}
+  .ss-meta{display:flex;flex-wrap:wrap;gap:6px;margin-top:10px}
+  .ss-meta .chip{font-size:14.5px;padding:4px 9px;max-width:100%;white-space:normal;overflow-wrap:anywhere}
+  .ss-intro{
+    margin:0 0 4px;padding:12px 16px;border-radius:var(--radius-md);
+    background:var(--surface-low);border:1px solid var(--outline);
+    color:var(--muted);font-size:16px;line-height:1.65;white-space:pre-line;overflow-wrap:anywhere;
+  }
+  .ss-card{
+    background:var(--surface);border:1px solid var(--outline);border-radius:var(--radius-lg);
+    padding:15px 18px;box-shadow:var(--shadow-soft);font-size:17px;line-height:1.82;
+    color:var(--text);white-space:pre-line;overflow-wrap:anywhere;
+  }
+  .ss-outline{background:var(--primary-soft);border-color:color-mix(in srgb,var(--primary) 20%, #ffffff);color:var(--primary-deep)}
+  .ss-overall{border-left:5px solid var(--accent)}
+  .ss-episodes{display:flex;flex-direction:column;gap:12px}
+  .ss-episode{
+    background:var(--surface);border:1px solid var(--outline);border-radius:var(--radius-lg);
+    padding:13px 16px 14px;box-shadow:var(--shadow-soft);min-width:0;
+  }
+  .ss-episode.is-missing{background:var(--surface-low)}
+  .ss-ep-head{display:flex;align-items:center;gap:8px;flex-wrap:wrap;min-width:0}
+  .ss-ep-num{
+    display:inline-flex;align-items:center;height:26px;padding:0 9px;border-radius:7px;
+    background:var(--accent);color:#ffffff;font-size:14.5px;font-weight:700;white-space:nowrap;
+  }
+  .ss-ep-kind{
+    display:inline-flex;align-items:center;height:24px;padding:0 8px;border-radius:6px;
+    background:var(--surface-2);color:var(--muted);font-size:13.5px;font-weight:600;white-space:nowrap;
+  }
+  .ss-ep-title{font-size:19px;font-weight:700;line-height:1.4;color:var(--text);min-width:0;overflow-wrap:anywhere}
+  .ss-ep-adv{margin-left:auto;font-size:13.5px;color:var(--faint);white-space:nowrap}
+  .ss-ep-main{display:flex;gap:14px;align-items:flex-start;margin-top:9px;min-width:0}
+  .ss-ep-banner{
+    width:150px;height:84px;flex:0 0 150px;border-radius:10px;overflow:hidden;
+    background:var(--surface-2);border:1px solid var(--outline-soft);
+  }
+  .ss-ep-banner img{width:100%;height:100%;object-fit:cover;display:block}
+  .ss-ep-body{
+    min-width:0;flex:1;font-size:16.5px;line-height:1.78;color:var(--muted);
+    white-space:pre-line;overflow-wrap:anywhere;
+  }
+  .ss-missing{color:var(--faint)}
+  .ss-note{
+    margin-top:14px;padding:11px 15px;border-radius:var(--radius-md);
+    background:var(--surface-low);border:1px solid var(--outline);
+    color:var(--muted);font-size:15px;line-height:1.6;overflow-wrap:anywhere;
+  }
+  .ss-note b{color:var(--text);font-weight:600}
+  .ss-refresh{display:block;margin-top:3px;color:var(--primary-deep);font-weight:500}
+{% endblock %}
+{% block page_class %} ss-page{% endblock %}
+{% block content %}
+<div class="ss-spoiler">
+  <span class="ss-spoiler-mark">⚠</span>
+  <div>
+    <div class="ss-spoiler-title">剧透警告 · AI 剧情总结</div>
+    <div class="ss-spoiler-text">以下内容包含完整剧情剧透；内容由 AI 生成，仅供参考，请勿转载。</div>
+  </div>
+</div>
+
+<div class="ss-hero">
+  {% if story_event and story_event.logo_url %}
+  <div class="ss-logo">{{ img(story_event.logo_url, story_event.logo_fallback, story_event.name, '') }}</div>
+  {% endif %}
+  <div class="ss-hero-main">
+    <div class="ss-kicker">AI 剧情总结</div>
+    <h1 class="ss-title">{{ story_title }}</h1>
+    {% if story_name and story_name != story_title %}<div class="ss-subtitle">{{ story_name }}</div>{% endif %}
+    <div class="ss-meta">
+      {% if story_mode == 'chapter' %}<span class="chip mono">{{ story_chapter_kind }} #{{ story_chapter_id }}</span>{% elif story_event %}<span class="chip mono">#{{ story_event.id }}</span>{% endif %}
+      {% if story_mode == 'adv' %}<span class="chip mono">ADV</span>{% endif %}
+      <span class="chip">{{ region.label }}</span>
+      <span class="chip">{{ available_count }}/{{ episode_count }} 话</span>
+      {% if summary_model %}<span class="chip">{{ summary_model }}</span>{% endif %}
+      {% if generated_label %}<span class="chip tabular">{{ generated_label }}</span>{% endif %}
+    </div>
+  </div>
+</div>
+
+{% if story_text %}
+<div class="ss-intro">{{ story_text }}</div>
+{% endif %}
+
+{{ section_title('剧情概要') }}
+<div class="ss-card ss-outline">{{ outline }}</div>
+
+{{ section_title('各话总结', episode_count ~ ' 话') }}
+<div class="ss-episodes">
+  {% for ep in episode_rows %}
+  <article class="ss-episode{% if not ep.available %} is-missing{% endif %}">
+    <div class="ss-ep-head">
+      <span class="ss-ep-num">第 {{ ep.number }} 话</span>
+      {% if ep.kind_label %}<span class="ss-ep-kind">{{ ep.kind_label }}</span>{% endif %}
+      <span class="ss-ep-title">{{ ep.title or ('第 ' ~ ep.number ~ ' 话') }}</span>
+      {% if ep.adv_id %}<span class="ss-ep-adv mono">#{{ ep.adv_id }}</span>{% endif %}
+    </div>
+    <div class="ss-ep-main">
+      {% if ep.banner_url or ep.banner_fallback %}
+      <div class="ss-ep-banner">{{ img(ep.banner_url, ep.banner_fallback, ep.title, '') }}</div>
+      {% endif %}
+      <div class="ss-ep-body">
+        {% if ep.available %}{{ ep.summary }}{% else %}<span class="ss-missing">本话剧情暂未收录。</span>{% endif %}
+      </div>
+    </div>
+  </article>
+  {% endfor %}
+</div>
+
+{{ section_title('剧情总结') }}
+<div class="ss-card ss-overall">{{ overall_summary }}</div>
+
+<div class="ss-note">
+  <b>AI 生成说明：</b>本页由 AstrBot 调用模型生成，剧情以游戏原文为准；请勿转载。
+  {% if refresh_command %}<span class="ss-refresh">需要重新生成可发送「{{ refresh_command }}」。</span>{% endif %}
+</div>
+{% endblock %}

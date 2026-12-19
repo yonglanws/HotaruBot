@@ -8,6 +8,7 @@ from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from .models import parse_date
+from .numeric import parse_digits
 
 
 def _region_tz(name: str | None) -> tzinfo:
@@ -120,10 +121,10 @@ def parse_event_selector(token: str) -> int | None:
         return EVENT_SELECTORS[text]
     digits = text[1:]
     if text.startswith(("+", "-")) and digits.isdecimal():
-        try:
-            return int(text)
-        except ValueError:  # Extremely large offset: still a selector, not a song or ID.
+        parsed = parse_digits(text, max_digits=9, signed=True)
+        if parsed is None:
             return -100 if text[0] == "-" else 100
+        return parsed
     return None
 
 
@@ -132,11 +133,8 @@ def parse_event_id(token: str) -> int | None:
     text = unicodedata.normalize("NFKC", token).strip().lstrip("#")
     if not text.isdecimal():
         return None
-    try:
-        event_id = int(text)
-    except ValueError:
-        return None
-    return event_id if 0 < event_id <= 2**63 - 1 else None
+    event_id = parse_digits(text, max_digits=19)
+    return event_id if event_id is not None and 0 < event_id <= 2**63 - 1 else None
 
 
 def current_arena_season(

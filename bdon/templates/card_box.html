@@ -49,7 +49,6 @@
           frame=frame,
           attr=card.type_icon|default(''),
           attr_label=card.type_label|default(''),
-          level=entry.level,
           art_top=true
       ) }}
     </div>
@@ -57,7 +56,7 @@
       <div class="box-name">{{ card.title }}</div>
       <div class="box-meta">
         <span>#{{ card.display_id }} · {{ entry.sub_name or card.band_name }}</span>
-        <span>{% if entry.owned %}{% if entry.skill %}Sk{{ entry.skill }}{% else %}持有{% endif %}{% else %}未持有{% endif %}</span>
+        <span>{% if entry.owned %}{% if entry.rank or entry.awake %}特训{{ entry.awake or 0 }}·觉醒{{ entry.rank or 0 }}{% else %}持有{% endif %}{% else %}未持有{% endif %}</span>
       </div>
     </div>
   </article>

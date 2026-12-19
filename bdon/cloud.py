@@ -12,6 +12,7 @@ from urllib.parse import parse_qsl, quote, urlsplit
 import aiohttp
 
 from .bounded import ResponseTooLargeError, read_limited
+from .numeric import bounded_text, strict_json_loads
 from .owner import Actor, SaveAccess
 from .profile import (
     EventDeck,
@@ -20,9 +21,15 @@ from .profile import (
     parse_deck,
 )
 
+# Backend save import singleflight is bounded at 90s and HTTP WriteTimeout at
+# 120s. Operations that may trigger it wait at least past the backend bound so
+# the client does not abort a request the server is still completing.
+SAVE_OPERATION_TIMEOUT_FLOOR = 105.0
+
 # Upper bound for one cloud JSON/image response.  Profile cards and deck
 # results fit comfortably; a runaway upstream cannot exhaust bot memory.
 MAX_CLOUD_RESPONSE_BYTES = 16 * 1024 * 1024
+MAX_CLOUD_BINDING_ROWS = 20
 
 
 class CloudError(RuntimeError):
@@ -60,23 +67,29 @@ def parse_cloud_profile(payload: Any, region: str, profile_id: str) -> PlayerPro
     """Converts ``/v1/profile/{region}/{profileId}`` into ``PlayerProfile``."""
     if not isinstance(payload, dict):
         raise CloudError("ournotes-cloud 返回了无法识别的资料格式", code="protocol")
+    payload_region = payload.get("region")
+    if payload_region is not None and str(payload_region).strip().lower() != str(region).strip().lower():
+        raise CloudError("ournotes-cloud 返回的资料区服不匹配", code="protocol")
+    payload_profile_id = payload.get("profileId")
+    if payload_profile_id is not None and str(payload_profile_id).strip() != str(profile_id).strip():
+        raise CloudError("ournotes-cloud 返回的资料 ID 不匹配", code="protocol")
     card = payload.get("profileCard")
     card = card if isinstance(card, dict) else {}
     thumbnails = card.get("thumbnailUrls")
     pages = _number(card.get("pages"))
     if pages <= 0 and isinstance(thumbnails, list):
-        pages = len(thumbnails)
+        pages = min(len(thumbnails), 64)
     favorite = payload.get("favoriteMemberCard")
     favorite = favorite if isinstance(favorite, dict) else {}
-    resolved_id = str(payload.get("profileId") or profile_id)
+    resolved_id = str(profile_id)
     return PlayerProfile(
-        region=str(payload.get("region") or region),
+        region=str(region).strip().lower(),
         profile_id=resolved_id,
-        player_id=str(payload.get("playerId") or resolved_id),
-        name=str(payload.get("name") or "").strip() or f"玩家 {resolved_id}",
+        player_id=bounded_text(payload.get("playerId") or resolved_id, 128) or resolved_id,
+        name=bounded_text(payload.get("name"), 64) or f"玩家 {resolved_id}",
         rank_exp=_number(payload.get("rankExp")),
         last_updated_at=_number(payload.get("lastUpdatedAt")),
-        profile_card_name=str(card.get("name") or "").strip(),
+        profile_card_name=bounded_text(card.get("name"), 64),
         profile_card_pages=pages,
         favorite_card_id=_number(favorite.get("cardId")),
         favorite_awake=_number(favorite.get("awakeCount")),
@@ -214,7 +227,7 @@ class CloudClient:
                         return None
                     if "application/json" in content_type or accept == "application/json":
                         try:
-                            return json.loads(raw.decode("utf-8"))
+                            return strict_json_loads(raw.decode("utf-8"))
                         except Exception as exc:  # noqa: BLE001
                             if accept != "application/json":
                                 return raw
@@ -240,36 +253,48 @@ class CloudClient:
             ) from exc
         except aiohttp.ClientError as exc:
             raise CloudError(
-                f"无法连接 ournotes-cloud：{exc}", code="network", request_id=req_id
+                "无法连接 ournotes-cloud，请稍后重试", code="network", request_id=req_id
             ) from exc
 
     @staticmethod
     def _error(
         status: int, raw: bytes, headers: Any, *, request_id: str = ""
     ) -> CloudError:
-        text = raw.decode("utf-8", errors="replace")[:300]
+        def clip(value: Any, limit: int) -> str:
+            return bounded_text(value, limit)
+
         code = ""
-        message = text
-        resolved_req_id = (headers.get("X-Request-Id") or request_id or "").strip() if headers else request_id
+        message = ""
+        resolved_req_id = clip(
+            (headers.get("X-Request-Id") if headers else "") or request_id, 128
+        )
         try:
-            payload = json.loads(raw.decode("utf-8"))
+            payload = strict_json_loads(raw.decode("utf-8"))
             if isinstance(payload, dict):
                 error = payload.get("error")
                 if isinstance(error, dict):
-                    code = str(error.get("code") or "")
-                    message = str(error.get("message") or message)
-                    resolved_req_id = str(error.get("requestId") or resolved_req_id or "").strip()
+                    code = clip(error.get("code"), 64)
+                    message = clip(error.get("message"), 300)
+                    resolved_req_id = clip(
+                        error.get("requestId") or resolved_req_id, 128
+                    )
                 elif isinstance(error, str):
-                    code = error
-                resolved_req_id = str(payload.get("requestId") or resolved_req_id or "").strip()
+                    code = clip(error, 64)
+                resolved_req_id = clip(
+                    payload.get("requestId") or resolved_req_id, 128
+                )
         except Exception:  # noqa: BLE001
             pass
         try:
-            retry_after = int(headers.get("Retry-After") or 0) if headers else 0
+            retry_after = (
+                max(0, min(int(headers.get("Retry-After") or 0), 86400))
+                if headers
+                else 0
+            )
         except (TypeError, ValueError):
             retry_after = 0
         return CloudError(
-            message or f"HTTP {status}",
+            message or f"ournotes-cloud 返回 HTTP {status}",
             status=status,
             code=code or f"http_{status}",
             retry_after=retry_after,
@@ -491,7 +516,7 @@ class CloudClient:
             if rows is None:
                 return [], default_region
             if isinstance(rows, list) and all(isinstance(row, dict) for row in rows):
-                return rows, default_region
+                return rows[:MAX_CLOUD_BINDING_ROWS], default_region
         raise CloudError("ournotes-cloud 返回了无法识别的绑定列表", code="protocol")
 
     async def list_bindings(
@@ -584,7 +609,8 @@ class CloudClient:
     ) -> dict[str, Any]:
         payload = await self.request(
             "POST", "/v1/saves/import", json_body={"bindingId": int(binding_id)},
-            actor=actor, region=region, timeout=max(float(self.timeout), 60.0),
+            actor=actor, region=region,
+            timeout=max(float(self.timeout), SAVE_OPERATION_TIMEOUT_FLOOR),
         )
         return payload if isinstance(payload, dict) else {}
 
@@ -596,7 +622,11 @@ class CloudClient:
             "refresh": "1" if refresh else "0",
             "autoImport": "1" if auto_import else "0",
         }
-        req_timeout = max(float(self.timeout), 60.0) if (auto_import or refresh) else None
+        req_timeout = (
+            max(float(self.timeout), SAVE_OPERATION_TIMEOUT_FLOOR)
+            if (auto_import or refresh)
+            else None
+        )
         payload = await self.request(
             "GET", f"/v1/saves/progression/{int(binding_id)}", params=params, actor=actor, region=region,
             timeout=req_timeout,
@@ -656,7 +686,8 @@ class CloudClient:
                 "difficulty": difficulty,
                 "goal": goal,
             },
-            actor=actor, region=region, timeout=max(float(self.timeout), 60.0),
+            actor=actor, region=region,
+            timeout=max(float(self.timeout), SAVE_OPERATION_TIMEOUT_FLOOR),
         )
         return payload if isinstance(payload, dict) else {}
 

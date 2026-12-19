@@ -145,7 +145,7 @@ def format_privacy_status(settings: PrivacySettings, *, prefix: str = "") -> str
     return (
         "当前隐私设置：\n"
         f"· 隐藏资料 ID（资料卡打码）：{flag(settings.hide_id)}\n"
-        f"· 隐藏资料（禁止他人 @ 查询资料/名片/查箱）：{flag(settings.hide_profile)}\n"
+        f"· 隐藏资料（禁止他人 @ 查询资料/名片）：{flag(settings.hide_profile)}\n"
         f"· 隐藏排行（禁止他人 @ 查询 SK/激奏排行）：{flag(settings.hide_ranking)}\n"
         f"切换指令：{prefix}隐藏id / {prefix}显示id · {prefix}隐藏资料 / {prefix}显示资料 · "
         f"{prefix}隐藏sk / {prefix}显示sk · {prefix}隐藏全部 / {prefix}显示全部"

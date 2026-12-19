@@ -428,3 +428,54 @@ def test_wide_score_keeps_its_last_column_in_the_raster(chromium, render_markup)
         assert raster.width == width
         pixels = raster.crop((int(last["x"]), int(last["y"]), int(last["x"] + last["width"]), int(last["y"] + last["height"])))
         assert min(pixels.convert("L").getextrema()) < 100  # the last column's dark caption was captured
+
+
+def test_story_summary_wraps_long_text_without_overflow(chromium, render_markup) -> None:
+    width = constants.EVENT_WIDTH
+    long_text = ("这是一段很长的剧情总结，包含日本語・English・한국어与连续无空格文本"
+                 + "A" * 180 + "以及更多内容。") * 2
+    summary = {
+        "title": f"{MULTILINGUAL_TITLE} {LONG_LABEL}",
+        "story_name": LONG_LABEL,
+        "story_text": long_text,
+        "outline": long_text,
+        "summary": long_text,
+        "episodes": [
+            {"number": i + 1, "adv_id": 10990 + i, "kind": "main", "title": f"第 {i + 1} 话 {MULTILINGUAL_TITLE}",
+             "summary": long_text if i != 1 else "", "available": i != 1}
+            for i in range(3)
+        ],
+        "model": "fixture-provider · fixture-model",
+        "generated_at": 1766000000,
+    }
+    context = _context(width, label="剧情总结")
+    context.update(
+        story_event=None,
+        story_mode="event",
+        story_summary=summary,
+        episode_rows=[{**item, "kind_label": "Another" if i == 0 else "",
+                       "banner_url": SYNTHETIC_ART if i == 0 else "", "banner_fallback": ""}
+                      for i, item in enumerate(summary["episodes"])],
+        outline=summary["outline"],
+        overall_summary=summary["summary"],
+        story_title=summary["title"],
+        story_name=summary["story_name"],
+        story_text=summary["story_text"],
+        summary_model=summary["model"],
+        generated_label="2026-12-18 10:00",
+        refresh_command="剧情总结 7 刷新",
+        episode_count=3,
+        available_count=2,
+    )
+    html = render_markup("story_summary.html", **context)
+    options = screenshot_options(width, "webp", 90, "normal", 120)
+    with _offline_page(chromium, html, options) as page:
+        _no_horizontal_overflow(page)
+        assert page.locator(".ss-spoiler").is_visible()
+        assert page.locator(".ss-episode").count() == 3
+        assert page.locator(".ss-episode.is-missing").count() == 1
+        assert page.locator(".ss-ep-banner img").first.evaluate("el => el.naturalWidth") > 0
+        for selector in (".ss-title", ".ss-outline", ".ss-ep-body", ".ss-overall", ".ss-note"):
+            _text_stays_in_its_box(page, selector)
+        raster = _raster(page, options)
+        assert raster.width == width

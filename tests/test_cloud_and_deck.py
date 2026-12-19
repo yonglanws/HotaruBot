@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import importlib
 import sys
 import types
@@ -75,6 +76,7 @@ class _FakeEvent:
         self.text = text
         self.sender = sender
         self.stopped = False
+        self.sent: list[Any] = []
         self.unified_msg_origin = f"qq:FriendMessage:{sender}"
 
     def get_platform_id(self) -> str:
@@ -100,6 +102,9 @@ class _FakeEvent:
 
     def stop_event(self) -> None:
         self.stopped = True
+
+    async def send(self, message: Any) -> None:
+        self.sent.append(message)
 
     def plain_result(self, text: str):
         return ("plain", text)
@@ -332,7 +337,9 @@ def test_plugin_cloud_handlers(tmp_path):
             return {"announcements": [{"id": 10, "title": "维护通知"}]}
 
         async def card(self, region: str, profile_id: str, page: int = 1) -> bytes:
-            return b"\x89PNG\r\n\x1a\nfake"
+            return base64.b64decode(
+                "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+            )
 
         async def event_deck(self, region: str, event_id: int, player_id: str):
             profile_mod = importlib.import_module("astrbot_plugin_bdon.bdon.profile")

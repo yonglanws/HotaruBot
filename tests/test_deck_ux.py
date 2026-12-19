@@ -162,7 +162,7 @@ def test_new_goal_venue_combinations_and_aliases() -> None:
 def test_play_conditions_and_timing() -> None:
     catalog = _catalog()
     parsed = deck_mod.parse_deck_args(
-        "迷星叫 ex 得分 最高 最佳时序 帧率60 great5% just95 每10miss", catalog, "tw"
+        "迷星叫 ex 得分 最高 最佳时序 帧率60 great5% 每10miss", catalog, "tw"
     )
     assert parsed["goal"]["kind"] == "score"
     assert parsed["goal"]["aggregation"] == "maximum"
@@ -170,7 +170,7 @@ def test_play_conditions_and_timing() -> None:
     assert play["cumulativeTiming"] == "best"
     assert play["frameRate"] == 60
     assert play["greatFraction"] == 0.05
-    assert play["justFraction"] == 0.95
+    assert "justFraction" not in play
     assert play["missEvery"] == 10
 
     with pytest.raises(deck_mod.DeckUsageError, match="配合「最高」"):
@@ -181,6 +181,26 @@ def test_play_conditions_and_timing() -> None:
         deck_mod.parse_deck_args("迷星叫 ex 150s", catalog, "tw")
     with pytest.raises(deck_mod.DeckUsageError, match="0–100"):
         deck_mod.parse_deck_args("迷星叫 ex great120", catalog, "tw")
+
+
+def test_play_judgment_sum_and_venue_rules_validate_locally() -> None:
+    catalog = _catalog()
+    with pytest.raises(deck_mod.DeckUsageError, match="不能超过 100%"):
+        deck_mod.parse_deck_args("迷星叫 ex 得分 great90 good90", catalog, "tw")
+    with pytest.raises(deck_mod.DeckUsageError, match="只支持 great 与 just"):
+        deck_mod.parse_deck_args("当前 迷星叫 ex 激奏 活动pt great90 good10", catalog, "tw")
+    with pytest.raises(deck_mod.DeckUsageError, match="Just 判定仅适用"):
+        deck_mod.parse_deck_args("迷星叫 ex 得分 great5 just95", catalog, "tw")
+    with pytest.raises(deck_mod.DeckUsageError, match="不能超过 100%"):
+        deck_mod.parse_deck_args("当前 迷星叫 ex 激奏 活动pt great10 just95", catalog, "tw")
+    parsed = deck_mod.parse_deck_args(
+        "当前 迷星叫 ex 激奏 活动pt great5 just95", catalog, "tw"
+    )
+    assert parsed["goal"]["kind"] == "battle"
+    assert parsed["goal"]["play"]["greatFraction"] == 0.05
+    assert parsed["goal"]["play"]["justFraction"] == 0.95
+    implicit = deck_mod.parse_deck_args("当前 迷星叫 ex 激奏 活动pt great5", catalog, "tw")
+    assert implicit["goal"]["play"]["justFraction"] == 0.95
 
 
 def _rich_payload() -> dict[str, Any]:

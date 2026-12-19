@@ -188,6 +188,12 @@ def test_cloud_ranking_paths_keep_band_omission_distinct_from_zero() -> None:
 
 
 class _Event:
+    def __init__(self):
+        self.sent = []
+
+    async def send(self, message):
+        self.sent.append(message)
+
     def plain_result(self, text):
         return ("plain", text)
 
@@ -526,12 +532,27 @@ def test_personal_ranking_renders_self_window_with_gap_and_rank() -> None:
     rows = context["rows"]
     assert [row["rank"] for row in rows] == [5, 10, 11]
     assert rows[0]["gap_label"] == ""
-    assert rows[1]["is_self"] is True and rows[1]["gap_label"] == "-5"
-    assert rows[2]["gap_label"] == "-0"
+    assert rows[1]["is_self"] is True and rows[1]["gap_label"] == "5"
+    assert rows[2]["gap_label"] == ""
+    assert rows[1]["diff_self_label"] == ""
     assert rows[1]["player_rank"] == 103
     html = _render_template(template, context)
-    assert "Self" in html and "P5" in html and "距前一名 -5" in html
+    assert "Self" in html and "P5" in html and "距前一名 5" in html
+    assert "距前一名 -0" not in html
     assert "Rank 103" in html and "我" in html
+
+
+def test_personal_ranking_gap_label_handles_equal_and_inverted_scores() -> None:
+    data = _personal_fixture()
+    data["ranking"] = [
+        {"rank": 4, "point": 400, "profile": {"profileId": "21119987970", "name": "P4"}},
+        {"rank": 5, "point": 500, "profile": {"profileId": "21119987971", "name": "P5"}},
+        {"rank": 6, "point": 500, "profile": {"profileId": "21119987972", "name": "P6"}},
+        {"rank": 10, "point": 500, "profile": {"profileId": "21119987976", "name": "Self"}, "isSelf": True},
+    ]
+    parsed = plugin_main._parse_personal_ranking_response(data, "tw", 2, 1, "21119987976")
+    labels = [row["gap_label"] for row in parsed["rows"]]
+    assert labels == ["", "100", "", ""]
 
 
 def test_personal_ranking_self_uses_binding_and_favorite_band() -> None:
@@ -571,7 +592,7 @@ def test_personal_ranking_falls_back_to_text_and_handles_errors() -> None:
     plugin.renderer = _FakeRenderer(error=RuntimeError("t2i down"))
     result = _run_query(plugin, cloud, "personal_ranking", "tw 激奏 21119987976 bandId=1 S2")
     assert result and result[0][0] == "plain"
-    assert "个人排行" in result[0][1] and "Self" in result[0][1] and "距前 -5" in result[0][1]
+    assert "个人排行" in result[0][1] and "Self" in result[0][1] and "距前 5" in result[0][1]
 
     renderer = _FakeRenderer("out/unused.jpg")
     plugin.renderer = renderer
@@ -816,12 +837,18 @@ def test_challenge_ranking_song_and_total_flow_and_privacy() -> None:
     res_partial = asyncio.run(_collect_query(plugin, cloud, "challenge_ranking", "7", raw_command="挑战榜"))
     assert res_partial == [("image", "out/challenge.jpg")]
     total_panel = renderer.calls[-1][1]["panels"][-1]
-    assert total_panel["kind"] == "total" and "PR #7" in total_panel["error_text"]
+    assert total_panel["kind"] == "total" and "挑战总榜暂不可用" in total_panel["error_text"]
+    assert "PR #7" not in total_panel["error_text"]
     cloud.total_error = None
 
-    # 3. Split mode emits separate images per board.
-    res_split = asyncio.run(_collect_query(plugin, cloud, "challenge_ranking", "7 分图", raw_command="挑战榜"))
-    assert res_split == [("image", "out/challenge.jpg")] * 3
+    # 3. Split mode emits separate images per board via event.send so the
+    # stopped handler generator is not closed before the remaining boards.
+    split_event = _Event()
+    res_split = asyncio.run(
+        _collect_query(plugin, cloud, "challenge_ranking", "7 分图", raw_command="挑战榜", event=split_event)
+    )
+    assert res_split == []
+    assert split_event.sent == [("image", "out/challenge.jpg")] * 3
 
     # 4. Single-board defaults to Top 20; explicit limit/all expands it.
     res2 = asyncio.run(_collect_query(plugin, cloud, "challenge_ranking", "7 #2", raw_command="挑战榜"))
@@ -830,6 +857,15 @@ def test_challenge_ranking_song_and_total_flow_and_privacy() -> None:
     assert renderer.calls[-1][1]["board_title"] == "迷星叫"
     assert renderer.calls[-1][1]["is_overview"] is False
     assert len(renderer.calls[-1][1]["rows"]) == 20
+
+    # An ordinal without an event id selects that challenge song of the
+    # auto-selected challenge event instead of being mistaken for event #1.
+    res_first = asyncio.run(_collect_query(plugin, cloud, "challenge_ranking", "#1", raw_command="挑战榜"))
+    assert res_first == [("image", "out/challenge.jpg")]
+    assert cloud.calls[-1] == ("ch_song", "tw", 19)
+    res_second = asyncio.run(_collect_query(plugin, cloud, "challenge_ranking", "#2", raw_command="挑战榜"))
+    assert res_second == [("image", "out/challenge.jpg")]
+    assert cloud.calls[-1] == ("ch_song", "tw", 20)
 
     res2_all = asyncio.run(_collect_query(plugin, cloud, "challenge_ranking", "7 #2 all", raw_command="挑战榜"))
     assert res2_all == [("image", "out/challenge.jpg")]
@@ -858,8 +894,8 @@ def test_challenge_ranking_song_and_total_flow_and_privacy() -> None:
     assert client_calls == ["/v1/challenge/tw/19/ranking", "/v1/event/tw/7/challenge-total-ranking"]
 
 
-async def _collect_query(plugin, cloud, kind, args, *, raw_command=""):
+async def _collect_query(plugin, cloud, kind, args, *, raw_command="", event=None):
     plugin._get_cloud_client = lambda: cloud
     return [result async for result in plugin._handle_cloud_query(
-        _Event(), "tw", "", kind, args, raw_command=raw_command,
+        event or _Event(), "tw", "", kind, args, raw_command=raw_command,
     )]

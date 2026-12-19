@@ -217,5 +217,31 @@
     "type": "bool",
     "default": true,
     "hint": "在 QQ 官方机器人群聊/单聊的绑定引导、账号列表、默认区服与快捷操作中附带 Markdown 与按钮（优先走 qqoffice_expand，未开通权限时自动降级为纯文本）。"
+  },
+  "story_summary_provider_id": {
+    "description": "剧情总结使用的 AstrBot 模型 Provider ID",
+    "type": "string",
+    "default": "",
+    "hint": "留空使用 AstrBot 当前默认对话模型；也可填写 AstrBot 模型提供商列表中的 ID（如 午睡/gemini-3.8-flash）。剧情总结不会携带聊天上下文或人格。"
+  },
+  "story_summary_timeout": {
+    "description": "剧情总结单次模型调用超时（秒）",
+    "type": "int",
+    "default": 90,
+    "slider": { "min": 30, "max": 300, "step": 10 },
+    "hint": "每话与最终总结分别调用模型；较长剧情会按话依次生成，超时会自动重试一次。"
+  },
+  "story_summary_cooldown_seconds": {
+    "description": "剧情总结生成冷却（秒）",
+    "type": "int",
+    "default": 20,
+    "slider": { "min": 0, "max": 300, "step": 5 },
+    "hint": "同一用户两次需要调用模型生成剧情总结的最小间隔；命中已缓存总结不消耗冷却，0 表示不限制。"
+  },
+  "story_site_base": {
+    "description": "Our Notes 剧情站地址",
+    "type": "string",
+    "default": "https://storage.bdon.moe/moenotes",
+    "hint": "MoeNotes 公开剧情数据地址（stories/<advId>.json 与 content-addressed 资源）；日服优先尝试 <地址>/jp，再回退该地址。一般无需修改。"
   }
 }

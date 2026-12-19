@@ -7,7 +7,7 @@
     <div class="pr-kicker">
       <span>激奏舞台 · 公开排行</span>
       <span class="pr-band-pill">{{ band_label }}</span>
-      {% if remaining_label %}<span class="pr-band-pill">距结束 {{ remaining_label }}</span>{% endif %}
+      {% if remaining_label %}<span class="pr-band-pill">{% if remaining_label == '已结束' %}{{ remaining_label }}{% else %}距结束 {{ remaining_label }}{% endif %}</span>{% endif %}
     </div>
     <h1 class="pr-title">赛季 {{ season_id }}{% if band_name %} · {{ band_name }}{% endif %}</h1>
     <div class="pr-sub">

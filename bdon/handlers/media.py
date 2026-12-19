@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import re
 import unicodedata
 from contextlib import nullcontext
@@ -10,15 +11,17 @@ from typing import Any
 
 from astrbot.api import logger
 
+from ..assets import is_public_http_url
 from ..constants import (
     KIND_COMMANDS,
     KIND_LABELS,
+    LIST_ITEM_LIMIT,
     LIST_PAGE_SIZE,
     REGIONS,
     display_prefix as _display_prefix,
 )
 from ..render import RenderError
-from ..search import Resolved, resolve, unique_by_id
+from ..search import Resolved, cap_items, resolve, unique_by_id
 
 _HASH_ID_RE = re.compile(r"#(?:(raw):)?([0-9]+)", re.IGNORECASE | re.ASCII)
 
@@ -67,7 +70,7 @@ async def handle_jacket(
         )
         return
 
-    is_hash, hash_resolved = resolve_hash_selector(dataset.songs, query)
+    is_hash, hash_resolved = await asyncio.to_thread(resolve_hash_selector, dataset.songs, query)
     if is_hash:
         song = hash_resolved.item
         if song is None:
@@ -90,15 +93,19 @@ async def handle_jacket(
             )
             return
     else:
-        resolved = resolve(
-            dataset.songs, query, page_size=LIST_PAGE_SIZE, kind="song"
+        resolved = await asyncio.to_thread(
+            lambda: resolve(
+                dataset.songs, query, page_size=LIST_PAGE_SIZE, kind="song"
+            )
         )
         if resolved.mode == "detail" and resolved.item is not None:
             song = resolved.item
         elif resolved.items:
+            capped = await asyncio.to_thread(cap_items, resolved, LIST_ITEM_LIMIT)
             try:
                 path = await plugin._render_query(
-                    region, script, region_prefix, dataset, "song", args
+                    region, script, region_prefix, dataset, "song", args,
+                    resolved=capped,
                 )
             except RenderError as exc:
                 logger.warning("[bdon] jacket list render failed: %s", exc)
@@ -122,12 +129,18 @@ async def handle_jacket(
             path = await plugin._fetch_image(song.jacket_fallback)
     if path is not None:
         yield event.image_result(str(path))
-    elif song.jacket_url or song.jacket_fallback:
-        yield event.image_result(song.jacket_url or song.jacket_fallback)
     else:
-        yield event.plain_result(
-            f"「{song.title_for_search}」#{song.display_id} 暂无曲绘。"
-        )
+        fallback_url = song.jacket_url or song.jacket_fallback
+        if fallback_url and is_public_http_url(fallback_url):
+            yield event.image_result(fallback_url)
+        elif fallback_url:
+            yield event.plain_result(
+                f"「{song.title_for_search}」曲绘地址无效或下载失败，请稍后重试。"
+            )
+        else:
+            yield event.plain_result(
+                f"「{song.title_for_search}」#{song.display_id} 暂无曲绘。"
+            )
 
 
 async def handle_art(
@@ -142,9 +155,16 @@ async def handle_art(
     """``card <id>`` / ``scard <id>``: send the original card art."""
     profile = REGIONS[region]
     if not plugin.manager.has_required_data(region):
-        yield event.plain_result(
+        progress = event.plain_result(
             f"首次查询{profile.label}，正在同步 MasterData，请稍候…"
         )
+        send = getattr(event, "send", None)
+        if callable(send):
+            # AstrBot closes a stopped event's generator at its first yield;
+            # send the progress notice directly so the image result still runs.
+            await send(progress)
+        else:
+            yield progress
     try:
         dataset = await plugin.manager.get_dataset(region, script)
     except Exception as exc:  # noqa: BLE001
@@ -154,7 +174,7 @@ async def handle_art(
         )
         return
 
-    items = unique_by_id(dataset.items_for(kind))
+    items = await asyncio.to_thread(lambda: unique_by_id(dataset.items_for(kind)))
     label = KIND_LABELS[kind]
     command = "card" if kind == "card" else "scard"
     prefix = _display_prefix(region_prefix)
@@ -168,7 +188,7 @@ async def handle_art(
         return
 
     item = None
-    is_hash, hash_resolved = resolve_hash_selector(items, query)
+    is_hash, hash_resolved = await asyncio.to_thread(resolve_hash_selector, items, query)
     if is_hash:
         item = hash_resolved.item
         if item is None:
@@ -191,16 +211,22 @@ async def handle_art(
             )
             return
     else:
-        resolved = resolve(items, query, page_size=1, kind=kind)
+        resolved = await asyncio.to_thread(
+            lambda: resolve(items, query, page_size=1, kind=kind)
+        )
         if resolved.mode == "detail" and resolved.item is not None:
             item = resolved.item
         elif resolved.items:
             item = resolved.items[0]
             if resolved.total > 1:
-                yield event.plain_result(
-                    f"匹配到 {resolved.total} 个{label}，先返回最接近的"
-                    f"「{item.title_for_search}」#{item.display_id}"
-                    f"（查看全部可发送「{prefix}{KIND_COMMANDS[kind]} {query}」）。"
+                # stop_event() is set for command replies; yielding here would
+                # make AstrBot close this generator before the image is yielded.
+                await event.send(
+                    event.plain_result(
+                        f"匹配到 {resolved.total} 个{label}，先返回最接近的"
+                        f"「{item.title_for_search}」#{item.display_id}"
+                        f"（查看全部可发送「{prefix}{KIND_COMMANDS[kind]} {query}」）。"
+                    )
                 )
         else:
             yield event.plain_result(
@@ -216,12 +242,18 @@ async def handle_art(
             path = await plugin._fetch_image(fallback)
     if path is not None:
         yield event.image_result(str(path))
-    elif primary or fallback:
-        yield event.image_result(primary or fallback)
     else:
-        yield event.plain_result(
-            f"「{item.title_for_search}」#{item.display_id} 暂无卡面图片。"
-        )
+        fallback_url = primary or fallback
+        if fallback_url and is_public_http_url(fallback_url):
+            yield event.image_result(fallback_url)
+        elif fallback_url:
+            yield event.plain_result(
+                f"「{item.title_for_search}」卡面地址无效或下载失败，请稍后重试。"
+            )
+        else:
+            yield event.plain_result(
+                f"「{item.title_for_search}」#{item.display_id} 暂无卡面图片。"
+            )
 
 
 async def render_query(
@@ -232,13 +264,19 @@ async def render_query(
     dataset: Any,
     kind: str,
     args: str,
+    *,
+    resolved: Resolved | None = None,
+    browse: dict[str, int] | None = None,
 ) -> str | Path:
-    items = unique_by_id(dataset.items_for(kind))
-    is_hash, hash_resolved = resolve_hash_selector(items, args)
-    if is_hash:
-        resolved, browse = hash_resolved, None
-    else:
-        resolved, browse = plugin._resolve_query(region, items, kind, args)
+    if resolved is None:
+        items = await asyncio.to_thread(lambda: unique_by_id(dataset.items_for(kind)))
+        is_hash, hash_resolved = await asyncio.to_thread(resolve_hash_selector, items, args)
+        if is_hash:
+            resolved, browse = hash_resolved, None
+        else:
+            resolved, browse = await asyncio.to_thread(
+                plugin._resolve_query, region, items, kind, args
+            )
     return await plugin._render_resolved_query(
         region, script, region_prefix, dataset, kind, resolved, browse=browse,
     )

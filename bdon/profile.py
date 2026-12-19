@@ -21,6 +21,7 @@ import uuid
 from collections import OrderedDict, deque
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
+from heapq import nsmallest
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote
@@ -29,6 +30,7 @@ from zoneinfo import ZoneInfo
 import aiohttp
 
 from .bounded import ResponseTooLargeError, read_limited
+from .numeric import bounded_text, coerce_int, strict_json_loads
 from .owner import Actor
 
 DEFAULT_API_BASE = "https://passport.bdon.moe/api/open/v1"
@@ -137,10 +139,7 @@ def public_card_url(region: str, profile_id: str, page: int = 1) -> str:
 
 
 def _number(value: Any, default: int = 0) -> int:
-    try:
-        return int(value)
-    except (TypeError, ValueError):
-        return default
+    return coerce_int(value, default)
 
 
 @dataclass
@@ -175,20 +174,26 @@ def parse_profile(payload: Any, region: str, profile_id: str) -> PlayerProfile:
     """
     if not isinstance(payload, dict):
         raise ProfileError("资料响应格式不正确")
+    payload_region = payload.get("region")
+    if payload_region is not None and str(payload_region).strip().lower() != str(region).strip().lower():
+        raise ProfileError("资料响应区服不匹配")
+    payload_profile_id = payload.get("profileId")
+    if payload_profile_id is not None and str(payload_profile_id).strip() != str(profile_id).strip():
+        raise ProfileError("资料响应 ID 不匹配")
     card = payload.get("profileCard")
     card = card if isinstance(card, dict) else {}
     thumbnails = card.get("thumbnailUrl")
-    pages = len(thumbnails) if isinstance(thumbnails, list) else 0
+    pages = min(len(thumbnails), 64) if isinstance(thumbnails, list) else 0
     favorite = payload.get("favoriteMemberCard")
     favorite = favorite if isinstance(favorite, dict) else {}
     return PlayerProfile(
-        region=region,
-        profile_id=str(payload.get("profileId") or profile_id),
-        player_id=str(payload.get("id") or profile_id),
-        name=str(payload.get("name") or "").strip() or f"玩家 {profile_id}",
+        region=str(region).strip().lower(),
+        profile_id=str(profile_id),
+        player_id=bounded_text(payload.get("id") or profile_id, 128) or str(profile_id),
+        name=bounded_text(payload.get("name"), 64) or f"玩家 {profile_id}",
         rank_exp=_number(payload.get("rankExp")),
         last_updated_at=_number(payload.get("lastUpdatedAt")),
-        profile_card_name=str(card.get("name") or "").strip(),
+        profile_card_name=bounded_text(card.get("name"), 64),
         profile_card_pages=pages,
         favorite_card_id=_number(favorite.get("cardId")),
         favorite_awake=_number(favorite.get("awakeCount")),
@@ -214,6 +219,11 @@ class EventDeck:
     slots: list[DeckSlot]
 
 
+# A deck has a handful of slots; cap parsed entries so a hostile oversized
+# cards list cannot drive unbounded sorting/retention or template output.
+MAX_DECK_SLOTS = 16
+
+
 def parse_deck(payload: Any) -> EventDeck | None:
     """The current event's deck; ``None`` when the payload has no cards."""
     if not isinstance(payload, dict):
@@ -222,8 +232,9 @@ def parse_deck(payload: Any) -> EventDeck | None:
     if not isinstance(cards, list):
         return None
     # slotIndex is the game's left-to-right order; the response is not guaranteed
-    # to be sorted.
-    ordered = sorted(
+    # to be sorted. Keep only the lowest slot indexes with bounded heap memory.
+    ordered = nsmallest(
+        MAX_DECK_SLOTS,
         (entry for entry in cards if isinstance(entry, dict)),
         key=lambda entry: _number(entry.get("slotIndex")),
     )
@@ -243,7 +254,7 @@ def parse_deck(payload: Any) -> EventDeck | None:
             )
         )
     return EventDeck(
-        name=str(payload.get("name") or "").strip(),
+        name=bounded_text(payload.get("name"), 64),
         total_power=_number(payload.get("totalPower")),
         slots=slots,
     )
@@ -380,23 +391,23 @@ class MoeNotesClient:
                 ) from exc
             except aiohttp.ClientError as exc:
                 raise ProfileError(
-                    f"Open Platform 连接失败：{exc}", code="network"
+                    "Open Platform 连接失败，请稍后重试", code="network"
                 ) from exc
 
     @staticmethod
     def _error(status: int, raw: bytes, headers: Any) -> ProfileError:
         try:
-            payload = json.loads(raw.decode("utf-8"))
+            payload = strict_json_loads(raw.decode("utf-8"))
         except Exception:  # noqa: BLE001 - an error body is not guaranteed JSON
             payload = {}
         error = payload.get("error") if isinstance(payload, dict) else None
         if not isinstance(error, dict):
             error = payload if isinstance(payload, dict) else {}
-        code = str(error.get("code") or error.get("error") or "")
-        message = str(error.get("message") or error.get("detail") or "")
+        code = str(error.get("code") or error.get("error") or "").strip()[:64]
+        message = str(error.get("message") or error.get("detail") or "").strip()[:300]
         try:
-            retry_after = int(headers.get("Retry-After") or 0)
-        except (TypeError, ValueError):
+            retry_after = max(0, min(int(headers.get("Retry-After") or 0), 86400))
+        except (AttributeError, TypeError, ValueError):
             retry_after = 0
         if status == 404:
             return ProfileError(
@@ -435,7 +446,7 @@ class MoeNotesClient:
     @staticmethod
     def _json(raw: bytes) -> dict[str, Any]:
         try:
-            payload = json.loads(raw.decode("utf-8"))
+            payload = strict_json_loads(raw.decode("utf-8"))
         except Exception as exc:  # noqa: BLE001
             raise ProfileError("Open Platform 返回了无法解析的 JSON") from exc
         if not isinstance(payload, dict):
@@ -833,7 +844,10 @@ def format_timestamp(value: int, timezone_name: str = "UTC") -> str:
         zone = ZoneInfo(timezone_name)
     except Exception:  # noqa: BLE001 - a missing tzdata falls back to UTC
         zone = timezone.utc
-    return datetime.fromtimestamp(value, zone).strftime("%m-%d %H:%M")
+    try:
+        return datetime.fromtimestamp(value, zone).strftime("%m-%d %H:%M")
+    except (OverflowError, OSError, ValueError):
+        return "—"
 
 
 def now_label(timezone_name: str = "UTC") -> str:
@@ -883,9 +897,11 @@ def _encode_card_uri(
         from PIL import Image
     except ImportError:
         return f"data:{mime};base64," + base64.b64encode(raw).decode("ascii")
+    from .imaging import check_image_pixels
 
     try:
         with Image.open(io.BytesIO(raw)) as image, io.BytesIO() as output:
+            check_image_pixels(image)
             image.load()
             try:
                 with image.convert("RGB") as converted:

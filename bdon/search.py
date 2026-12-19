@@ -14,6 +14,8 @@ from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field, replace
 from typing import Any
 
+from .numeric import parse_digits
+
 PAGE_RE = re.compile(
     r"(?:^|\s)(?:-?p\s*(\d+)|第\s*(\d+)\s*页|页\s*(\d+)|#p(\d+))\s*$",
     re.IGNORECASE,
@@ -53,8 +55,11 @@ def parse_page(query: str) -> tuple[str, int]:
     match = PAGE_RE.search(query or "")
     if not match:
         return (query or "").strip(), 1
-    page = next((int(group) for group in match.groups() if group), 1)
-    return (query[: match.start()].strip(), max(1, page))
+    raw_page = next((group for group in match.groups() if group), "")
+    page = parse_digits(raw_page, max_digits=9) if raw_page else None
+    if page is None or page < 1:
+        page = 1
+    return (query[: match.start()].strip(), page)
 
 
 @dataclass
@@ -280,11 +285,11 @@ _CARD_RARITY_TOKENS: dict[str, int] = {
 }
 
 _CARD_ATTR_ALIASES: dict[str, tuple[str, ...]] = {
-    "powerful": ("power", "powerful", "红", "紅", "火", "力量"),
-    "pure": ("pure", "绿", "綠", "风", "纯粹", "純粹"),
-    "cool": ("cool", "蓝", "藍", "冰", "冷静", "冷靜"),
-    "happy": ("happy", "橙", "黄", "黃", "光", "快乐", "快樂", "开心", "開心"),
-    "cute": ("cute", "粉", "甜美", "可爱", "可愛"),
+    "powerful": ("power", "powerful", "红赤", "紅赤", "红", "紅", "火", "red", "力量"),
+    "pure": ("pure", "翡翠", "绿", "綠", "风", "風", "green", "纯粹", "純粹"),
+    "cool": ("cool", "绀碧", "紺碧", "蓝", "藍", "冰", "blue", "冷静", "冷靜"),
+    "happy": ("happy", "山吹", "橙", "黄", "黃", "光", "yellow", "快乐", "快樂", "开心", "開心"),
+    "cute": ("cute", "紫苑", "粉", "purple", "pink", "甜美", "可爱", "可愛"),
 }
 
 _ATTR_TOKEN_TO_TERMS: dict[str, tuple[str, ...]] = {
@@ -309,6 +314,14 @@ _SONG_DIFF_TOKENS: dict[str, str] = {
     "hd": "hard", "hard": "hard",
     "ex": "expert", "expert": "expert",
 }
+
+_BPM_FILTER_RE = re.compile(r"bpm(>=|<=|>|<|=)?(\d{2,3})(?:-(\d{2,3}))?", re.IGNORECASE)
+
+
+def has_bpm_filter(raw_query: str) -> bool:
+    """Whether a public song query asks for BPM filtering."""
+    query, _page = parse_page(unicodedata.normalize("NFKC", raw_query or ""))
+    return any(_BPM_FILTER_RE.fullmatch(token) for token in normalise(query).split())
 
 
 def _match_card_filters(
@@ -427,7 +440,7 @@ def _match_song_filters(
                 min_lv = val
                 max_lv = val
             continue
-        m_bpm = re.fullmatch(r"bpm(>=|<=|>|<|=)?(\d{2,3})(?:-(\d{2,3}))?", low)
+        m_bpm = _BPM_FILTER_RE.fullmatch(low)
         if m_bpm:
             op = m_bpm.group(1) or ""
             b1 = float(m_bpm.group(2))
@@ -464,12 +477,16 @@ def _match_song_filters(
                 continue
         if min_bpm is not None or max_bpm is not None:
             bpm_val = getattr(song, "bpm", None)
-            if not isinstance(bpm_val, (int, float)):
-                # Skip BPM filter match if BPM metadata absent on item
+            if not isinstance(bpm_val, (int, float)) or isinstance(bpm_val, bool):
+                bpm_val = getattr(song, "bpm_max", None)
+            if not isinstance(bpm_val, (int, float)) or isinstance(bpm_val, bool):
+                bpm_val = getattr(song, "bpm_min", None)
+            if not isinstance(bpm_val, (int, float)) or isinstance(bpm_val, bool):
                 continue
-            if min_bpm is not None and float(bpm_val) < min_bpm:
+            value = float(bpm_val)
+            if min_bpm is not None and value < min_bpm:
                 continue
-            if max_bpm is not None and float(bpm_val) > max_bpm:
+            if max_bpm is not None and value > max_bpm:
                 continue
         if diff_key or min_lv is not None or max_lv is not None:
             matched_diff = False

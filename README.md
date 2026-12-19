@@ -1,6 +1,6 @@
 # HotaruBot-Frontend（`astrbot_plugin_bdon`）
 
-《BanG Dream! Our Notes》全功能 AstrBot 插件（当前版本 `v1.12.0`，兼容 AstrBot `>= 4.5.0`）。提供歌曲、2D 谱面、谱面实效与效率榜、成员卡、支援卡、贴纸、四格漫画、活动、卡池与 1–200 连模拟抽卡、角色/生日/日程/乐队道具/兑换所/称号、社区投稿别名、玩家资料卡、个人卡箱与挖矿统计、`@群友` 与隐私开关、歌曲/挑战/激奏舞台/活动榜线与时速日速曲线、社团、激奏配队趋势，以及 `ournotes-deck` 智能组卡（含全卡满练「顶配」模拟）。
+《BanG Dream! Our Notes》全功能 AstrBot 插件（当前版本 `v1.13.0`，兼容 AstrBot `>= 4.5.0`）。提供歌曲、2D 谱面、谱面实效与效率榜、成员卡、支援卡、贴纸、四格漫画、活动与 AI 剧情总结、卡池与 1–200 连模拟抽卡、角色/生日/日程/乐队道具/兑换所/称号、社区投稿别名、玩家资料卡、个人卡箱与挖矿统计、`@群友` 与隐私开关、歌曲/挑战/激奏舞台/活动榜线与时速日速曲线、社团、激奏配队趋势，以及 `ournotes-deck` 智能组卡（含全卡满练「顶配」模拟）。
 
 > **前后端分工**：本插件是 HotaruBot 架构中的**前端薄客户端**——负责聊天指令解析、本地 MasterData 同步与检索、HTML 排版与生图（通过直连 `t2i` 或 AstrBot 内置 `html_render`）、WebP/JPEG 自适应出图；实时查询、账号绑定、AES-GCM 加密存档与组卡队列调度通过 HTTP 契约调用后端 `ournotes-cloud`（`HotaruBot-Backend` 仓库）。
 
@@ -13,6 +13,7 @@
 | 能力分类 | 核心指令 | 数据与运行依赖 |
 |---|---|---|
 | **本地静态图鉴** | `查歌`、`实效`、`歌曲排行`、`查曲绘`、`查谱面`、`查卡`、`查支援卡`、`card`/`scard`、`查贴纸`、`查漫画`、`查活动`、`活动一览`、`查卡池`、`模拟抽卡`、`重置抽卡`、`查角色`、`生日`、`近期日程`、`乐队道具`、`兑换所`、`查称号`、`歌曲别名`、`查图鉴`、`帮助` | 本地 MasterData（**85 张表**：10 必需 + 75 可选）+ `assets.bdon.moe` 素材与谱面 JSON，**无需后端** |
+| **AI 剧情总结** | `剧情总结` / `主线剧情`（`活动剧情` / `活动故事` / `活动总结` / `主线总结`，支持活动、主线章节与 `#ADV` 单话） | AstrBot 已配置的对话模型 Provider（`story_summary_provider_id` 留空用默认模型）+ `storage.bdon.moe/moenotes` 公开剧情站；总结缓存于插件数据目录，不保存原文 |
 | **公开在线查询** | `查资料`（`查名片`）、`名片原图`、`绑定存档`、`绑定列表`、`切换账号`、`解绑存档`、`默认区服`、`隐私设置`、`查卡组` | 优先走后端 `ournotes-cloud`；未配置 `cloud_base` 时，`查资料`/`名片原图`/`查卡组` 可退化直连 Open Platform（`moenotes_client_secret`） |
 | **云端公开榜线与趋势** | `查榜`、`时速`、`日速`、`查排位`、`挑战榜`、`查激奏舞台排行`、`查排行`、`激奏配队`、`查社团`、`公告`、`同步榜线活动` | **必须配置 `cloud_base`**；`查榜`/`时速`/`日速` 整合 `moenotes-ranking` `5m`/`1h`/`1d` 历史曲线与实时兜底；`查排行` 经云端 Haneoka 接口查询个人激奏排名与附近名次；图片优先、渲染失败回退纯文本 |
 | **私有存档与组卡** | `更新存档`、`查歌曲进度`、`查箱`、`歌曲奖励`、`组卡`、`挑战组卡`、`长草组卡`、`组卡歌曲`、`组卡活动`、`组卡结果`、`组卡说明` | **必须配置 `cloud_base`** + 后端独立属主核验通过；私聊绑定后自动导入并跟踪 `saveVersion` 变更；`查歌曲进度` 与 `更新存档` 仅私聊，`查箱`/`歌曲奖励`/`组卡*` 私聊或群聊均可用（群聊组卡结果公开可见） |
@@ -61,6 +62,7 @@
 | `查贴纸` | `查貼圖`、`查表情`、`查表情包` | 单条发原图，多条发 7 列网格：`查贴纸 1` |
 | `查漫画` | `查四格`、`查四格漫画` | 单条发原图，多条发 4 列网格：`查漫画 1` |
 | `查活动` | `活动`、`event` | 活动主视觉、加成角色/属性、奖励与挑战曲；支持 `当期`/`上期`/`下期`（`-1`/`+1`）：`查活动 上期` |
+| `剧情总结` | `AI剧情总结`、`主线剧情`、`主线总结`、`活动剧情`、`活动故事`、`活动总结`、`story-summary`、`main-story` | AI 按话总结活动剧情、主线章节并生成总总结（含剧透警告与 AI 声明）；默认当期活动，支持活动 ID/关键词/`当期`/`上期`/`下期`；`主线` 列出主线章节，`主线 1`/`第1章`/`主线 迷途之星` 总结指定章节；`#ADV` 总结单话，加 `刷新` 重新生成：`剧情总结 主线 1`、`主线剧情 1 刷新`、`剧情总结 #10998` |
 | `查曲绘` | `曲绘` | 唯一匹配发原图，多匹配发列表：`查曲绘 迷星叫` |
 | `card` / `scard` | `卡面`、`支援卡面` | 按 ID 或名直发成员卡/支援卡原图：`card 64`、`jp scard 1` |
 | `查谱面` | `查谱`、`谱面`、`谱面预览`、`铺面` | 2D 24 轨谱面预览（仅支持 `EZ`/`NM`/`HD`/`EX` 或 `1–4`，无 `MA`/`APD`）：`查谱面 迷星叫 ex` |
@@ -150,9 +152,9 @@
 |---|---|---|
 | `cloud_base` | 空 | `ournotes-cloud` 地址（如 `http://127.0.0.1:8081`）；填写后解锁全部排行/榜线、公告、社团、激奏配队、组卡与云端加密存档 |
 | `cloud_api_key` | 空 | 对应后端 `CLOUD_API_KEY`（Bearer Token） |
-| `cloud_timeout` | `20` | 云端请求超时（秒，3–120） |
+| `cloud_timeout` | `20` | 云端请求超时（秒，3–120）；触发存档导入/刷新的请求与组卡创建至少等待 105 秒（后端导入上限 90 秒 + 余量） |
 | `moenotes_client_id` | 空 | Open Platform Client ID，用于拼接授权邀请链接 |
-| `invite_base` | `https://bdon.moe/account` | 云端未返回邀请链接时的本地拼接前缀；同时用于校验一次性绑定链接域名/路径 |
+| `invite_base` | `https://bdon.moe/account` | 云端未返回邀请链接时的本地拼接前缀；同时用于校验一次性绑定链接域名/路径，必须与后端 `OPEN_PLATFORM_INVITE` 一致 |
 | `moenotes_client_secret` | 空 | Open Platform Secret；`cloud_base` 为空时用于直连公开资料 |
 | `moenotes_api_base` | `https://passport.bdon.moe/api/open/v1` | Open Platform 接口地址 |
 | `moenotes_timeout` | `25` | Open Platform 请求超时（秒） |
@@ -160,6 +162,15 @@
 | `save_cache_minutes` | `10` | 存档派生摘要内存缓存（分钟） |
 | `profile_cooldown_seconds` | `10` | 同一用户资料/进度查询冷却（秒，0 关闭） |
 | `profile_public_card_fallback` | `true` | Open Platform 名片接口不可用时使用公开榜线兜底背景 |
+
+### AI 剧情总结
+
+| 配置项 | 默认值 | 说明 |
+|---|---|---|
+| `story_summary_provider_id` | 空 | 剧情总结使用的 AstrBot 模型 Provider ID；留空使用当前默认对话模型。调用不携带聊天上下文或人格 |
+| `story_summary_timeout` | `90` | 单话/总总结单次模型调用超时（秒，30–300），超时自动重试一次 |
+| `story_summary_cooldown_seconds` | `20` | 同一用户两次需要调用模型生成之间的冷却（秒，0 关闭；命中缓存不计冷却） |
+| `story_site_base` | `https://storage.bdon.moe/moenotes` | MoeNotes 公开剧情站地址；日服优先尝试 `<地址>/jp` 再回退该地址 |
 
 ### 榜线与组卡
 
@@ -201,7 +212,12 @@
 4. **渲染与发送性能优化（`bdon/render.py` / `bdon/handlers/media.py`）**：
    - `prefer_direct_render` 优先复用长连接直连 `RenderService`，减少重复磁盘读写与转码；
    - 原图直发与大图通过透明通道检测（`_prefer_delivery_image`）在不丢失透明度的前提下避免将不透明图片膨胀为巨型 RGBA PNG，大幅缩短聊天发送耗时。
-   - MasterData 通过 GitHub `If-None-Match` + 树 diff 增量同步 **85 张表**（10 必需 + 75 可选），仅在 `resource_version` 变化时清理谱面 JSON 缓存；Jinja2 模板内嵌 Noto Sans SC 可变字体子集与 SVG/PNG 图标。
+   - MasterData 通过 GitHub `If-None-Match` + 树 diff 增量同步 **85 张表**（10 必需 + 75 可选），仅在 `resource_version` 变化时清理谱面 JSON 缓存；Jinja2 模板内嵌 Noto Sans SC 可变字体子集（普通页精简子集 + 剧情总结 AI 页 GB2312 扩展子集）与 SVG/PNG 图标。
+5. **AI 剧情总结边界（`bdon/story_summary.py`）**：
+   - 支持活动剧情、主线章节（`MasterStoryChapter` 中未绑定活动的主线/特别篇章节）与 `#ADV` 单话；主线章节用 `剧情总结 主线 <章节ID或关键词>` 或 `主线剧情 <章节ID或关键词>` 触发，`主线` 单独发送时列出章节。长章节按 5 话间隔发送进度提示。
+   - 剧情原文从公开剧情站读取后仅在内存中解析为对话文本，发送给 AstrBot 已配置的对话模型；插件只缓存生成的总结 JSON（`story_summaries.json`），不落盘原文，也不记录剧情正文或模型原始回复。
+   - 按话总结并携带前文摘要保持连贯，最后生成整体概要与总结；每话与总总结都有长度上限、JSON 校验、超时与一次重试；同一事件/章节/单话有并发锁、用户冷却与全局并发信号量。
+   - 剧情文本作为不可信资料包裹在 `<story>` 中，系统提示明确忽略其中的指令；渲染模板自动转义模型输出，渲染失败时降级为纯文本总结（仍保留剧透警告与 AI 声明）。
 
 ---
 
@@ -210,7 +226,7 @@
 ```text
 astrbot_plugin_bdon/
 ├── main.py                      # 插件入口、指令调度与消息响应
-├── metadata.yaml                # 插件元数据（v1.12.0）
+├── metadata.yaml                # 插件元数据（v1.13.0）
 ├── _conf_schema.json            # AstrBot WebUI 配置表单
 ├── res/                         # 角色别名、内嵌 WOFF2 字体子集、属性/稀有度/称号图标
 ├── bdon/
@@ -221,10 +237,11 @@ astrbot_plugin_bdon/
 │   ├── chart.py / chartsheet.py / chart_stats.py       # 2D 谱面解析、实效与全曲效率计算
 │   ├── gacha.py / skills.py / calendar.py / catalog_pages.py / deck.py / deck_history.py
 │   ├── profile.py / save.py / progression.py           # 资料直连、内存存档派生与段位映射
+│   ├── story_summary.py         # 剧情站抓取/对话解析、LLM 分话总结与 JSON 缓存
 │   ├── handlers/media.py        # 卡面/曲绘/贴纸/漫画/名片原图发送与 JPEG/PNG 自适应传输
 │   ├── render.py / render_metrics.py / icons.py / assets.py / constants.py
-│   └── templates/               # base.html + 4 个共享片段（_*.html）+ 35 个页面模板
-└── tests/                       # pytest 单元测试（660+ 用例）与字体/渲染脚本
+│   └── templates/               # base.html + 4 个共享片段（_*.html）+ 36 个页面模板
+└── tests/                       # pytest 单元测试（700+ 用例）与字体/渲染脚本
 ```
 
 常用测试与工具命令（无需完整 AstrBot 环境）：

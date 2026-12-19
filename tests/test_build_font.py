@@ -20,3 +20,6 @@ def test_font_collection_includes_dynamic_help_without_masterdata(monkeypatch, t
     characters = build_font.collect_characters()
 
     assert set("私聊配对默认账号浏览轴铺") <= characters
+    ai_characters = build_font.collect_ai_characters()
+    assert characters <= ai_characters
+    assert set("昧踉跄") <= ai_characters

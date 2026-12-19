@@ -80,7 +80,8 @@ class DeckHistoryStore:
         if not scope or len(scope) > 128 or region not in _REGIONS or not _JOB_RE.fullmatch(job):
             return
         async with self._lock:
-            entries = await self._loaded()
+            previous = await self._loaded()
+            entries = dict(previous)
             now = time.time()
             for key in [key for key, value in entries.items() if value[1] <= now - _MAX_AGE]:
                 entries.pop(key, None)
@@ -88,7 +89,12 @@ class DeckHistoryStore:
             entries[(scope, region)] = (job, now)
             while len(entries) > self.maxsize:
                 entries.pop(next(iter(entries)))
-            await asyncio.to_thread(self._save_sync)
+            self._entries = entries
+            try:
+                await asyncio.to_thread(self._save_sync)
+            except BaseException:
+                self._entries = previous
+                raise
 
     async def latest(self, scope: str, region: str | None = None) -> tuple[str, str] | None:
         async with self._lock:

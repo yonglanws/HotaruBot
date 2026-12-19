@@ -18,6 +18,8 @@ from pathlib import Path
 from typing import Any
 from functools import lru_cache
 
+from .numeric import coerce_int
+
 ALIAS_FILE = Path(__file__).resolve().parents[1] / "res" / "character_aliases.json"
 
 _lock = threading.Lock()
@@ -77,13 +79,13 @@ def all_aliases() -> dict[int, tuple[str, ...]]:
     return {k: tuple(v) for k, v in merged.items()}
 
 
-def clear_cache() -> None:
-    """Clear in-memory alias caches on plugin unload/reload."""
+def clear_cache(*, drop_store: bool = True) -> None:
+    """Clear in-memory alias caches on plugin unload/reload or after local saves."""
     global _cache
     with _lock:
         _cache = None
     all_aliases.cache_clear()
-    if _active_store is not None:
+    if drop_store and _active_store is not None:
         _active_store.drop_cache()
 
 
@@ -152,7 +154,7 @@ class CommunityAliasStore:
             raw = {}
         state: dict[str, Any] = {
             "version": 1,
-            "next_id": int(raw.get("next_id") or 1) if isinstance(raw, dict) else 1,
+            "next_id": max(1, coerce_int(raw.get("next_id"), 1)) if isinstance(raw, dict) else 1,
             "songs": {},
             "characters": {},
             "pending": [],
@@ -163,14 +165,13 @@ class CommunityAliasStore:
                 if isinstance(src, dict):
                     cleaned: dict[int, list[str]] = {}
                     for k, vals in src.items():
-                        try:
-                            tid = int(k)
-                        except (TypeError, ValueError):
+                        tid = coerce_int(k, 0)
+                        if tid <= 0:
                             continue
                         if isinstance(vals, list):
                             uniq = []
                             for v in vals[: self.MAX_PER_TARGET]:
-                                s = str(v).strip()
+                                s = str(v).strip()[:40]
                                 if s and s not in uniq:
                                     uniq.append(s)
                             if uniq:
@@ -178,13 +179,30 @@ class CommunityAliasStore:
                     state[section] = cleaned
             pend = raw.get("pending")
             if isinstance(pend, list):
-                state["pending"] = [
-                    dict(row)
-                    for row in pend[: self.MAX_PENDING]
-                    if isinstance(row, dict)
-                    and row.get("kind") in {"song", "character"}
-                    and str(row.get("alias") or "").strip()
-                ]
+                cleaned_rows: list[dict[str, Any]] = []
+                for row in pend[: self.MAX_PENDING]:
+                    if not (
+                        isinstance(row, dict)
+                        and row.get("kind") in {"song", "character"}
+                        and str(row.get("alias") or "").strip()
+                    ):
+                        continue
+                    row_id = coerce_int(row.get("id"), 0)
+                    target_id = coerce_int(row.get("target_id"), 0)
+                    if row_id <= 0 or target_id <= 0:
+                        continue
+                    cleaned_rows.append(
+                        {
+                            **row,
+                            "id": row_id,
+                            "target_id": target_id,
+                            "alias": str(row.get("alias") or "").strip()[:40],
+                            "target_name": str(row.get("target_name") or f"#{target_id}")[:100],
+                            "submitter": str(row.get("submitter") or "")[:128],
+                            "created_at": str(row.get("created_at") or "")[:64],
+                        }
+                    )
+                state["pending"] = cleaned_rows
         self._state = state
         return state
 
@@ -201,12 +219,13 @@ class CommunityAliasStore:
         try:
             tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
             os.replace(tmp, self.path)
-        except OSError:
+        except (OSError, UnicodeError):
+            raise
+        finally:
             try:
                 tmp.unlink()
             except OSError:
                 pass
-            raise
         self._state = state
         all_aliases.cache_clear()
 
@@ -313,16 +332,24 @@ class CommunityAliasStore:
         with self._lock:
             state = dict(self._load())
             pending = list(state["pending"])
-            target = next((row for row in pending if int(row.get("id") or 0) == int(pending_id)), None)
+            target = next(
+                (row for row in pending if coerce_int(row.get("id"), 0) == coerce_int(pending_id, 0)),
+                None,
+            )
             if target is None:
                 return None
-            state["pending"] = [row for row in pending if int(row.get("id") or 0) != int(pending_id)]
             section = "songs" if target["kind"] == "song" else "characters"
             bucket = {k: list(v) for k, v in state[section].items()}
             entries = bucket.setdefault(int(target["target_id"]), [])
             alias = str(target["alias"])
             if not any(x.casefold() == alias.casefold() for x in entries):
+                if len(entries) >= self.MAX_PER_TARGET:
+                    # Leave the pending row untouched when the target is full.
+                    return None
                 entries.append(alias)
+            state["pending"] = [
+                row for row in pending if coerce_int(row.get("id"), 0) != coerce_int(pending_id, 0)
+            ]
             state[section] = bucket
             self._save(state)
             return dict(target)
@@ -331,10 +358,15 @@ class CommunityAliasStore:
         with self._lock:
             state = dict(self._load())
             pending = list(state["pending"])
-            target = next((row for row in pending if int(row.get("id") or 0) == int(pending_id)), None)
+            target = next(
+                (row for row in pending if coerce_int(row.get("id"), 0) == coerce_int(pending_id, 0)),
+                None,
+            )
             if target is None:
                 return None
-            state["pending"] = [row for row in pending if int(row.get("id") or 0) != int(pending_id)]
+            state["pending"] = [
+                row for row in pending if coerce_int(row.get("id"), 0) != coerce_int(pending_id, 0)
+            ]
             self._save(state)
             return dict(target)
 

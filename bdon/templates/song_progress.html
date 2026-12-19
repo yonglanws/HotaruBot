@@ -67,7 +67,7 @@
   <div class="progress-grid">
     {% for key, item in summary.by_difficulty.items() %}
     <div class="progress-card diff-{{ key }}">
-      <div class="head"><span class="diff-dot"></span><b>{{ key | upper }}</b><span>{{ item.total }} 谱面</span></div>
+      <div class="head"><span class="diff-dot"></span><b>{{ difficulty_short[key] if difficulty_short is defined and key in difficulty_short else key | upper }}</b><span>{{ item.total }} 谱面</span></div>
       <div class="total">{{ item.cleared }}<small>/ {{ item.total }} 通关</small></div>
       <div class="rows">
         <div class="progress-line">

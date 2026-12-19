@@ -28,6 +28,7 @@ from .models import (
     GachaDraw,
     gacha_rarity_info,
 )
+from .numeric import coerce_float, coerce_int
 
 TEN_PULL = 10
 MAX_PULLS = 200
@@ -299,6 +300,31 @@ def summarize_batch_draws(
     }
 
 
+MAX_LIVE_RATE_ROWS = 200
+MAX_RATE_TEXT = 32
+MAX_GACHA_STATE_BYTES = 4 * 1024 * 1024
+_RATE_TEXT_RE = re.compile(r"[0-9]+(?:\.[0-9]+)?%?")
+_IDENTIFIER_TEXT_RE = re.compile(r"[A-Za-z0-9_-]{1,32}")
+
+
+def _bounded_rate(value: Any) -> str:
+    if isinstance(value, bool) or not isinstance(value, (str, int, float)):
+        return ""
+    text = str(value).strip()
+    if not text or len(text) > MAX_RATE_TEXT or _RATE_TEXT_RE.fullmatch(text) is None:
+        return ""
+    return text
+
+
+def _bounded_identifier(value: Any) -> str:
+    if isinstance(value, bool) or not isinstance(value, (str, int)):
+        return ""
+    text = str(value).strip()
+    if len(text) > MAX_RATE_TEXT or _IDENTIFIER_TEXT_RE.fullmatch(text) is None:
+        return ""
+    return text
+
+
 def parse_live_gacha_rates(
     gacha: Gacha, payload: dict[str, Any] | None
 ) -> dict[str, Any] | None:
@@ -310,10 +336,10 @@ def parse_live_gacha_rates(
     if not lot_rows and not prize_rows:
         return None
     prize_by_id: dict[str, str] = {}
-    for row in prize_rows:
+    for row in prize_rows[:MAX_LIVE_RATE_ROWS]:
         if isinstance(row, dict):
-            pid = str(row.get("prizeId") or "").strip()
-            pct = str(row.get("probabilityPercent") or "").strip()
+            pid = _bounded_identifier(row.get("prizeId"))
+            pct = _bounded_rate(row.get("probabilityPercent"))
             if pid and pct:
                 prize_by_id[pid] = pct
     draw_by_card_id: dict[int, str] = {}
@@ -325,10 +351,10 @@ def parse_live_gacha_rates(
         if pct and draw.resource_id:
             draw_by_card_id[int(draw.resource_id)] = pct
     lot_summaries: list[dict[str, str]] = []
-    for row in lot_rows:
+    for row in lot_rows[:MAX_LIVE_RATE_ROWS]:
         if isinstance(row, dict):
-            pct = str(row.get("probabilityPercent") or "").strip()
-            lid = str(row.get("lotId") or "").strip()
+            pct = _bounded_rate(row.get("probabilityPercent"))
+            lid = _bounded_identifier(row.get("lotId"))
             if lid and pct:
                 lot_summaries.append({"lot_id": lid, "percent": f"{pct.rstrip('%')}%"})
     pickup_rates = []
@@ -351,17 +377,11 @@ def parse_live_gacha_rates(
 
 def _to_int(value: Any, default: int = 0) -> int:
     """Lenient integer parsing for the on-disk counter file."""
-    try:
-        return max(0, int(value))
-    except (TypeError, ValueError):
-        return default
+    return max(0, coerce_int(value, default))
 
 
 def _to_float(value: Any, default: float = 0.0) -> float:
-    try:
-        return float(value)
-    except (TypeError, ValueError):
-        return default
+    return coerce_float(value, default)
 
 
 @dataclass
@@ -511,6 +531,8 @@ class GachaStateStore:
 
     def _load_sync(self) -> dict[str, dict[str, dict[str, Any]]]:
         try:
+            if self.path.stat().st_size > MAX_GACHA_STATE_BYTES:
+                return {}
             payload = json.loads(self.path.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             return {}
@@ -573,12 +595,20 @@ class GachaStateStore:
     ) -> GachaStats:
         async with self._lock:
             users = await self._ensure_loaded()
-            bucket = users.setdefault(str(user), {})
+            previous = self._users
+            next_users = dict(users)
+            bucket = dict(next_users.get(str(user), {}))
             stats = GachaStats.from_dict(bucket.get(str(gacha_id)))
             stats.record(results)
             bucket[str(gacha_id)] = stats.to_dict()
-            self._prune()
-            await asyncio.to_thread(self._save_sync)
+            next_users[str(user)] = bucket
+            self._users = next_users
+            try:
+                self._prune()
+                await asyncio.to_thread(self._save_sync)
+            except Exception:
+                self._users = previous
+                raise
             return stats
 
     async def stats(self, user: str, gacha_id: int) -> GachaStats:
@@ -594,8 +624,18 @@ class GachaStateStore:
             bucket = users.get(str(user))
             if not bucket or str(gacha_id) not in bucket:
                 return False
-            bucket.pop(str(gacha_id), None)
-            if not bucket:
-                users.pop(str(user), None)
-            await asyncio.to_thread(self._save_sync)
+            previous = self._users
+            next_users = dict(users)
+            next_bucket = dict(bucket)
+            next_bucket.pop(str(gacha_id), None)
+            if next_bucket:
+                next_users[str(user)] = next_bucket
+            else:
+                next_users.pop(str(user), None)
+            self._users = next_users
+            try:
+                await asyncio.to_thread(self._save_sync)
+            except Exception:
+                self._users = previous
+                raise
             return True

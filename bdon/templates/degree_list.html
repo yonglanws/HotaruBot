@@ -29,6 +29,10 @@
   {% endfor %}
 </div>
 {% else %}
+{% if deg.query %}
+{{ empty_state('没有找到匹配的称号', '换一个更短的关键词，或留空查看全部称号。') }}
+{% else %}
 {{ empty_state('暂无称号数据', '') }}
+{% endif %}
 {% endif %}
 {% endblock %}

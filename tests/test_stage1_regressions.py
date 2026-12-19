@@ -162,8 +162,8 @@ async def test_cloud_client_uses_extended_timeout_for_save_and_deck():
     await client.create_deck_job(binding_id=1, event_id=2, song_id=3, difficulty="expert", goal={"kind": "score"})
 
     assert calls == [
-        ("/v1/saves/import", 60.0),
-        ("/v1/saves/progression/1", 60.0),
+        ("/v1/saves/import", 105.0),
+        ("/v1/saves/progression/1", 105.0),
         ("/v1/saves/progression/1", None),
-        ("/v1/deck/jobs", 60.0),
+        ("/v1/deck/jobs", 105.0),
     ]

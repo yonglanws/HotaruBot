@@ -279,3 +279,48 @@ def test_binding_prompts_include_refresh_and_unbind_all_buttons() -> None:
     unbind = binding_ui.build_unbind_prompt(rows, default_region="tw")
     all_btn = [btn for btn in unbind.buttons if btn.label == "解绑全部"]
     assert all_btn and all_btn[0].enter is False and all_btn[0].data == "/解绑存档 全部"
+
+
+def test_unresolved_at_target_does_not_fall_back_to_self(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(plugin_main, "_data_dir", lambda _name: tmp_path)
+    plugin = plugin_main.BdonPlugin(None, {"auto_sync": False})
+
+    class _ForbiddenCloud:
+        def __getattr__(self, name: str) -> Any:
+            raise AssertionError(f"cloud should not be used for unresolved @: {name}")
+
+    cloud = _ForbiddenCloud()
+    plugin._get_online_client = lambda: cloud  # type: ignore[method-assign]
+    plugin._get_cloud_client = lambda: cloud  # type: ignore[method-assign]
+    event = _FakeEvent(
+        "查资料 @Mystery",
+        sender_id="10001",
+        private=True,
+        segments=[At("default", "Mystery")],
+    )
+
+    async def scenario() -> None:
+        expected = [("plain", "无法识别被 @ 的用户，请确认对方是有效账号后再试。")]
+        results = [
+            item
+            async for item in plugin._handle_profile_command(
+                event, "tw", "cn", "", SimpleNamespace(), "profile", "@Mystery"
+            )
+        ]
+        assert results == expected
+        card = [
+            item async for item in plugin._handle_profile_card_raw(
+                event, "tw", "", "@Mystery"
+            )
+        ]
+        assert card == expected
+        ranking = [
+            item async for item in plugin._handle_personal_ranking(
+                event, "tw", "cn", "", "@Mystery", cloud
+            )
+        ]
+        assert ranking == expected
+
+    asyncio.run(scenario())

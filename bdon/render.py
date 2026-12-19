@@ -29,6 +29,14 @@ from markupsafe import Markup
 from .assets import is_public_http_url
 from .bounded import ResponseTooLargeError, read_limited
 from .constants import REGIONS
+from .story_summary import (
+    MAX_EPISODE_SUMMARY_CHARS,
+    MAX_EPISODES_PER_REQUEST,
+    MAX_OUTLINE_CHARS,
+    MAX_OVERALL_SUMMARY_CHARS,
+    MAX_STORY_TEXT_CHARS,
+    MAX_TITLE_CHARS,
+)
 from .icons import (
     IconSnapshot,
     IconURI,
@@ -62,6 +70,11 @@ MIN_VIEWPORT_HEIGHT = 200
 # axis means 600-800 headings stay true instead of synthetic bold.
 FONT_FAMILY = "NotoSansSCEmbedded"
 FONT_B64_FILE = "noto-subset.b64.txt"
+# Story summaries contain arbitrary model output; this broader face adds the
+# full GB2312 common-character set so uncommon generated glyphs do not turn
+# into tofu, while all other pages keep the compact template/masterdata subset.
+AI_FONT_B64_FILE = "noto-ai.b64.txt"
+AI_FONT_TEMPLATES = frozenset({"story_summary.html"})
 
 # Icon classes the markup may reference; the matching rules are injected once
 # per page (see icons.icon_css_for).
@@ -125,6 +138,7 @@ RENDER_CACHE_TTL: dict[str, float] = {
     "chart_preview.html": 3600.0,
     "event_list.html": 600.0,
     "event_detail.html": 600.0,
+    "story_summary.html": 600.0,
     "song_list.html": 600.0,
     "song_detail.html": 600.0,
     "card_list.html": 600.0,
@@ -311,7 +325,9 @@ def _woff2_has_variations(raw: bytes) -> bool:
     return False
 
 
-def _font_asset(payload: str) -> _FontAsset | None:
+def _font_asset(
+    payload: str, *, static_fallback_weight: str | None = None
+) -> _FontAsset | None:
     if not payload:
         return None
     try:
@@ -334,6 +350,12 @@ def _font_asset(payload: str) -> _FontAsset | None:
                 if not 1 <= static_weight <= 1000:
                     return None
                 weight = str(static_weight)
+            except ImportError:
+                if static_fallback_weight is None:
+                    return None
+                # The bundled AI face is built at a known static weight and must
+                # load even when the production plugin has no fontTools/Brotli.
+                weight = static_fallback_weight
             except Exception:  # noqa: BLE001 - skip unreadable optional overrides
                 return None
     digest = hashlib.blake2b(raw, digest_size=16).hexdigest()
@@ -452,6 +474,45 @@ def _parse_member_meta(
     }
 
 
+def _clip_context_text(value: Any, limit: int) -> str:
+    return value[:limit] if isinstance(value, str) else ""
+
+
+def bounded_story_summary_context(context: dict[str, Any]) -> dict[str, Any]:
+    """Clip stored/generated story summaries so the AI-font page fits 2 MiB.
+
+    Cached entries generated under older, larger limits can still exist on
+    disk; bounding happens at render time as well as during validation.
+    """
+    bounded = dict(context)
+    for key, limit in (
+        ("story_title", MAX_TITLE_CHARS),
+        ("story_name", MAX_TITLE_CHARS),
+        ("story_text", MAX_STORY_TEXT_CHARS),
+        ("outline", MAX_OUTLINE_CHARS),
+        ("overall_summary", MAX_OVERALL_SUMMARY_CHARS),
+        ("summary_model", MAX_TITLE_CHARS),
+    ):
+        if key in context:
+            bounded[key] = _clip_context_text(context.get(key), limit)
+    rows: list[dict[str, Any]] = []
+    raw_rows = context.get("episode_rows")
+    if isinstance(raw_rows, (list, tuple)):
+        for row in raw_rows[:MAX_EPISODES_PER_REQUEST]:
+            if not isinstance(row, dict):
+                continue
+            item = dict(row)
+            item["title"] = _clip_context_text(item.get("title"), MAX_TITLE_CHARS)
+            item["summary"] = _clip_context_text(
+                item.get("summary"), MAX_EPISODE_SUMMARY_CHARS
+            )
+            rows.append(item)
+    bounded["episode_rows"] = rows
+    if isinstance(context.get("episodes"), list):
+        bounded["episodes"] = context["episodes"][:MAX_EPISODES_PER_REQUEST]
+    return bounded
+
+
 def build_environment(template_dir: Path) -> Environment:
     env = Environment(
         loader=FileSystemLoader(str(template_dir)),
@@ -498,6 +559,9 @@ def _verified_image(source: Path | io.BytesIO) -> bool:
             return False
     try:
         with Image.open(source) as image:
+            from .imaging import check_image_pixels
+
+            check_image_pixels(image)
             image.verify()
     except (OSError, SyntaxError, ValueError, Image.DecompressionBombError):
         return False
@@ -516,13 +580,18 @@ def _webp_or_original(data: bytes, quality: int) -> tuple[bytes, str]:
     if content_type is None:
         raise RenderError("渲染服务没有返回可识别的图片")
     if content_type == "image/webp":
+        if not _verified_image(io.BytesIO(data)):
+            raise RenderError("渲染服务没有返回可用图片")
         return data, content_type
     try:
         from PIL import Image
     except ImportError:
         return data, content_type
+    from .imaging import check_image_pixels
+
     try:
         with Image.open(io.BytesIO(data)) as image:
+            check_image_pixels(image)
             image.load()
             try:
                 with io.BytesIO() as fast_out:
@@ -539,8 +608,17 @@ def _webp_or_original(data: bytes, quality: int) -> tuple[bytes, str]:
                 # Missing codec, unsupported size/mode, etc. Keep the
                 # original screen capture (including its actual format).
                 return data, content_type
-    except (OSError, Image.DecompressionBombError) as exc:
+    except (OSError, ValueError, Image.DecompressionBombError) as exc:
         raise RenderError("渲染服务返回的图片无法解码") from exc
+
+
+MAX_RENDER_REQUEST_BYTES = 2 * 1024 * 1024
+
+
+def _assert_render_payload_within_budget(html: str, options: dict[str, Any]) -> None:
+    payload = json.dumps({"html": html, "options": options}).encode("utf-8")
+    if len(payload) > MAX_RENDER_REQUEST_BYTES:
+        raise RenderError("页面内容超过渲染服务 2 MiB 请求上限，请减少单页条数后重试")
 
 
 # Private pages (profile with save data, song progress, deck results) are
@@ -553,6 +631,40 @@ PRIVATE_RENDER_KEEP_FILES = 40
 
 def _render_output_dir(output_dir: Path, private: bool) -> Path:
     return Path(output_dir) / PRIVATE_RENDER_DIR if private else Path(output_dir)
+
+
+def cleanup_private_renders(
+    output_dir: Path,
+    *,
+    max_age_seconds: float = PRIVATE_RENDER_MAX_AGE,
+    keep_files: int = PRIVATE_RENDER_KEEP_FILES,
+    now: float | None = None,
+) -> int:
+    """Delete expired/idle private render images even when no new page renders."""
+    base = Path(output_dir)
+    directory = base if base.name == PRIVATE_RENDER_DIR else base / PRIVATE_RENDER_DIR
+    try:
+        candidates = list(directory.glob("bdon-*"))
+    except OSError:
+        return 0
+    stamped: list[tuple[float, Path]] = []
+    for item in candidates:
+        try:
+            if item.is_file() and not item.is_symlink():
+                stamped.append((item.stat().st_mtime, item))
+        except OSError:
+            continue
+    stamped.sort(key=lambda pair: pair[0], reverse=True)
+    cutoff = (time.time() if now is None else float(now)) - max(60.0, float(max_age_seconds))
+    removed = 0
+    for index, (mtime, old) in enumerate(stamped):
+        try:
+            if index >= max(1, int(keep_files)) or mtime < cutoff:
+                old.unlink()
+                removed += 1
+        except OSError:
+            continue
+    return removed
 
 
 def _save_render(
@@ -595,6 +707,8 @@ def _save_render(
                 old.unlink()
         except OSError:
             continue
+    if output_dir.name != PRIVATE_RENDER_DIR:
+        cleanup_private_renders(output_dir)
     return path
 
 
@@ -637,6 +751,7 @@ class RenderService:
         private: bool = False,
     ) -> Path:
         options = screenshot_options(width, image_type, quality, scale, self.timeout)
+        _assert_render_payload_within_budget(html, options)
         payload = {"html": html, "options": options}
         data, _ = await self._post(payload)
         if not data:
@@ -671,6 +786,7 @@ class RenderService:
         else:
             urls = [f"{self.endpoint}/text2img/generate", f"{self.endpoint}/html"]
         last_error: Exception | None = None
+        last_render_error: RenderError | None = None
         session = self._get_session()
         for url in urls:
             try:
@@ -682,22 +798,29 @@ class RenderService:
                     allow_redirects=False,
                 ) as response:
                     if response.status == 404:
-                        last_error = RenderError("渲染服务端点不可用（HTTP 404）")
+                        last_render_error = RenderError("渲染服务端点不可用（HTTP 404）")
                         continue
                     try:
                         raw = await read_limited(response, 64 * 1024 * 1024)
                     except ResponseTooLargeError as exc:
-                        raise RenderError("渲染服务响应超过大小上限") from exc
+                        last_render_error = RenderError("渲染服务响应超过大小上限")
+                        continue
                     if response.status >= 400:
-                        raise RenderError(f"渲染服务返回 HTTP {response.status}")
+                        last_render_error = RenderError(
+                            f"渲染服务返回 HTTP {response.status}"
+                        )
+                        continue
                     content_type = response.headers.get("Content-Type", "")
                     if content_type.startswith("image/"):
                         return raw, content_type
                     return await self._decode_json(raw)
-            except RenderError:
-                raise
+            except RenderError as exc:
+                last_render_error = exc
+                last_error = exc
             except Exception as exc:  # noqa: BLE001 - try the next endpoint shape
                 last_error = exc
+        if last_render_error is not None:
+            raise last_render_error
         raise RenderError("无法连接渲染服务") from last_error
 
     async def _decode_json(self, raw: bytes) -> tuple[bytes | None, str]:
@@ -845,7 +968,7 @@ class AstrBotRenderService:
         text such as ``{{name}}`` in a song title cannot become a template.
         """
         return (
-            html.replace("{{", "&#123;{")
+            html.replace("{{", "&#123;&#123;")
             .replace("{%", "&#123;%")
             .replace("{#", "&#123;#")
         )
@@ -872,6 +995,10 @@ class AstrBotRenderService:
         requested = str(scale or self.scale).lower()
         if requested not in {"normal", "high", "ultra"}:
             requested = "high"
+        escaped = await asyncio.to_thread(self._escape_jinja, html)
+        _assert_render_payload_within_budget(
+            escaped, self._options(width, image_type, quality, requested)
+        )
         direct_attempted = False
         if self.prefer_direct and self.fallback is not None:
             direct_attempted = True
@@ -884,7 +1011,7 @@ class AstrBotRenderService:
             if private:
                 direct_kwargs["private"] = True
             try:
-                direct_result = await self.fallback.render(html, **direct_kwargs)
+                direct_result = await self.fallback.render(escaped, **direct_kwargs)
                 if direct_result:
                     return direct_result
             except Exception as exc:  # noqa: BLE001 - fall back to built-in html_render
@@ -908,9 +1035,8 @@ class AstrBotRenderService:
             }
             if private:
                 fallback_kwargs["private"] = True
-            return await self.fallback.render(html, **fallback_kwargs)
+            return await self.fallback.render(escaped, **fallback_kwargs)
 
-        escaped = await asyncio.to_thread(self._escape_jinja, html)
         last_error: Exception | None = None
         # Tall pages are sensitive to the scale factor and the behaviour differs
         # between t2i service builds, so try the requested scale first and only
@@ -982,7 +1108,7 @@ class AstrBotRenderService:
             }
             if private:
                 fallback_kwargs["private"] = True
-            return await self.fallback.render(html, **fallback_kwargs)
+            return await self.fallback.render(escaped, **fallback_kwargs)
         raise RenderError("AstrBot 内置生图失败") from last_error
 
     async def close(self) -> None:
@@ -1032,7 +1158,7 @@ class PageRenderer:
     def _warn_missing_font(self) -> None:
         # A missing subset silently turns every CJK glyph into tofu, so this must
         # be visible in the log. Run tests/build_font.py in the plugin directory
-        # to regenerate res/noto-subset.b64.txt.
+        # to regenerate res/noto-subset.b64.txt and res/noto-ai.b64.txt.
         logger.warning(
             "[bdon] embedded font payload not found under %s; pages will "
             "fall back to system fonts and may show missing glyphs",
@@ -1049,18 +1175,28 @@ class PageRenderer:
             self._font_disabled = value == ""
             self._font_face = _font_asset(value) if value else None
 
-    def font_face_for(self, region: str | None) -> str:
-        """Per-region font when present, otherwise the shared bundled face."""
-        asset = self._font_for(region)
+    def font_face_for(self, region: str | None, template_name: str | None = None) -> str:
+        """Per-region font when present, otherwise the shared bundled face.
+
+        Model-generated story-summary pages prefer the broader ``noto-ai`` face
+        and fall back to the normal regional/default subset.
+        """
+        asset = self._font_for(region, template_name)
         return asset.payload if asset else ""
 
-    def _font_for(self, region: str | None) -> _FontAsset | None:
+    def _font_for(self, region: str | None, template_name: str | None = None) -> _FontAsset | None:
         with self._font_lock:
             if self._font_disabled or self._font_face is not None:
                 return self._font_face
-            names = [FONT_B64_FILE]
+            names: list[str] = []
+            if template_name in AI_FONT_TEMPLATES:
+                names.append(AI_FONT_B64_FILE)
+            names.append(FONT_B64_FILE)
             if region in REGIONS:
-                names.insert(0, f"noto-subset.{region}.b64.txt")
+                names.insert(
+                    len(names) - 1 if template_name in AI_FONT_TEMPLATES else 0,
+                    f"noto-subset.{region}.b64.txt",
+                )
             for name in names:
                 for base in (
                     self._font_package_dir.parent / "res",
@@ -1077,7 +1213,10 @@ class PageRenderer:
                             payload = path.read_text(encoding="ascii").strip()
                         except (OSError, UnicodeError):
                             continue
-                        asset = _font_asset(payload)
+                        asset = _font_asset(
+                            payload,
+                            static_fallback_weight="400" if name == AI_FONT_B64_FILE else None,
+                        )
                         if asset is None:
                             logger.warning(
                                 "[bdon] unreadable font subset %s; static subsets require fontTools and Brotli",
@@ -1133,7 +1272,7 @@ class PageRenderer:
         scale: str | None,
         ttl: float,
     ) -> tuple[tuple[_FontAsset | None, IconSnapshot], str | None, Path | None]:
-        font = self._font_for(getattr(context.get("region"), "key", None))
+        font = self._font_for(getattr(context.get("region"), "key", None), template_name)
         icons = icon_snapshot()
         assets = (font, icons)
         key = None
@@ -1180,6 +1319,8 @@ class PageRenderer:
         *,
         assets: tuple[_FontAsset | None, IconSnapshot] | None = None,
     ) -> str:
+        if template_name == "story_summary.html":
+            context = bounded_story_summary_context(context)
         template = self.env.get_template(template_name)
         if assets is None:
             return template.render(**context)

@@ -14,7 +14,7 @@
   `cloud_base` + `cloud_api_key` 调 cloud 的 `/v1/*`，契约见
   `D:/Users/桌面/mzkbot/HotaruBot/docs/api.md`；未配置 cloud 时，资料/进度/查卡组可直连
   Open Platform（`moenotes_client_secret`），榜线/公告/组卡/存档自动导入仍需要 cloud。
-- 插件是**独立 git 仓库**，版本在 `metadata.yaml`（当前 `v1.12.0`），
+- 插件是**独立 git 仓库**，版本在 `metadata.yaml`（当前 `v1.13.0`），
   变更记录在 `CHANGELOG.md`；不要把它当成云端仓库的子目录。
 - 渲染依赖 AstrBot 自带的 `html_render`（转发到 AstrBot 主配置的 `t2i_endpoint`）；
   `astrbot-t2i` 不在本仓库。
@@ -29,14 +29,16 @@
 astrbot_plugin_bdon/
 ├── main.py                     # 插件入口、指令正则、路由、渲染上下文
 ├── metadata.yaml               # 插件名/版本/作者/astrbot_version
-├── _conf_schema.json           # AstrBot WebUI 配置表单（30 个键）
+├── _conf_schema.json           # AstrBot WebUI 配置表单（37 个键）
 ├── requirements.txt
 ├── README.md                   # 人类文档：功能、指令表、配置、渲染、测试
 ├── CHANGELOG.md
 ├── res/
 │   ├── character_aliases.json  # 角色别名（搜索用）
 │   ├── noto-subset.b64.txt     # 内嵌字体子集（提交这个）
+│   ├── noto-ai.b64.txt         # 剧情总结 AI 页的 GB2312 扩展字体（提交这个）
 │   ├── noto-subset.woff2       # 中间产物，被 .gitignore 忽略
+│   ├── noto-ai.woff2           # 中间产物，被 .gitignore 忽略
 │   └── icons/                  # 稀有度/属性 PNG，运行时转 data URI
 ├── bdon/
 │   ├── constants.py            # region、简繁、属性、别名表、表清单
@@ -57,7 +59,8 @@ astrbot_plugin_bdon/
 │   ├── deck.py                 # 组卡参数、视图、文本兜底
 │   ├── qq_buttons.py           # QQ 官机 Markdown + Keyboard 发送与多级降级
 │   ├── binding_ui.py           # 绑定引导、槽位面板、默认区服与报错交互按钮构建
-│   └── templates/              # 5 个共享模板 + 22 个页面模板
+│   ├── story_summary.py        # 剧情站抓取、分话 LLM 总结、缓存与 AstrBot Provider 适配
+│   └── templates/              # base.html + 4 个共享片段 + 36 个页面模板
 └── tests/                      # pytest 单测 + 渲染/字重脚本
 ```
 
@@ -95,8 +98,8 @@ astrbot_plugin_bdon/
 
 ### 3.2 别名表
 
-`COMMAND_ALIASES` 有 227 个触发词、34 个 kind；`ART_COMMANDS` 4 个、`SYNC_COMMANDS` 2 个，
-合计 233 个触发词（`bdon/constants.py` 的 `COMMAND_ALIASES` / `SYNC_COMMANDS`）。第一列是
+`COMMAND_ALIASES` 有 399 个触发词、54 个 kind；`ART_COMMANDS` 4 个、`SYNC_COMMANDS` 2 个
+（另有 `RANKING_SYNC_COMMANDS` 5 个），均由 `bdon/commands.py` 的 `COMMAND_SPECS` 派生。第一列是
 UI/帮助里的规范名（`KIND_COMMANDS`；模拟抽卡/重置/绑定等没有独立条目时用别名表首项）。
 新增 kind 必须同时补 `KIND_LABELS`、`KIND_COMMANDS` 与 `bdon/help.py` 的 `HELP_TEXT`
 （`tests/test_help.py` 会断言所有 kind 全覆盖）。
@@ -107,6 +110,7 @@ UI/帮助里的规范名（`KIND_COMMANDS`；模拟抽卡/重置/绑定等没有
 | 查卡 | `card` | 查牌、查卡牌、查卡面、看卡、看卡面、卡牌列表、cards、card-list |
 | 查支援卡 | `support` | 查支援、查snap、看支援卡 |
 | 查活动 | `event` | 查活動、活动、活動、event |
+| 剧情总结 | `story_summary` | 劇情總結、AI剧情总结、活动剧情、活動劇情、活动故事、活動故事、活动总结、活動總結、主线剧情、主線劇情、主线总结、主線總結、主线故事、主線故事、story-summary、event-story、main-story、mainstory |
 | 活动一览 | `event_list` | 活動一覽、活动列表、活動列表 |
 | 查贴纸 | `stamp` | 查貼紙、查貼圖、查表情、查表情包 |
 | 查漫画 | `comic` | 查漫畫、查四格、查四格漫画、查四格漫畫 |
@@ -164,16 +168,18 @@ UI/帮助里的规范名（`KIND_COMMANDS`；模拟抽卡/重置/绑定等没有
 
 ### 3.3.1 组卡与群聊作用域
 
-`组卡` / `挑战组卡` / `长草组卡` / `组卡结果` 支持私聊与群聊：群聊事件由
-`bdon/owner.py` 标记为 `Actor.group=True`，请求头发送 `X-BDON-Audience: group`；
-云端只对 `save-access` 与 `/v1/deck/*` 接受 `group`，且仍按发送者本人校验属主与快照。
-存档自动导入、`查歌曲进度` 等私有路径仍要求 `private`，群聊调用会在插件侧直接拒绝。
+`组卡` / `挑战组卡` / `长草组卡` / `组卡结果`、`查资料` / `查箱` / `歌曲奖励` / `查角色`
+支持私聊与群聊：群聊事件由 `bdon/owner.py` 标记为 `Actor.group=True`，请求头发送
+`X-BDON-Audience: group`；云端对 `save-access`、`progression` 与 `/v1/deck/*` 接受
+`group`，且仍按发送者本人校验属主与快照。群聊 `progression` 仅用于上述页面只读展示，
+插件传 `autoImport=0` 不触发下载/导入；存档自动导入、`查歌曲进度` 与 `更新存档`
+仍要求 `private`，群聊调用会在插件侧直接拒绝。
 
 ### 3.4 输出形态
 
 | 形态 | 指令 |
 |---|---|
-| 渲染图（JPEG/PNG） | 查歌、查卡、查支援卡、查贴纸、查漫画、查活动、活动一览、查图鉴、查卡池、模拟抽卡、查谱面、查资料、查歌曲进度、查榜、查排位、查激奏舞台排行、查排行、帮助、组卡结果（图片开启且渲染成功） |
+| 渲染图（JPEG/PNG） | 查歌、查卡、查支援卡、查贴纸、查漫画、查活动、剧情总结、活动一览、查图鉴、查卡池、模拟抽卡、查谱面、查资料、查歌曲进度、查榜、查排位、查激奏舞台排行、查排行、帮助、组卡结果（图片开启且渲染成功） |
 | 原图直发 | `card` / `scard` / `卡面` / `支援卡面`；单条结果的贴纸/漫画/曲绘也会直发 |
 | 纯文本 | 查榜、公告、查卡组、组卡歌曲、组卡活动、组卡提交/排队/失败、绑定/解绑、错误提示；排行渲染失败时回退文本 |
 
@@ -219,9 +225,10 @@ UI/帮助里的规范名（`KIND_COMMANDS`；模拟抽卡/重置/绑定等没有
   前或文档开头（`bdon/render.py:41-53`、`:56-77`）。
 - t2i 渲染的是脱离文档，读不到插件目录里的字体文件，所以必须内嵌；`PageRenderer`
   延迟到第一次渲染才读取约 1.5 MB 的 base64（`bdon/render.py:440-468`）。
-- 字体文件：`res/noto-subset.b64.txt`（**提交**）；`res/noto-subset.woff2` 是中间产物
-  （`.gitignore` 忽略）。
-- 重建：`python tests/build_font.py`（见 §5）。
+- 字体文件：`res/noto-subset.b64.txt`（**提交**）用于普通页面；`res/noto-ai.b64.txt`（**提交**）
+  只用于 `story_summary.html`，在普通子集上追加完整 GB2312 常用字并固定为静态 400 字重（约 1.67 MB base64，
+  保持 2 MiB 渲染请求预算内），避免模型生成的生僻字变成 tofu；`res/noto-subset.woff2` 与 `res/noto-ai.woff2` 是中间产物（`.gitignore` 忽略）。
+- 重建：`python tests/build_font.py`（见 §5，会同时写入两份 `.b64.txt`；普通子集保持可变字重，`noto-ai` 固定静态 400 以留在 2 MiB 渲染请求预算内，生产无 fontTools 也可按 400 加载）。
 
 ### 4.4 图标
 
@@ -250,6 +257,20 @@ UI/帮助里的规范名（`KIND_COMMANDS`；模拟抽卡/重置/绑定等没有
 - 渲染失败按命令捕获 `RenderError`，回一条纯文本错误，不让异常冒到 AstrBot
   （`main.py:587-599`、`:662-667`、`:714-721`）。
 
+### 4.6 运行时资源边界
+
+- **music-data 缓存**：`bdon/chart_stats.py` 保留最多 2 份已解析 payload（按 `mtime_ns` +
+  `size` 校验），避免每条指令重复解析 64 MiB 内的 JSON；`_write_music_data_cache` 写后失效内存项；
+  冷缓存按事件循环加锁 singleflight，只下载一次。
+- **事件循环不读大表**：`MasterCharacterRank` 与资料卡战力表（MasterMemberCard*/SupportCard*）
+  经 `asyncio.to_thread` 读取；`_profile_context` 接收异步预加载的 `read_table` reader，
+  同步的 `build_band_rows` 不再在事件循环里解析磁盘 JSON（`main.py`、`tests/test_runtime_boundaries.py`）。
+- **并发/像素/体积上限**：剧情总结与故事抓取的信号量/锁按运行中的事件循环隔离（跨
+  `asyncio.run` 测试安全）；图片像素上限 `40_000_000`（`bdon/imaging.py`），渲染请求体
+  ≤2 MiB（`bdon/render.py`），存档/组卡云请求超时下限 105 秒（`bdon/cloud.py`）。
+- **剧情缓存语义**：来源指纹包含转写文本哈希；未完成/ADV 摘要使用独立 TTL，过期重取
+  前先检查冷却，不先抓取剧情站点。
+
 ---
 
 ## 5. 测试与字体重建
@@ -262,7 +283,7 @@ python -m pytest tests -q
 ```
 
 不需要 AstrBot 运行环境：测试用 `types.ModuleType` 注入 `astrbot.api.*` 桩
-（`tests/test_plugin.py:12-66` 等）。2026-12-09 本机最近一次结果：`160 passed`；测试数随
+（`tests/test_plugin.py:12-66` 等）。2026-12-19 本机最近一次结果：`857 passed`；测试数随
 工作树变化，以实际输出为准。
 
 | 文件 | 覆盖 |
@@ -282,7 +303,10 @@ python -m pytest tests -q
 | `tests/test_deck_ux.py` | 组卡参数/视图/说明指令的 MoeNotes UX 回归 |
 | `tests/test_difficulty_and_script.py` | `ma` / `apd` 不支持提示、推断区服脚本 |
 | `tests/test_help.py` | 单指令 help 覆盖与帮助图 Haruki 分组 |
-| `tests/test_render_budget.py` | 渲染体积、图标去重、列表上限、超时回退、字体告警、事件循环阻塞 |
+| `tests/test_render_budget.py` | 渲染体积、图标去重、列表上限、超时回退、字体告警、事件循环阻塞、像素炸弹与图标无障碍 |
+| `tests/test_music_data_cache.py` / `tests/test_runtime_boundaries.py` | music-data 内存缓存/冷加载 singleflight、MasterData 读取脱离事件循环 |
+| `tests/test_story_summary.py` | 剧情总结抓取/缓存/刷新/渲染与转义 |
+| `tests/test_round10_plugin.py` | 存档畸形摘要、剧情上限与 Store 回滚、WebP 炸弹、端点回退、错误映射与卡片字段 |
 | `tests/test_http_and_pil_fixes.py` | HTTP/图片处理回归 |
 | `tests/test_render_fixes.py` | `bdon/render.py` 渲染回归（字体注入、直连回退等） |
 | `tests/test_lru_and_lifecycle.py` | LRU 与生命周期 |
@@ -315,8 +339,8 @@ python tests/build_font.py
 
 ## 6. 配置 schema
 
-`_conf_schema.json` 是 AstrBot WebUI 的唯一来源，当前 32 个键。`README.md` 的配置表
-已覆盖全部 32 个键；改 schema 时两边同步，并以 `_conf_schema.json` 为准。
+`_conf_schema.json` 是 AstrBot WebUI 的唯一来源，当前 37 个键。`README.md` 的配置表
+已覆盖全部 37 个键；改 schema 时两边同步，并以 `_conf_schema.json` 为准。
 
 | 分组 | 键（默认值） |
 |---|---|
@@ -416,7 +440,7 @@ python tests/build_font.py
 
 在插件仓库根目录：
 
-- [ ] `python -m pytest tests -q` 全绿（本机最近一次 `160 passed`；测试数随工作树变化）
+- [ ] `python -m pytest tests -q` 全绿（本机最近一次 `857 passed`；测试数随工作树变化）
 - [ ] 改了 `res/icons/*.png`：`python tests/build_icons.py` 重新生成 WebP
 - [ ] 改了模板/MasterData 字符集：`python tests/build_font.py`，并确认
       `res/noto-subset.b64.txt` 有预期变化
@@ -438,7 +462,7 @@ python tests/build_font.py
 | `README.md` | 功能、完整指令表、安装、配置、数据同步、渲染、测试 |
 | `CHANGELOG.md` | 版本变更记录 |
 | `metadata.yaml` | 插件名、版本、作者、AstrBot 版本要求 |
-| `_conf_schema.json` | WebUI 配置 schema（27 键） |
+| `_conf_schema.json` | WebUI 配置 schema（37 键） |
 | `D:/Users/桌面/mzkbot/HotaruBot/AGENTS.md` | 云端协作规则（缓存/队列/存档/安全） |
 | `D:/Users/桌面/mzkbot/HotaruBot/docs/api.md` | cloud HTTP 契约 |
 | `D:/Users/桌面/mzkbot/HotaruBot/docs/architecture.md` | 云端数据流与容量模型 |

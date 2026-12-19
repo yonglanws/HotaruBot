@@ -287,8 +287,8 @@ def test_song_progress_flat_and_sub_lists() -> None:
     }
     progress = extract_song_progress(player)
     assert progress[(100010, "hard")] == 1
-    # _difficulty 1 is normal in the site's 0-based reading.
-    assert progress[(100011, "normal")] == 2
+    # Numeric _liveDifficulty rows without an explicit 0 are 1-based: 1 is easy.
+    assert progress[(100011, "easy")] == 2
 
 
 def test_summarize_songs() -> None:
@@ -558,7 +558,7 @@ def test_profile_command_without_secret() -> None:
             )
         )
     )
-    assert results and "Secret" in results[0][1]
+    assert results and "管理员" in results[0][1] and "MoeNotes" in results[0][1]
 
 
 def test_profile_routes_without_secret_before_masterdata() -> None:
@@ -568,7 +568,7 @@ def test_profile_routes_without_secret_before_masterdata() -> None:
     event = _Event("查资料 21119987976")
     results = asyncio.run(_collect(plugin.on_bdon_message(event)))
     assert event.stopped
-    assert results and "Secret" in results[0][1]
+    assert results and "管理员" in results[0][1] and "MoeNotes" in results[0][1]
 
 
 def test_profile_region_selection() -> None:
@@ -1108,3 +1108,69 @@ def test_explicit_own_profile_id_attaches_bound_save(tmp_path, monkeypatch) -> N
     assert not results and seen and seen[0][0] is not None
     assert seen[0][0].profile_id == "21119987976"
     assert seen[0][1] == 7
+
+
+def test_failed_profile_queries_do_not_consume_cooldown(tmp_path, monkeypatch) -> None:
+    from astrbot_plugin_bdon import main as plugin_main
+
+    monkeypatch.setattr(plugin_main, "_data_dir", lambda _: tmp_path)
+    plugin = plugin_main.BdonPlugin(
+        None,
+        {
+            "auto_sync": False,
+            "cloud_base": "http://127.0.0.1:8081",
+            "cloud_api_key": "fixture",
+        },
+    )
+
+    class Manager:
+        def has_required_data(self, _region: str) -> bool:
+            return True
+
+        async def get_dataset(self, _region: str, _script: str):
+            return object()
+
+        def invalidate(self) -> None:
+            return None
+
+    class Cloud:
+        configured = True
+
+        async def close(self) -> None:
+            return None
+
+        async def get_preferences(self, *_args, **_kwargs):
+            return ""
+
+        async def list_bindings_with_preferences(self, *_args, **_kwargs):
+            return [], ""
+
+        async def list_bindings(self, *_args, **_kwargs):
+            return []
+
+    cloud = Cloud()
+    plugin.manager = Manager()
+    plugin._cloud_client = cloud
+    plugin._cloud_client_key = ("http://127.0.0.1:8081", "fixture")
+    monkeypatch.setattr(plugin, "_get_cloud_client", lambda: cloud)
+    monkeypatch.setattr(plugin, "_get_online_client", lambda: cloud)
+
+    first = asyncio.run(_collect(plugin.on_bdon_message(_Event("查歌曲进度"))))
+    assert first and "还没有绑定存档" in first[0][1]
+
+    second = asyncio.run(_collect(plugin.on_bdon_message(_Event("查资料"))))
+    assert second and "查询太频繁" not in second[0][1]
+
+    async def fake_profile(event, *_args, **_kwargs):
+        yield event.plain_result("资料正常")
+
+    monkeypatch.setattr(plugin, "_handle_profile", fake_profile)
+    valid = asyncio.run(
+        _collect(plugin.on_bdon_message(_Event("查资料 21119987976")))
+    )
+    assert valid and valid[0][1] == "资料正常"
+    repeated = asyncio.run(
+        _collect(plugin.on_bdon_message(_Event("查资料 21119987976")))
+    )
+    assert repeated and "查询太频繁" in repeated[0][1]
+    asyncio.run(plugin.terminate())

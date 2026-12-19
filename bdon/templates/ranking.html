@@ -247,7 +247,7 @@
   <div class="sum-cell">
     <div class="k">展示与曲线</div>
     <div class="v">{{ tiers | length }} 档{% if coverage_label %} · {{ coverage_label }}{% endif %}</div>
-    <div class="sub">曲线粒度 {{ requested_step or '1h' }}{% if history_charts %} · {{ history_charts | length }} 张趋势图{% endif %}</div>
+    <div class="sub">曲线粒度 {{ requested_step or '1h' }}{% if history_charts %} · {{ history_charts | length }} 张趋势图{% elif history_error %} · 历史曲线暂不可用{% endif %}</div>
   </div>
 </div>
 
@@ -259,6 +259,9 @@
 {% endif %}
 {% if supplemented %}
 <div class="notice info">缺档仅补实际取得的快照档位。快照可能来自缓存，时间表示查看时间，不是历史采样。</div>
+{% endif %}
+{% if history_error %}
+<div class="notice warn">历史曲线暂不可用，仅显示当前榜线。</div>
 {% endif %}
 {% if tier_total > tiers | length %}
 <div class="notice warn">结果过多：共 {{ tier_total }} 档，图片仅展示前 {{ tiers | length }} 档。请指定更少的名次，例如 <b>{{ region_prefix }}查榜 {{ event_id }} 1-10</b>。</div>

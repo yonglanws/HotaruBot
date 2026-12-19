@@ -152,6 +152,20 @@ def test_unbundled_icon_still_renders_as_img() -> None:
     assert "<img" in out and 'src="https://x.invalid/a.png"' in out
 
 
+def test_decorative_bundled_icon_hides_from_accessibility_tree() -> None:
+    renderer = _renderer()
+    bundled_uri = next(iter(icons.icon_snapshot().by_uri))
+    template = renderer.env.from_string(
+        "{% from '_macros.html' import icon_el %}"
+        "{{ icon_el(uri, 'frame', '') }}"
+        "{{ icon_el(uri, 'attr', 'label') }}"
+    )
+    out = template.render(uri=bundled_uri)
+    assert 'aria-hidden="true"' in out
+    assert out.count('role="img"') == 1
+    assert 'aria-label="label"' in out
+
+
 def test_jinja_rendering_does_not_block_the_event_loop() -> None:
     """A5: rendering a full page off-thread lets the event loop run."""
     renderer = _renderer()
@@ -348,3 +362,53 @@ def test_build_sheet_runs_off_the_event_loop() -> None:
     source = (ROOT / "main.py").read_text(encoding="utf-8")
     assert "await asyncio.to_thread(build_sheet, score)" in source
     assert "sheet = build_sheet(score)" not in source
+
+
+def test_pixel_bomb_limits_and_render_payload_budget() -> None:
+    import io
+
+    from PIL import Image
+    from astrbot_plugin_bdon.bdon import imaging, profile
+    from astrbot_plugin_bdon.bdon.render import RenderError
+
+    class _Huge:
+        size = (10_000, 10_000)
+
+    with pytest.raises(ValueError, match="pixels"):
+        imaging.check_image_pixels(_Huge())
+    image = Image.new("1", (8000, 8000))
+    buffer = io.BytesIO()
+    image.save(buffer, "PNG")
+    raw = buffer.getvalue()
+    assert imaging.image_header_within_pixel_limit(raw) is False
+    assert profile._encode_card_uri(raw, "image/png") == ""
+
+    # Pillow rejects >2x its own MAX_IMAGE_PIXELS with DecompressionBombError
+    # before exposing .size; a header-only PNG must still be rejected.
+    import struct
+    import zlib
+
+    def chunk(kind: bytes, payload: bytes) -> bytes:
+        body = kind + payload
+        return struct.pack(">I", len(payload)) + body + struct.pack(">I", zlib.crc32(body) & 0xFFFFFFFF)
+
+    signature = bytes([0x89]) + b"PNG" + bytes([0x0D, 0x0A, 0x1A, 0x0A])
+    bomb = (
+        signature
+        + chunk(b"IHDR", struct.pack(">IIBBBBB", 50_000, 50_000, 8, 2, 0, 0, 0))
+        + chunk(b"IEND", b"")
+    )
+    assert imaging.image_header_within_pixel_limit(bomb) is False
+
+    oversized = "x" * (2 * 1024 * 1024)
+    with pytest.raises(RenderError, match="2 MiB"):
+        render_mod._assert_render_payload_within_budget(
+            oversized, render_mod.screenshot_options(1080, "png", 90, "high", 120)
+        )
+
+    async def should_not_run(*_args, **_kwargs):
+        raise AssertionError("oversized payload reached AstrBot html_render")
+
+    service = render_mod.AstrBotRenderService(should_not_run)
+    with pytest.raises(RenderError, match="2 MiB"):
+        asyncio.run(service.render(oversized))

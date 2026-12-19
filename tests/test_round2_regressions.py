@@ -182,6 +182,78 @@ class _TooLargeResponse:
         return False
 
 
+def test_cloud_and_profile_network_errors_hide_transport_details():
+    import aiohttp
+
+    leaked = "http://127.0.0.1:8081 secret-token internal traceback"
+
+    class _FailingResponse:
+        async def __aenter__(self):
+            raise aiohttp.ClientError(leaked)
+
+        async def __aexit__(self, *_args):
+            return False
+
+    class _FailingSession:
+        closed = False
+
+        def request(self, *_args, **_kwargs):
+            return _FailingResponse()
+
+        def get(self, *_args, **_kwargs):
+            return _FailingResponse()
+
+    cloud_client = cloud_mod.CloudClient("https://cloud.invalid", "k", session=_FailingSession())
+    with pytest.raises(cloud_mod.CloudError) as cloud_info:
+        asyncio.run(cloud_client.request("GET", "/v1/status"))
+    assert cloud_info.value.code == "network"
+    assert leaked not in str(cloud_info.value)
+
+    profile_client = profile_mod.MoeNotesClient("secret", session=_FailingSession())
+    profile_client._limiter.acquire = lambda: asyncio.sleep(0)  # type: ignore[method-assign]
+    with pytest.raises(profile_mod.ProfileError) as profile_info:
+        asyncio.run(profile_client._request("moenotes/tw/profile/21119987976"))
+    assert profile_info.value.code == "network"
+    assert leaked not in str(profile_info.value)
+
+
+def test_client_error_mapping_bounds_untrusted_text():
+    raw_html = b"<html>proxy internal-secret " + b"x" * 5000 + b"</html>"
+    html_err = cloud_mod.CloudClient._error(502, raw_html, {"X-Request-Id": "req-1"})
+    assert html_err.code == "http_502"
+    assert "internal-secret" not in str(html_err)
+    assert "<html>" not in str(html_err)
+    assert len(str(html_err)) < 100
+
+    huge = json.dumps(
+        {
+            "error": {"code": "c" * 1000, "message": "m" * 10000},
+            "requestId": "r" * 500,
+        }
+    ).encode()
+    cloud_err = cloud_mod.CloudClient._error(
+        500, huge, {"Retry-After": "999999999999999999999"}
+    )
+    assert len(str(cloud_err)) <= 300
+    assert len(cloud_err.code) <= 64
+    assert len(cloud_err.request_id) <= 128
+    assert cloud_err.retry_after == 86400
+
+    capped = cloud_mod.CloudClient._error(429, b"{}", {"Retry-After": "999999999"})
+    assert capped.retry_after == 86400
+
+    profile_err = profile_mod.MoeNotesClient._error(500, huge, {"Retry-After": "999999999"})
+    assert len(profile_err.code) <= 64
+    assert len(str(profile_err)) <= 360
+    assert profile_err.retry_after == 0  # non-429 errors do not keep Retry-After
+
+    profile_limited = profile_mod.MoeNotesClient._error(
+        429, b'{"error":{"message":"' + b"m" * 5000 + b'"}}', {"Retry-After": "999999999"}
+    )
+    assert profile_limited.retry_after == 86400
+    assert len(str(profile_limited)) < 120
+
+
 def test_cloud_and_openplatform_disable_redirects_and_cap_responses(monkeypatch):
     captured: list[dict[str, Any]] = []
 

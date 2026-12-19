@@ -114,3 +114,49 @@ def test_bundle_event_deck_502_backs_off_globally(tmp_path, monkeypatch):
 
     asyncio.run(scenario())
     assert calls == ["fixture-player"]
+
+
+def test_bundle_cancellation_cancels_players_task(tmp_path, monkeypatch):
+    monkeypatch.setattr(plugin_main, "_data_dir", lambda _: tmp_path)
+    plugin = plugin_main.BdonPlugin(None, {})
+    dataset = SimpleNamespace(events=[])
+    profile_started = asyncio.Event()
+    players_cancelled = asyncio.Event()
+    release = asyncio.Event()
+
+    class Online:
+        async def profile(self, region, profile_id):
+            profile_started.set()
+            await release.wait()
+
+        async def players(self, region, ids):
+            try:
+                await asyncio.sleep(60)
+            except asyncio.CancelledError:
+                players_cancelled.set()
+                raise
+
+    async def scenario():
+        task = asyncio.create_task(
+            plugin._fetch_profile_bundle(Online(), "tw", "21111111111", dataset)
+        )
+        await profile_started.wait()
+        await asyncio.sleep(0)
+        task.cancel()
+        try:
+            await task
+        except asyncio.CancelledError:
+            pass
+        try:
+            await asyncio.wait_for(players_cancelled.wait(), 0.2)
+        finally:
+            for pending in asyncio.all_tasks():
+                if pending is not asyncio.current_task() and not pending.done():
+                    pending.cancel()
+            await asyncio.gather(
+                *(t for t in asyncio.all_tasks() if t is not asyncio.current_task()),
+                return_exceptions=True,
+            )
+        assert players_cancelled.is_set()
+
+    asyncio.run(scenario())

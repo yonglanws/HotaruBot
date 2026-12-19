@@ -13,7 +13,7 @@
    once per page instead of once per row; PageRenderer injects the rules.
    An icon URI that is not one of the bundled files falls back to a plain img. #}
 {% macro icon_el(src, cls, alt='') -%}
-{% if src %}{% set ic = src|icon_class %}{% if ic %}<i class="{{ cls }} {{ ic }}" role="img" aria-label="{{ alt }}"></i>{% else %}<img class="{{ cls }}" src="{{ src }}" alt="{{ alt }}" loading="eager" onerror="this.style.display='none'">{% endif %}{% endif %}
+{% if src %}{% set ic = src|icon_class %}{% if ic %}{% if alt %}<i class="{{ cls }} {{ ic }}" role="img" aria-label="{{ alt }}"></i>{% else %}<i class="{{ cls }} {{ ic }}" aria-hidden="true"></i>{% endif %}{% else %}<img class="{{ cls }}" src="{{ src }}" alt="{{ alt }}" loading="eager" onerror="this.style.display='none'">{% endif %}{% endif %}
 {%- endmacro %}
 
 {% macro picture(src, fb='', alt='', cls='', fallback='♪') -%}

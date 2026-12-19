@@ -10,10 +10,11 @@ from __future__ import annotations
 
 import gzip
 import io
-import json
 import zlib
 from dataclasses import dataclass, field
 from typing import Any, Iterable
+
+from .numeric import coerce_int, strict_json_loads
 
 # The Open Platform enforces these; checking them again keeps a hostile or
 # broken response from expanding into memory before we notice.
@@ -66,10 +67,7 @@ class SaveError(RuntimeError):
 
 
 def _int(value: Any, default: int = 0) -> int:
-    try:
-        return int(value)
-    except (TypeError, ValueError):
-        return default
+    return coerce_int(value, default)
 
 
 def _first_present(row: dict[str, Any], *keys: str) -> Any:
@@ -121,8 +119,8 @@ def extract_player(raw: bytes) -> dict[str, Any]:
     except (OSError, EOFError, zlib.error) as exc:
         raise SaveError("存档不是有效的 gzip 文件") from exc
     try:
-        payload = json.loads(data.decode("utf-8"))
-    except (UnicodeDecodeError, ValueError) as exc:
+        payload = strict_json_loads(data.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError, RecursionError) as exc:
         raise SaveError("存档不是有效的 JSON") from exc
     if not isinstance(payload, dict):
         raise SaveError("存档不是 JSON 对象")
@@ -191,10 +189,16 @@ def rank_for_exp(rows: Iterable[tuple[int, int]], exp: int) -> int | None:
     return reached
 
 
-def _resolve_difficulty(raw: Any, index: int | None = None) -> str | None:
+def _resolve_difficulty(
+    raw: Any, index: int | None = None, *, one_based: bool = False
+) -> str | None:
     if isinstance(raw, bool):
         return None
     if isinstance(raw, int):
+        if one_based:
+            if 1 <= raw <= 4:
+                return ONE_BASED_DIFFICULTY[raw - 1]
+            return None
         if 0 <= raw <= 3:
             return NUMERIC_DIFFICULTY.get(raw)
         if 1 <= raw <= 4:
@@ -205,7 +209,7 @@ def _resolve_difficulty(raw: Any, index: int | None = None) -> str | None:
         return NAMED_DIFFICULTY.get(value) or (
             value if value in DIFFICULTY_ORDER else None
         )
-    if index is not None and 0 <= index <= 3:
+    if raw is None and index is not None and 0 <= index <= 3:
         return NUMERIC_DIFFICULTY.get(index)
     return None
 
@@ -253,6 +257,35 @@ def _row_status(row: dict[str, Any]) -> int:
     return 0
 
 
+def _difficulty_scheme(sub_list: list[Any]) -> bool:
+    """Whether one numeric difficulty sub-list is 1-based (EZ=1..EX=4).
+
+    Explicit ``0`` always means zero-based and explicit ``4`` means one-based,
+    regardless of key spelling. A partial list containing only 1..3 has no
+    ``4`` to key on: numeric ``_liveDifficulty`` rows are the live 1-based
+    encoding and stay one-based even when only easy/normal/hard are present,
+    while legacy ``_difficulty`` rows keep the zero-based reading (for example
+    a single ``_difficulty: 1`` is normal, not easy). Evaluated once per list
+    so every row in the same sub-list uses the same mapping.
+    """
+    rows: list[tuple[int, int, str]] = []
+    for index, sub_row in enumerate(sub_list):
+        if not isinstance(sub_row, dict):
+            continue
+        raw = _first_present(sub_row, *DIFFICULTY_KEYS)
+        if isinstance(raw, int) and not isinstance(raw, bool) and 0 <= raw <= 4:
+            field = "_difficulty" if sub_row.get("_difficulty") is not None else "_liveDifficulty"
+            rows.append((index, raw, field))
+    if not rows:
+        return False
+    values = {raw for _, raw, _ in rows}
+    if 0 in values:
+        return False
+    if 4 in values:
+        return True
+    return any(field == "_liveDifficulty" for _, _, field in rows)
+
+
 def extract_song_progress(player: dict[str, Any]) -> dict[tuple[int, str], int]:
     """``(music master id, difficulty)`` -> 0..3, keeping the best result.
 
@@ -287,11 +320,13 @@ def extract_song_progress(player: dict[str, Any]) -> dict[tuple[int, str], int]:
             sub_lists = _sub_lists(entry)
             if sub_lists:
                 for sub_list in sub_lists:
+                    one_based = _difficulty_scheme(sub_list)
                     for index, sub_row in enumerate(sub_list):
                         if not isinstance(sub_row, dict):
                             continue
                         difficulty = _resolve_difficulty(
-                            _first_present(sub_row, *DIFFICULTY_KEYS), index
+                            _first_present(sub_row, *DIFFICULTY_KEYS), index,
+                            one_based=one_based,
                         )
                         if difficulty:
                             put(song_id, difficulty, _row_status(sub_row))
@@ -332,8 +367,14 @@ class SaveDeck:
 def _valid_deck_row(row: Any, player: dict[str, Any], source: str) -> SaveDeck | None:
     if not isinstance(row, dict):
         return None
-    members = [_int(value) for value in (row.get("_memberCardIDs") or [])]
-    supports = [_int(value) for value in (row.get("_supportCardIDs") or [])]
+    member_values = row.get("_memberCardIDs")
+    if not isinstance(member_values, (list, tuple)):
+        member_values = []
+    support_values = row.get("_supportCardIDs")
+    if not isinstance(support_values, (list, tuple)):
+        support_values = []
+    members = [_int(value) for value in member_values[:5]]
+    supports = [_int(value) for value in support_values[:5]]
     if not any(value > 0 for value in members):
         return None
     members = (members + [0] * 5)[:5]
@@ -343,8 +384,10 @@ def _valid_deck_row(row: Any, player: dict[str, Any], source: str) -> SaveDeck |
         leader = _int(player.get("_lastLiveDeckLeaderMemberCardId"))
     if leader <= 0 and len(members) > 2:
         leader = members[2]
+    raw_name = row.get("_name")
+    name = raw_name.strip() if isinstance(raw_name, str) else ""
     return SaveDeck(
-        name=str(row.get("_name") or "").strip(),
+        name=name,
         member_card_ids=tuple(members),
         support_card_ids=tuple(supports),
         leader_member_card_id=leader,
@@ -678,7 +721,10 @@ def summary_from_progression(
                 ranks[character_id] = rank
 
     song_progress: dict[tuple[int, str], int] = {}
-    for entry in payload.get("songProgress") or []:
+    raw_song_progress = payload.get("songProgress")
+    if not isinstance(raw_song_progress, (list, tuple)):
+        raw_song_progress = ()
+    for entry in raw_song_progress:
         if not isinstance(entry, dict):
             continue
         music_id = _int(entry.get("musicId"))
@@ -689,6 +735,12 @@ def summary_from_progression(
             if status > song_progress.get(key, 0):
                 song_progress[key] = status
 
+    member_rows = payload.get("memberCards")
+    if not isinstance(member_rows, (list, tuple)):
+        member_rows = ()
+    support_rows = payload.get("supportCards")
+    if not isinstance(support_rows, (list, tuple)):
+        support_rows = ()
     member_cards = [
         OwnedCard(
             master_id=_int(row.get("masterId")),
@@ -696,7 +748,7 @@ def summary_from_progression(
             awake=_int(row.get("awake")),
             rank=_int(row.get("rank")),
         )
-        for row in payload.get("memberCards") or []
+        for row in member_rows
         if isinstance(row, dict) and _int(row.get("masterId")) > 0
     ]
     support_cards = [
@@ -706,18 +758,20 @@ def summary_from_progression(
             awake=0,
             rank=_int(row.get("rank")),
         )
-        for row in payload.get("supportCards") or []
+        for row in support_rows
         if isinstance(row, dict) and _int(row.get("masterId")) > 0
     ]
     deck_raw = payload.get("deck")
     deck: SaveDeck | None = None
     if isinstance(deck_raw, dict):
-        members = tuple(
-            _int(value) for value in (deck_raw.get("memberCardIds") or [])
-        )
-        supports = tuple(
-            _int(value) for value in (deck_raw.get("supportCardIds") or [])
-        )
+        raw_members = deck_raw.get("memberCardIds")
+        raw_supports = deck_raw.get("supportCardIds")
+        if not isinstance(raw_members, (list, tuple)):
+            raw_members = ()
+        if not isinstance(raw_supports, (list, tuple)):
+            raw_supports = ()
+        members = tuple(_int(value) for value in raw_members)
+        supports = tuple(_int(value) for value in raw_supports)
         if any(value > 0 for value in members):
             members = (members + (0,) * 5)[:5]
             supports = (supports + (0,) * 5)[:5]

@@ -27,6 +27,7 @@ from .constants import (
     SCRIPT_TEXT_FIELDS,
 )
 from .models import clean_text
+from .numeric import coerce_float, coerce_int, parse_digits
 from .profile import format_timestamp
 
 
@@ -37,11 +38,31 @@ def _tz(name: str) -> Any:
         return timezone.utc
 
 
+def _table_rows(
+    manager: Any,
+    region: str,
+    tables: dict[str, Any] | None,
+    name: str,
+) -> list[Any]:
+    if tables is not None and name in tables:
+        rows = tables.get(name)
+        return rows if isinstance(rows, list) else []
+    read_table = getattr(manager, "read_table", None)
+    if not callable(read_table):
+        return []
+    rows = read_table(region, name)
+    return rows if isinstance(rows, list) else []
+
+
 def _load_text_resolver(
-    manager: Any, region: str, script: str
+    manager: Any,
+    region: str,
+    script: str,
+    *,
+    tables: dict[str, Any] | None = None,
 ) -> tuple[Any, dict[str, dict[str, Any]]]:
     fields = SCRIPT_TEXT_FIELDS.get(script, SCRIPT_TEXT_FIELDS["simplified"])
-    raw_texts = manager.read_table(region, "MasterText") if hasattr(manager, "read_table") else []
+    raw_texts = _table_rows(manager, region, tables, "MasterText")
     text_map = {
         str(row.get("_id")): row
         for row in raw_texts or ()
@@ -77,7 +98,7 @@ def extract_another_vocals(
     for row in rows:
         if not isinstance(row, dict):
             continue
-        mid = int(row.get("_liveMusicId") or row.get("_musicId") or 0)
+        mid = coerce_int(row.get("_liveMusicId") or row.get("_musicId"), 0)
         if mid != song_id:
             continue
         label = resolve_text(row.get("_nameTextId") or row.get("_titleTextId") or "", allow_fallback=False)
@@ -87,10 +108,8 @@ def extract_another_vocals(
             char_ids = [single_cid] if single_cid else []
         names: list[str] = []
         for cid in char_ids:
-            try:
-                ch = chars.get(int(cid))
-            except (TypeError, ValueError):
-                ch = None
+            cid_value = coerce_int(cid, 0)
+            ch = chars.get(cid_value) if cid_value else None
             if ch is not None:
                 names.append(ch.short_name or ch.name)
         vocals.append({
@@ -109,12 +128,12 @@ _BOX_RARITY_TOKENS = {
     "2星": 2, "二星": 2, "r": 2, "2★": 2,
     "1星": 1, "一星": 1, "1★": 1,
 }
-_BOX_ATTR_ALIASES = {
-    "power": ("power", "powerful", "红", "紅", "力量"),
-    "pure": ("pure", "绿", "綠", "纯粹", "純粹"),
-    "cool": ("cool", "蓝", "藍", "冷静", "冷靜"),
-    "happy": ("happy", "橙", "黄", "黃", "快乐", "快樂"),
-    "cute": ("cute", "粉", "甜美"),
+_BOX_ATTR_ALIASES: dict[int, tuple[str, ...]] = {
+    1: ("power", "powerful", "red", "红", "紅", "红赤", "力量"),
+    2: ("cool", "blue", "蓝", "藍", "绀碧", "紺碧", "冷静", "冷靜"),
+    3: ("pure", "green", "绿", "綠", "翡翠", "纯粹", "純粹"),
+    4: ("happy", "yellow", "橙", "黄", "黃", "山吹", "快乐", "快樂"),
+    5: ("cute", "pink", "purple", "粉", "紫", "紫苑", "甜美"),
 }
 
 
@@ -130,6 +149,7 @@ def build_card_box_context(
     use_support = False
     mode = "owned"  # owned | missing | all
     rarities: set[int] = set()
+    attr_ids: set[int] = set()
     attr_terms: set[str] = set()
     sort_by = "rarity"  # rarity | power | id
     keywords: list[str] = []
@@ -157,15 +177,39 @@ def build_card_box_context(
         if low in _BOX_RARITY_TOKENS:
             rarities.add(_BOX_RARITY_TOKENS[low])
             continue
-        matched_attr = next((terms for terms in _BOX_ATTR_ALIASES.values() if low in terms), None)
+        matched_attr = next(
+            ((attr_id, terms) for attr_id, terms in _BOX_ATTR_ALIASES.items() if low in terms),
+            None,
+        )
         if matched_attr:
-            attr_terms.update(matched_attr)
+            attr_id, terms = matched_attr
+            attr_ids.add(attr_id)
+            attr_terms.update(terms)
             continue
         keywords.append(low)
 
     all_cards = list(getattr(dataset, "supports" if use_support else "cards", []) or [])
     owned_rows = getattr(summary, "support_cards" if use_support else "member_cards", []) or []
-    owned_by_id = {int(row.card_id): row for row in owned_rows if getattr(row, "card_id", None)}
+
+    def _owned_card_id(row: Any) -> int:
+        value = getattr(row, "card_id", None)
+        if value is None:
+            value = getattr(row, "master_id", None)
+        return coerce_int(value, 0)
+
+    def _owned_level(row: Any) -> int:
+        # OwnedCard exposes exp/awake/rank; there is no save-side card level.
+        for name in ("rank", "awake", "exp"):
+            value = getattr(row, name, None)
+            if value is not None:
+                return coerce_int(value, 0)
+        return 0
+
+    owned_by_id = {
+        card_id: row
+        for row in owned_rows
+        if (card_id := _owned_card_id(row)) > 0
+    }
 
     total_catalog = len(all_cards)
     total_owned = sum(1 for card in all_cards if card.id in owned_by_id)
@@ -181,10 +225,13 @@ def build_card_box_context(
             continue
         if rarities and card.rarity not in rarities:
             continue
-        if attr_terms:
+        if attr_ids:
+            card_type = coerce_int(getattr(card, "type_id", 0), 0)
             tlabel = str(getattr(card, "type_label", "") or "").lower()
             hay = str(getattr(card, "search_text", "") or "").lower()
-            if not any(term in tlabel or term in hay for term in attr_terms):
+            if card_type not in attr_ids and not any(
+                term in tlabel or term in hay for term in attr_terms
+            ):
                 continue
         if keywords:
             hay = f"{getattr(card, 'title', '')} {getattr(card, 'search_text', '')} {getattr(card, 'character_name', '')} {getattr(card, 'band_name', '')}".lower()
@@ -193,11 +240,17 @@ def build_card_box_context(
         filtered.append((card, own))
 
     if sort_by == "power":
-        filtered.sort(key=lambda pair: (-int(getattr(pair[0], "total_power", 0) or 0), -pair[0].rarity, -pair[0].id))
+        filtered.sort(key=lambda pair: (-coerce_int(getattr(pair[0], "total_power", 0), 0), -pair[0].rarity, -pair[0].id))
     elif sort_by == "id":
         filtered.sort(key=lambda pair: -pair[0].id)
     else:
-        filtered.sort(key=lambda pair: (-pair[0].rarity, -int(getattr(pair[1], "level", 0) or 0), -pair[0].id))
+        filtered.sort(
+            key=lambda pair: (
+                -pair[0].rarity,
+                -(_owned_level(pair[1]) if pair[1] is not None else 0),
+                -pair[0].id,
+            )
+        )
 
     capped = filtered[:limit]
     rows: list[dict[str, Any]] = []
@@ -206,8 +259,8 @@ def build_card_box_context(
         rows.append({
             "card": card,
             "owned": own is not None,
-            "level": getattr(own, "level", None) if own is not None else None,
-            "skill": getattr(own, "skill_level", None) if own is not None else None,
+            "level": None,
+            "skill": None,
             "awake": getattr(own, "awake", None) if own is not None else None,
             "rank": getattr(own, "rank", None) if own is not None else None,
             "sub_name": sub_name,
@@ -241,9 +294,10 @@ def resolve_character(dataset: Any, query: str) -> tuple[Any | None, list[Any]]:
         playable = [c for c in chars if not getattr(c, "is_non_playable", False)]
         playable.sort(key=lambda c: (getattr(c, "display_order", 0), c.id))
         return None, playable
-    if q.lstrip("#＃").isdigit():
-        cid = int(q.lstrip("#＃"))
-        exact = (getattr(dataset, "characters", {}) or {}).get(cid)
+    stripped_query = q.lstrip("#＃")
+    if stripped_query.isdigit():
+        cid = parse_digits(stripped_query, max_digits=19)
+        exact = (getattr(dataset, "characters", {}) or {}).get(cid) if cid is not None else None
         if exact is not None:
             return exact, [exact]
     ql = q.lower()
@@ -269,6 +323,7 @@ def build_character_detail_context(
     *,
     summary: Any = None,
     aliases: Iterable[str] = (),
+    save_note: str = "",
 ) -> dict[str, Any]:
     cards = [
         c for c in (getattr(dataset, "cards", []) or [])
@@ -306,6 +361,7 @@ def build_character_detail_context(
         "cards": cards[:8],
         "card_count": len(cards),
         "save_rank": rank,
+        "save_note": str(save_note or "")[:160],
         "aliases": list(aliases)[:16],
     }
 
@@ -329,8 +385,8 @@ def build_birthday_context(region: str, dataset: Any, *, now: datetime | None = 
     current = (now or datetime.now(tz)).astimezone(tz)
     rows: list[dict[str, Any]] = []
     for char in (getattr(dataset, "characters", {}) or {}).values():
-        m = int(getattr(char, "birthday_month", 0) or 0)
-        d = int(getattr(char, "birthday_day", 0) or 0)
+        m = coerce_int(getattr(char, "birthday_month", 0), 0)
+        d = coerce_int(getattr(char, "birthday_day", 0), 0)
         days = _days_until_birthday(m, d, current)
         if days is None:
             continue
@@ -401,28 +457,34 @@ def build_schedule_context(region: str, dataset: Any, *, now: datetime | None = 
 # /乐队道具, /兑换所 (/查道具), /查称号
 # ---------------------------------------------------------------------------
 def build_band_items_context(
-    manager: Any, region: str, script: str, dataset: Any, query: str
+    manager: Any,
+    region: str,
+    script: str,
+    dataset: Any,
+    query: str,
+    *,
+    tables: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    raw_items = manager.read_table(region, "MasterBandItem") if hasattr(manager, "read_table") else []
-    raw_levels = manager.read_table(region, "MasterBandItemLevel") if hasattr(manager, "read_table") else []
-    raw_effects = manager.read_table(region, "MasterBandItemSkillEffect") if hasattr(manager, "read_table") else []
-    resolve_text, _ = _load_text_resolver(manager, region, script)
+    raw_items = _table_rows(manager, region, tables, "MasterBandItem")
+    raw_levels = _table_rows(manager, region, tables, "MasterBandItemLevel")
+    raw_effects = _table_rows(manager, region, tables, "MasterBandItemSkillEffect")
+    resolve_text, _ = _load_text_resolver(manager, region, script, tables=tables)
     bands = getattr(dataset, "bands", {}) or {}
 
     max_lv_by_item: dict[int, int] = {}
     for row in raw_levels or ():
         if isinstance(row, dict):
-            bid = int(row.get("_bandItemId") or 0)
-            lv = int(row.get("_level") or 0)
+            bid = coerce_int(row.get("_bandItemId"), 0)
+            lv = coerce_int(row.get("_level"), 0)
             if bid:
                 max_lv_by_item[bid] = max(max_lv_by_item.get(bid, 0), lv)
 
     effects_by_item: dict[int, list[tuple[int, float]]] = {}
     for row in raw_effects or ():
         if isinstance(row, dict):
-            bid = int(row.get("_bandItemId") or 0)
-            lv = int(row.get("_level") or 0)
-            val = float(row.get("_effectValue") or 0.0)
+            bid = coerce_int(row.get("_bandItemId"), 0)
+            lv = coerce_int(row.get("_level"), 0)
+            val = coerce_float(row.get("_effectValue"), 0.0)
             if bid:
                 effects_by_item.setdefault(bid, []).append((lv, val))
     for lst in effects_by_item.values():
@@ -430,13 +492,18 @@ def build_band_items_context(
 
     needle = (query or "").strip().lower()
     items: list[dict[str, Any]] = []
-    for row in sorted(raw_items or (), key=lambda r: (int(r.get("_bandId") or 0), int(r.get("_displayOrder") or 0), int(r.get("_id") or 0))):
-        if not isinstance(row, dict):
-            continue
-        item_id = int(row.get("_id") or 0)
+    for row in sorted(
+        (r for r in (raw_items or ()) if isinstance(r, dict)),
+        key=lambda r: (
+            coerce_int(r.get("_bandId"), 0),
+            coerce_int(r.get("_displayOrder"), 0),
+            coerce_int(r.get("_id"), 0),
+        ),
+    ):
+        item_id = coerce_int(row.get("_id"), 0)
         if not item_id:
             continue
-        band_id = int(row.get("_bandId") or 0)
+        band_id = coerce_int(row.get("_bandId"), 0)
         band = bands.get(band_id)
         band_name = band.name if band else f"乐队 #{band_id}"
         band_color = band.color if band else "#0072C2"
@@ -470,19 +537,24 @@ def build_band_items_context(
 
 
 def build_exchange_context(
-    manager: Any, region: str, script: str, query: str
+    manager: Any,
+    region: str,
+    script: str,
+    query: str,
+    *,
+    tables: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    raw_exchanges = manager.read_table(region, "MasterExchange") if hasattr(manager, "read_table") else []
-    raw_products = manager.read_table(region, "MasterExchangeProduct") if hasattr(manager, "read_table") else []
-    raw_items = manager.read_table(region, "MasterItem") if hasattr(manager, "read_table") else []
-    resolve_text, _ = _load_text_resolver(manager, region, script)
+    raw_exchanges = _table_rows(manager, region, tables, "MasterExchange")
+    raw_products = _table_rows(manager, region, tables, "MasterExchangeProduct")
+    raw_items = _table_rows(manager, region, tables, "MasterItem")
+    resolve_text, _ = _load_text_resolver(manager, region, script, tables=tables)
 
     item_names: dict[int, str] = {}
     item_rows: list[dict[str, Any]] = []
     for row in raw_items or ():
         if not isinstance(row, dict):
             continue
-        iid = int(row.get("_id") or 0)
+        iid = coerce_int(row.get("_id"), 0)
         if not iid:
             continue
         iname = resolve_text(row.get("_nameTextId"))
@@ -495,21 +567,21 @@ def build_exchange_context(
     for row in raw_products or ():
         if not isinstance(row, dict):
             continue
-        ex_id = int(row.get("_exchangeId") or 0)
+        ex_id = coerce_int(row.get("_exchangeId"), 0)
         if not ex_id:
             continue
-        rid = int(row.get("_resourceId") or 0)
-        rtype = int(row.get("_resourceType") or 0)
+        rid = coerce_int(row.get("_resourceId"), 0)
+        rtype = coerce_int(row.get("_resourceType"), 0)
         rname = item_names.get(rid, f"物品 #{rid}") if rtype == 1 else f"资源#{rtype}:{rid}"
-        count = int(row.get("_resourceCount") or 1)
-        cost = int(row.get("_paymentResourceCount") or 0)
-        limit = int(row.get("_limitCount") or 0)
-        reset_t = int(row.get("_resetType") or 0)
+        count = coerce_int(row.get("_resourceCount"), 1)
+        cost = coerce_int(row.get("_paymentResourceCount"), 0)
+        limit = coerce_int(row.get("_limitCount"), 0)
+        reset_t = coerce_int(row.get("_resetType"), 0)
         limit_text = (
             f"{reset_labels.get(reset_t, '限购')} {limit}" if limit > 0 else "不限"
         )
         products_by_ex.setdefault(ex_id, []).append({
-            "id": int(row.get("_id") or 0),
+            "id": coerce_int(row.get("_id"), 0),
             "name": f"{rname} ×{count}",
             "cost": cost,
             "limit_text": limit_text,
@@ -517,10 +589,11 @@ def build_exchange_context(
 
     needle = (query or "").strip().lower()
     shops: list[dict[str, Any]] = []
-    for row in sorted(raw_exchanges or (), key=lambda r: -int(r.get("_id") or 0)):
-        if not isinstance(row, dict):
-            continue
-        ex_id = int(row.get("_id") or 0)
+    for row in sorted(
+        (r for r in (raw_exchanges or ()) if isinstance(r, dict)),
+        key=lambda r: -coerce_int(r.get("_id"), 0),
+    ):
+        ex_id = coerce_int(row.get("_id"), 0)
         if not ex_id:
             continue
         name = resolve_text(row.get("_nameTextId")) or f"兑换所 #{ex_id}"
@@ -533,8 +606,8 @@ def build_exchange_context(
             show_prods = prods if shop_hit else matched_prods
         else:
             show_prods = prods
-        pay_type = int(row.get("_paymentResourceType") or 0)
-        pay_id = int(row.get("_paymentResourceId") or 0)
+        pay_type = coerce_int(row.get("_paymentResourceType"), 0)
+        pay_id = coerce_int(row.get("_paymentResourceId"), 0)
         currency = "卡池积分" if pay_type == 7 else item_names.get(pay_id, f"货币 #{pay_id}")
         shops.append({
             "id": ex_id,
@@ -559,27 +632,34 @@ def build_exchange_context(
 
 
 def build_degree_context(
-    manager: Any, region: str, script: str, dataset: Any, query: str
+    manager: Any,
+    region: str,
+    script: str,
+    dataset: Any,
+    query: str,
+    *,
+    tables: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    raw_degrees = manager.read_table(region, "MasterDegree") if hasattr(manager, "read_table") else []
-    resolve_text, _ = _load_text_resolver(manager, region, script)
+    raw_degrees = _table_rows(manager, region, tables, "MasterDegree")
+    resolve_text, _ = _load_text_resolver(manager, region, script, tables=tables)
     chars = getattr(dataset, "characters", {}) or {}
     needle = (query or "").strip().lower()
     degrees: list[dict[str, Any]] = []
-    for row in sorted(raw_degrees or (), key=lambda r: (int(r.get("_orderNum") or 0), int(r.get("_id") or 0))):
-        if not isinstance(row, dict):
-            continue
-        did = int(row.get("_id") or 0)
+    for row in sorted(
+        (r for r in (raw_degrees or ()) if isinstance(r, dict)),
+        key=lambda r: (coerce_int(r.get("_orderNum"), 0), coerce_int(r.get("_id"), 0)),
+    ):
+        did = coerce_int(row.get("_id"), 0)
         if not did:
             continue
         name = resolve_text(row.get("_nameTextId"))
         desc = resolve_text(row.get("_descriptionTextId"), allow_fallback=False)
         cids = row.get("_characterIds") if isinstance(row.get("_characterIds"), list) else []
-        cnames = [
-            chars[int(cid)].short_name or chars[int(cid)].name
-            for cid in cids
-            if isinstance(cid, int) and int(cid) in chars
-        ]
+        cnames = []
+        for raw_cid in cids:
+            cid_value = coerce_int(raw_cid, 0)
+            if cid_value and cid_value in chars:
+                cnames.append(chars[cid_value].short_name or chars[cid_value].name)
         hay = f"{did} {name} {desc} {' '.join(cnames)}".lower()
         if needle and needle not in hay:
             continue
@@ -588,7 +668,7 @@ def build_degree_context(
             "name": name or f"称号 #{did}",
             "desc": desc or "—",
             "characters": " / ".join(cnames),
-            "degree_type": int(row.get("_degreeType") or 0),
+            "degree_type": coerce_int(row.get("_degreeType"), 0),
         })
     return {
         "query": query.strip(),
@@ -603,76 +683,118 @@ def build_degree_context(
 # ---------------------------------------------------------------------------
 _JOIN_RULE_LABELS = {0: "自由加入", 1: "需要审核", 2: "禁止加入"}
 _PLAY_STYLE_LABELS = {0: "休闲", 1: "轻松", 2: "积极冲榜", 3: "交流向"}
+_MAX_CIRCLE_ENTRIES = 200
+_MAX_CIRCLE_PLAYERS = 200
+_MAX_FIELD_TEXT = 256
+_MAX_DESCRIPTION_TEXT = 512
+
+
+def _bounded_scalar_text(value: Any, limit: int = _MAX_FIELD_TEXT) -> str:
+    if isinstance(value, bool) or value is None:
+        return ""
+    if isinstance(value, str):
+        text = value.strip()
+    elif isinstance(value, (int, float)):
+        text = str(value).strip()
+    else:
+        return ""
+    return text[: max(0, int(limit))]
 
 
 def build_circle_context(
     region: str, payload: dict[str, Any], query: str, *, is_search: bool = False
 ) -> dict[str, Any]:
     tz = REGIONS[region].timezone
+    payload = payload if isinstance(payload, dict) else {}
     if is_search:
         raw_list = payload.get("circles") or payload.get("items") or payload.get("results")
         if raw_list is None and isinstance(payload.get("circle"), list):
             raw_list = payload["circle"]
+        raw_rows = raw_list if isinstance(raw_list, list) else []
         rows: list[dict[str, Any]] = []
-        for entry in raw_list if isinstance(raw_list, list) else []:
+        for entry in raw_rows[:_MAX_CIRCLE_ENTRIES]:
             if not isinstance(entry, dict):
                 continue
             detail = entry.get("circle") if isinstance(entry.get("circle"), dict) else entry
             leader = entry.get("profile") if isinstance(entry.get("profile"), dict) else {}
-            cid = str(detail.get("id") or "")
+            cid = _bounded_scalar_text(detail.get("id"), 64)
             if not cid:
                 continue
             rows.append({
                 "id": cid,
-                "name": str(detail.get("name") or f"社团 #{cid}"),
-                "member_count": int(detail.get("memberCount") or 0),
-                "current_rank": int(detail.get("currentRank") or 0),
-                "weekly_point": int(detail.get("weeklyTotalPoint") or 0),
-                "total_point": int(detail.get("totalPoint") or 0),
-                "join_rule": _JOIN_RULE_LABELS.get(int(detail.get("joinRule") or 0), "—"),
-                "leader_name": str(leader.get("name") or ""),
+                "name": _bounded_scalar_text(detail.get("name"), 128) or f"社团 #{cid}",
+                "member_count": coerce_int(detail.get("memberCount"), 0),
+                "current_rank": coerce_int(detail.get("currentRank"), 0),
+                "weekly_point": coerce_int(detail.get("weeklyTotalPoint"), 0),
+                "total_point": coerce_int(detail.get("totalPoint"), 0),
+                "join_rule": _JOIN_RULE_LABELS.get(coerce_int(detail.get("joinRule"), 0), "—"),
+                "leader_name": _bounded_scalar_text(leader.get("name"), 128),
             })
         return {
             "is_search": True,
-            "query": query,
+            "query": _bounded_scalar_text(query, 100),
             "results": rows[:20],
-            "total": len(rows),
+            "total": len(raw_rows),
         }
 
-    circle_wrap = payload.get("circle") if isinstance(payload.get("circle"), dict) else payload
+    circle_obj = payload.get("circle") if isinstance(payload.get("circle"), dict) else None
+    circle_wrap = circle_obj if circle_obj is not None else payload
     detail = circle_wrap.get("detail") if isinstance(circle_wrap.get("detail"), dict) else circle_wrap
-    ranking = circle_wrap.get("circleRanking")
-    players_raw = circle_wrap.get("players") if isinstance(circle_wrap.get("players"), list) else []
+    # Upstream payloads use both {"circle": {"detail": ...}, "circleRanking": N,
+    # "players": [...]} and the nested {"circle": {"detail": ..., "circleRanking": N,
+    # "players": [...]}} shape. Normalize both and keep the ranking scalar bounded
+    # so hostile nested data never reaches templates or text output.
+    ranking_raw = circle_wrap.get("circleRanking")
+    if ranking_raw is None:
+        ranking_raw = payload.get("circleRanking")
+    if ranking_raw is None:
+        ranking_raw = detail.get("circleRanking")
+    ranking = coerce_int(ranking_raw, 0)
+    players_raw: list[Any] = []
+    for container in (circle_wrap, payload, detail):
+        candidate = container.get("players")
+        if isinstance(candidate, list):
+            players_raw = candidate
+            break
     auth_labels = {1: "成员", 2: "副社长", 3: "社长"}
     members: list[dict[str, Any]] = []
-    for p in players_raw:
+    for p in players_raw[:_MAX_CIRCLE_PLAYERS]:
         if not isinstance(p, dict):
             continue
         prof = p.get("profile") if isinstance(p.get("profile"), dict) else {}
-        auth_code = int(p.get("auth") or 1)
+        auth_code = coerce_int(p.get("auth"), 1)
         members.append({
-            "name": str(prof.get("name") or p.get("playerId") or "玩家"),
+            "name": _bounded_scalar_text(
+                prof.get("name") or p.get("playerId") or "玩家", 128
+            ) or "玩家",
             "role": auth_labels.get(auth_code, "成员"),
             "is_leader": auth_code >= 3,
-            "weekly_point": int(p.get("weeklyTotalPoint") or 0),
-            "point": int(p.get("point") or 0),
+            "weekly_point": coerce_int(p.get("weeklyTotalPoint"), 0),
+            "point": coerce_int(p.get("point"), 0),
         })
     members.sort(key=lambda m: (-int(m["is_leader"]), -m["weekly_point"], -m["point"]))
-    last_login_ms = detail.get("masterLastLoginAt")
-    last_login_label = format_timestamp(int(last_login_ms), tz) if str(last_login_ms or "").lstrip("-").isdigit() else ""
+    last_login_text = _bounded_scalar_text(detail.get("masterLastLoginAt"), 32)
+    last_login_ms = (
+        parse_digits(last_login_text, max_digits=19, signed=True)
+        if last_login_text
+        else None
+    )
+    last_login_label = (
+        format_timestamp(last_login_ms, tz) if last_login_ms is not None else ""
+    )
     return {
         "is_search": False,
-        "id": str(detail.get("id") or query),
-        "name": str(detail.get("name") or f"社团 #{query}"),
-        "description": str(detail.get("description") or ""),
+        "id": _bounded_scalar_text(detail.get("id") or query, 64),
+        "name": _bounded_scalar_text(detail.get("name"), 128) or f"社团 #{query}",
+        "description": _bounded_scalar_text(detail.get("description"), _MAX_DESCRIPTION_TEXT),
         "ranking": ranking,
-        "current_rank": int(detail.get("currentRank") or 0),
-        "member_count": int(detail.get("memberCount") or len(members)),
-        "weekly_point": int(detail.get("weeklyTotalPoint") or 0),
-        "total_point": int(detail.get("totalPoint") or 0),
-        "next_rank_point": int(detail.get("nextRankPoint") or 0),
-        "join_rule": _JOIN_RULE_LABELS.get(int(detail.get("joinRule") or 0), "—"),
-        "play_style": _PLAY_STYLE_LABELS.get(int(detail.get("playStyle") or 0), "—"),
+        "current_rank": coerce_int(detail.get("currentRank"), 0),
+        "member_count": coerce_int(detail.get("memberCount"), len(members)),
+        "weekly_point": coerce_int(detail.get("weeklyTotalPoint"), 0),
+        "total_point": coerce_int(detail.get("totalPoint"), 0),
+        "next_rank_point": coerce_int(detail.get("nextRankPoint"), 0),
+        "join_rule": _JOIN_RULE_LABELS.get(coerce_int(detail.get("joinRule"), 0), "—"),
+        "play_style": _PLAY_STYLE_LABELS.get(coerce_int(detail.get("playStyle"), 0), "—"),
         "last_login_label": last_login_label,
         "members": members[:30],
     }
@@ -707,18 +829,16 @@ def build_arena_deck_trend_context(
     dataset: Any,
     payload: dict[str, Any],
 ) -> dict[str, Any]:
-    cards_by_id = {int(c.id): c for c in (getattr(dataset, "cards", []) or [])}
-    supports_by_id = {int(s.id): s for s in (getattr(dataset, "supports", []) or [])}
+    cards_by_id = {coerce_int(c.id, 0): c for c in (getattr(dataset, "cards", []) or [])}
+    supports_by_id = {coerce_int(s.id, 0): s for s in (getattr(dataset, "supports", []) or [])}
 
     def map_entries(raw: Any, lookup: dict[int, Any], id_key: str, *, is_support: bool) -> list[dict[str, Any]]:
         out: list[dict[str, Any]] = []
-        for idx, row in enumerate(raw if isinstance(raw, list) else [], start=1):
+        raw_rows = raw[:_MAX_CIRCLE_ENTRIES] if isinstance(raw, list) else []
+        for idx, row in enumerate(raw_rows, start=1):
             if not isinstance(row, dict):
                 continue
-            try:
-                cid = int(row.get(id_key) or 0)
-            except (TypeError, ValueError):
-                cid = 0
+            cid = coerce_int(row.get(id_key), 0)
             if not cid:
                 continue
             item = lookup.get(cid)
@@ -726,12 +846,17 @@ def build_arena_deck_trend_context(
                 "rank": idx,
                 "id": cid,
                 "display_id": getattr(item, "display_id", cid) if item else cid,
-                "title": getattr(item, "title", "") or f"#{cid}",
-                "sub": (
-                    getattr(item, "name", "")
-                    if is_support
-                    else getattr(item, "character_name", "")
-                ) or "",
+                "title": _bounded_scalar_text(
+                    getattr(item, "title", "") or f"#{cid}", _MAX_FIELD_TEXT
+                ),
+                "sub": _bounded_scalar_text(
+                    (
+                        getattr(item, "name", "")
+                        if is_support
+                        else getattr(item, "character_name", "")
+                    ) or "",
+                    _MAX_FIELD_TEXT,
+                ),
                 "card": item,
                 "is_support": is_support,
             })
@@ -768,12 +893,40 @@ def _extract_reward_amount(reward_text: str) -> tuple[int, int]:
     text = str(reward_text or "").strip()
     if not text:
         return 0, 0
-    m = re.search(r"(?:星石|水晶|Star|Gem|스타|×|\*)\s*[×x*]?\s*(\d+)", text, re.IGNORECASE)
+    lower = text.lower()
+    star_tokens = ("星石", "星钻", "星鑽", "水晶", "star", "gem", "스타", "无偿", "免費")
+    has_stars = any(token in lower for token in star_tokens)
+    m = re.search(
+        r"(?:星石|星钻|星鑽|水晶|Star|Gem|스타)\s*[×x*]?\s*(\d+)",
+        text,
+        re.IGNORECASE,
+    )
     if not m:
-        m = re.search(r"(\d+)\s*(?:星石|水晶|Star)", text, re.IGNORECASE)
-    if any(kw in text.lower() for kw in ("星石", "水晶", "star", "gem", "无偿", "免費")) and m:
-        return int(m.group(1)), 0
+        m = re.search(
+            r"(\d+)\s*(?:星石|星钻|星鑽|水晶|Star|Gem|스타)",
+            text,
+            re.IGNORECASE,
+        )
+    if not m:
+        m = re.search(r"[×x*]\s*(\d+)", text, re.IGNORECASE)
+    if has_stars and m:
+        stars = parse_digits(m.group(1), max_digits=12)
+        return (stars, 0) if stars is not None else (0, 0)
     return 0, 1
+
+
+def _song_released(song: Any, now: datetime) -> bool:
+    start = getattr(song, "start_dt", None)
+    if start is None or not hasattr(start, "tzinfo"):
+        return True
+    if start.tzinfo is None:
+        try:
+            start = start.replace(
+                tzinfo=ZoneInfo(str(getattr(song, "timezone", "") or "UTC"))
+            )
+        except Exception:
+            start = start.replace(tzinfo=timezone.utc)
+    return start <= now
 
 
 def build_reward_mining_context(
@@ -797,14 +950,17 @@ def build_reward_mining_context(
     song_rows: list[dict[str, Any]] = []
 
     want_diff = diff_filter.strip().lower()
+    now = datetime.now(timezone.utc)
     for song in songs:
+        if not _song_released(song, now):
+            continue
         song_stars = 0
         song_tiers = 0
         pending_labels: list[str] = []
-        hi_score = int(high_scores.get(song.id) or 0)
+        hi_score = coerce_int(high_scores.get(song.id), 0)
 
         for sr in getattr(song, "score_ranks", ()) or ():
-            req = int(getattr(sr, "required", 0) or 0)
+            req = coerce_int(getattr(sr, "required", 0), 0)
             if req > 0 and hi_score < req:
                 remaining_score_tiers += 1
                 song_tiers += 1
@@ -817,7 +973,7 @@ def build_reward_mining_context(
             if want_diff and diff.key != want_diff:
                 continue
             total_charts += 1
-            st = int(progress.get((song.id, diff.key), 0) or 0)
+            st = coerce_int(progress.get((song.id, diff.key), 0), 0)
             if st < 1:
                 unclear_charts += 1
             if st < 2:
@@ -873,10 +1029,18 @@ def build_song_efficiency_context(
     sort_by: str = "efficiency",
     filter_label: str = "",
 ) -> dict[str, Any]:
-    songs_by_id = {int(s.id): s for s in (getattr(dataset, "songs", []) or [])}
+    songs_by_id = {coerce_int(s.id, 0): s for s in (getattr(dataset, "songs", []) or [])}
     enriched: list[dict[str, Any]] = []
     for idx, row in enumerate(ranked_rows, start=1):
-        song = songs_by_id.get(row["music_id"])
+        song = songs_by_id.get(coerce_int(row.get("music_id"), 0))
+        non_skill = coerce_float(row.get("non_skill"), 0.0)
+        skill_weight = coerce_float(row.get("skill_weight"), 0.0)
+        total_weight = non_skill + skill_weight
+        skill_pct = (
+            round(skill_weight / total_weight * 100.0, 1)
+            if non_skill > 0 and total_weight > 0
+            else round(skill_weight * 100.0, 1)
+        )
         enriched.append({
             **row,
             "rank": idx,
@@ -884,7 +1048,7 @@ def build_song_efficiency_context(
             "jacket": getattr(song, "jacket_url", "") if song else "",
             "jacket_fallback": getattr(song, "jacket_fallback", "") if song else "",
             "band_name": getattr(song, "band_name", "") if song else "",
-            "skill_pct": round(row["skill_weight"] * 100.0, 1),
+            "skill_pct": skill_pct,
         })
     mode_labels = {"free": "自由 Live", "battle": "激奏 Live"}
     sort_labels = {"efficiency": "单位时间效率", "score": "单局期望得分", "pt": "活动 PT", "short": "最短时长"}

@@ -291,6 +291,47 @@ def test_disabled_event_ranking_explains_and_guides() -> None:
     assert res_ch and "挑战榜 8" in res_ch[0][1]
 
 
+def test_disabled_event_explicit_id_loads_metadata_for_explanation() -> None:
+    from datetime import datetime, timedelta, timezone
+
+    plugin = plugin_main.BdonPlugin(None, {"auto_sync": False})
+    now = datetime.now(timezone.utc)
+    fake_event = types.SimpleNamespace(
+        id=8,
+        name="普通第八期",
+        event_type=2,
+        type_label="常规活动",
+        start_at="2026/12/09 12:00:00",
+        end_at="2026/12/18 14:59:59",
+        start_dt=now - timedelta(days=2),
+        end_dt=now + timedelta(days=2),
+        banner_url="",
+        banner_fallback="",
+        timezone="Asia/Taipei",
+        ranking_score=False,
+        challenge_songs=[],
+    )
+
+    class _Manager:
+        async def get_dataset(self, region, script):
+            return types.SimpleNamespace(events=[fake_event], items_for=lambda k: [fake_event])
+
+    class _EmptyCloud:
+        async def ranking_line(self, region, event_id, ranks):
+            return {"tiers": [{"rank": 1, "missing": True}]}
+
+        async def event_ranking(self, region, event_id, ranks):
+            return {}
+
+    plugin.manager = _Manager()  # type: ignore[assignment]
+    plugin.renderer = _FailingRenderer()  # type: ignore[assignment]
+    plugin._get_cloud_client = lambda: _EmptyCloud()  # type: ignore[assignment]
+
+    res = asyncio.run(_collect(plugin._handle_cloud_query(_FakeEvent(), "tw", "", "ranking", "8")))
+    assert res and res[0][0] == "plain"
+    assert "未开放" in res[0][1] and "活动 #8" in res[0][1]
+
+
 def test_auto_ranking_calendar_sync_runs_when_changed() -> None:
     from datetime import datetime, timezone
 

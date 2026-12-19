@@ -430,7 +430,8 @@ def test_end_to_end_binding_flow_with_qq_buttons_and_fallbacks(tmp_path: Path, m
         assert out == []
         assert len(sent_rich_calls) == 1
         md = sent_rich_calls[0]["markdown"]["markdown"]["content"]
-        assert "配对服务暂不可用" in md and "查资料" in md
+        assert "未启用" in md and "查资料" in md
+        assert "配对服务暂不可用" not in md
         assert "bdon.moe/account" not in md
         kb_rows = sent_rich_calls[0]["keyboard"]["keyboard"]["content"]["rows"]
         assert kb_rows[0]["buttons"][0]["action"]["data"] == "/绑定 MoeNotes"
@@ -440,7 +441,8 @@ def test_end_to_end_binding_flow_with_qq_buttons_and_fallbacks(tmp_path: Path, m
         ev_ob_bind = _FakeQQEvent("绑定", platform_name="aiocqhttp", private=True)
         out_ob = await _collect(plugin.on_bdon_message(ev_ob_bind))
         assert len(out_ob) == 1 and out_ob[0][0] == "plain"
-        assert "暂不可用" in out_ob[0][1] and "查资料" in out_ob[0][1]
+        assert "未启用" in out_ob[0][1] and "查资料" in out_ob[0][1]
+        assert "配对服务暂不可用" not in out_ob[0][1]
         assert "bdon.moe/account" not in out_ob[0][1]
 
         # 3. Unbound "查资料" on QQ Official sends button prompt (no ID-bind button).
@@ -551,9 +553,10 @@ def test_cloud_binding_save_states_unbind_chooser_and_import_followups(
         def __init__(self):
             self.default_region = ""
             self.bindings = [
-                {"id": 11, "region": "tw", "profileId": "21111111111", "displayName": "Alpha", "slotOrder": 1, "isPrimary": True},
-                {"id": 12, "region": "tw", "profileId": "22222222222", "displayName": "Beta", "slotOrder": 2, "isPrimary": False},
-                {"id": 13, "region": "jp", "profileId": "21111111111", "displayName": "Gamma", "slotOrder": 1, "isPrimary": True},
+                    {"id": 11, "region": "tw", "profileId": "21111111111", "displayName": "Alpha", "slotOrder": 1, "isPrimary": True, "generation": 1},
+                    {"id": 12, "region": "tw", "profileId": "22222222222", "displayName": "Beta", "slotOrder": 2, "isPrimary": False, "generation": 1},
+                    {"id": 13, "region": "jp", "profileId": "21111111111", "displayName": "Gamma", "slotOrder": 1, "isPrimary": True, "generation": 1},
+
             ]
             self.snapshots = {11: 0, 12: 2, 13: 0}
             self.unauthorized = {13}
@@ -755,11 +758,22 @@ def test_binding_prompt_builders_save_states_unbind_and_auto_import() -> None:
     assert not any(data.startswith("/导入存档") for data in status_data)
     assert "https://bdon.moe/account?invite=app_demo" not in status_data
 
-    unbind = binding_ui.build_unbind_prompt(rows, default_region="tw")
+    unbind = binding_ui.build_unbind_prompt(
+        rows,
+        default_region="tw",
+        button_commands={
+            1: "/解绑存档 __select_a",
+            2: "/解绑存档 __select_b",
+            3: "/jp 解绑存档 __select_c",
+            0: "/解绑存档 __select_all",
+        },
+    )
     assert "请选择要解绑的账号槽位" in unbind.plain_text
+    assert [btn.label for btn in unbind.buttons] == [
+        "选择繁中 u1", "选择繁中 u2", "选择日服 u1", "解绑全部"
+    ]
     unbind_data = [btn.data for btn in unbind.buttons]
-    assert "/解绑存档 u1" in unbind_data and "/解绑存档 u2" in unbind_data
-    assert "/jp 解绑存档 u1" in unbind_data
+    assert all("__select_" in data for data in unbind_data)
 
     success = binding_ui.build_bind_success_prompt(
         region="tw",
@@ -774,3 +788,200 @@ def test_binding_prompt_builders_save_states_unbind_and_auto_import() -> None:
     success_data = [btn.data for btn in success.buttons]
     assert "/查歌曲进度 u2" in success_data and "/组卡 u2" in success_data
     assert not any(data.startswith("/导入存档") for data in success_data)
+
+
+class _FakeUnbindCloud:
+    configured = True
+
+    def __init__(self) -> None:
+        self.default_region = "tw"
+        self.bindings = [
+            {
+                "id": 11, "region": "tw", "profileId": "21111111111",
+                "displayName": "Alpha", "slotOrder": 1, "isPrimary": True,
+                "generation": 3,
+            },
+            {
+                "id": 12, "region": "tw", "profileId": "22222222222",
+                "displayName": "Beta", "slotOrder": 2, "isPrimary": False,
+                "generation": 7,
+            },
+            {
+                "id": 13, "region": "jp", "profileId": "21111111111",
+                "displayName": "Gamma", "slotOrder": 1, "isPrimary": True,
+                "generation": 2,
+            },
+        ]
+        self.deleted: list[tuple[int, str]] = []
+
+    async def close(self):
+        return None
+
+    async def list_bindings_with_preferences(self, _platform, _sender, *, region=None, **_kwargs):
+        rows = [dict(row) for row in self.bindings if region is None or row["region"] == region]
+        return rows, self.default_region
+
+    async def delete_binding(self, binding_id: int, *, actor=None, region=None):
+        self.deleted.append((binding_id, region or ""))
+        self.bindings = [row for row in self.bindings if row["id"] != binding_id]
+        return {"deleted": True}
+
+
+def _unbind_event(text: str, *, sender: str = "10001", origin: str = "qq-bot-1:FriendMessage:10001"):
+    event = _FakeQQEvent(
+        text,
+        platform_name="qq_official",
+        platform_id="qq-bot-1",
+        self_id="bot-appid-1",
+        sender=sender,
+        private=True,
+    )
+    event.unified_msg_origin = origin
+    return event
+
+
+def _unbind_test_plugin(tmp_path: Path):
+    plugin = plugin_main.BdonPlugin(
+        None,
+        {"cloud_base": "http://127.0.0.1:8081", "cloud_api_key": "test-key", "qq_official_buttons": True},
+    )
+    plugin.data_dir = tmp_path
+    cloud = _FakeUnbindCloud()
+    plugin._cloud_client = cloud
+    plugin._cloud_client_key = ("http://127.0.0.1:8081", "test-key")
+    prompts: list[qq_buttons.RichPrompt] = []
+
+    async def capture(_context, _event, prompt):
+        prompts.append(prompt)
+        return True
+
+    plugin._qq_buttons.send = capture
+    return plugin, cloud, prompts
+
+
+def _click_data(prompt: qq_buttons.RichPrompt, text: str) -> str:
+    return next(button.data for button in prompt.buttons if text in button.label)
+
+
+def test_unbind_button_confirms_captured_binding_after_slot_order_changes(tmp_path: Path) -> None:
+    plugin, cloud, prompts = _unbind_test_plugin(tmp_path)
+
+    async def scenario():
+        await _collect(plugin.on_bdon_message(_unbind_event("解绑存档")))
+        chooser = prompts[-1]
+        select_command = _click_data(chooser, "u2")
+        assert "__bdon_unbind_select__" in select_command
+
+        await _collect(plugin.on_bdon_message(_unbind_event(select_command)))
+        assert cloud.deleted == []
+        confirmation = prompts[-1]
+        assert "Beta" in confirmation.plain_text
+        assert "繁中服（tw）" in confirmation.plain_text
+        assert "存档快照" in confirmation.plain_text
+        assert "组卡任务历史" in confirmation.plain_text
+        confirm_command = _click_data(confirmation, "确认解绑")
+
+        # The earlier slot disappears while the confirmation is pending. The
+        # selected binding moves from u2 to u1, but its immutable ID is unchanged.
+        cloud.bindings = [row for row in cloud.bindings if row["id"] != 11]
+        cloud.bindings[0]["slotOrder"] = 1
+        await _collect(plugin.on_bdon_message(_unbind_event(confirm_command)))
+        assert cloud.deleted == [(12, "tw")]
+
+        # Replaying a consumed confirm button cannot delete whatever now occupies u1.
+        await _collect(plugin.on_bdon_message(_unbind_event(confirm_command)))
+        assert cloud.deleted == [(12, "tw")]
+        await plugin.terminate()
+
+    _run(scenario())
+
+
+def test_ambiguous_region_button_confirms_before_deleting(tmp_path: Path) -> None:
+    plugin, cloud, prompts = _unbind_test_plugin(tmp_path)
+
+    async def scenario():
+        await _collect(plugin.on_bdon_message(_unbind_event("解绑存档 21111111111")))
+        ambiguous = prompts[-1]
+        jp_command = _click_data(ambiguous, "解绑日服")
+        await _collect(plugin.on_bdon_message(_unbind_event(jp_command)))
+        assert cloud.deleted == []
+        confirmation = prompts[-1]
+        assert "日服（jp）" in confirmation.plain_text
+        assert "21111111111" in confirmation.plain_text
+        await _collect(
+            plugin.on_bdon_message(_unbind_event(_click_data(confirmation, "确认解绑")))
+        )
+        assert cloud.deleted == [(13, "jp")]
+        await plugin.terminate()
+
+    _run(scenario())
+
+
+def test_unbind_confirmation_cancel_wrong_context_and_stale_generation_are_safe(tmp_path: Path) -> None:
+    plugin, cloud, prompts = _unbind_test_plugin(tmp_path)
+
+    async def scenario():
+        await _collect(plugin.on_bdon_message(_unbind_event("解绑存档")))
+        select_command = _click_data(prompts[-1], "u2")
+        await _collect(plugin.on_bdon_message(_unbind_event(select_command)))
+        confirmation = prompts[-1]
+        confirm_command = _click_data(confirmation, "确认解绑")
+        cancel_command = _click_data(confirmation, "取消")
+
+        # Another actor and another private session cannot consume or use the token.
+        await _collect(plugin.on_bdon_message(_unbind_event(confirm_command, sender="20002")))
+        await _collect(
+            plugin.on_bdon_message(
+                _unbind_event(confirm_command, origin="other-bot:FriendMessage:10001")
+            )
+        )
+        assert cloud.deleted == []
+
+        await _collect(plugin.on_bdon_message(_unbind_event(cancel_command)))
+        assert cloud.deleted == []
+        await _collect(plugin.on_bdon_message(_unbind_event(confirm_command)))
+        assert cloud.deleted == []
+
+        # A fresh button action still checks the captured generation before delete.
+        await _collect(plugin.on_bdon_message(_unbind_event("解绑存档")))
+        select_command = _click_data(prompts[-1], "u2")
+        await _collect(plugin.on_bdon_message(_unbind_event(select_command)))
+        confirm_command = _click_data(prompts[-1], "确认解绑")
+        next(row for row in cloud.bindings if row["id"] == 12)["generation"] = 8
+        await _collect(plugin.on_bdon_message(_unbind_event(confirm_command)))
+        assert cloud.deleted == []
+        await plugin.terminate()
+
+    _run(scenario())
+
+
+@pytest.mark.parametrize("invalidate", ["expired", "cloud_replaced", "target_missing"])
+def test_unbind_confirmation_rejects_expiry_cloud_change_or_missing_target(
+    tmp_path: Path, invalidate: str
+) -> None:
+    plugin, cloud, prompts = _unbind_test_plugin(tmp_path)
+    now = [10.0]
+    states = getattr(plugin, "_unbind_button_states", None)
+    if states is not None:
+        states._clock = lambda: now[0]
+
+    async def scenario():
+        await _collect(plugin.on_bdon_message(_unbind_event("解绑存档")))
+        select_command = _click_data(prompts[-1], "u2")
+        await _collect(plugin.on_bdon_message(_unbind_event(select_command)))
+        confirm_command = _click_data(prompts[-1], "确认解绑")
+
+        if invalidate == "expired":
+            states = plugin._unbind_button_states
+            assert 0 < states.ttl <= 120 and states.maxsize <= 512
+            now[0] += states.ttl + 1
+        elif invalidate == "cloud_replaced":
+            plugin._cloud_client = _FakeUnbindCloud()
+        else:
+            cloud.bindings = [row for row in cloud.bindings if row["id"] != 12]
+
+        await _collect(plugin.on_bdon_message(_unbind_event(confirm_command)))
+        assert cloud.deleted == []
+        await plugin.terminate()
+
+    _run(scenario())

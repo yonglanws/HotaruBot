@@ -194,12 +194,13 @@
   <div class="episode-card">
     <div class="episode-thumb">{% if ep.banner_url %}{{ img(ep.banner_url, ep.banner_fallback, ep.title, '') }}{% endif %}</div>
     <div class="episode-main">
-      <div class="episode-title">第 {{ ep.episode_number }} 话 · {{ ep.title }}</div>
-      <div class="episode-sub">{% if ep.event_point %}解锁 {{ ep.event_point | num }} pt{% else %}直接解锁{% endif %}</div>
+      <div class="episode-title">{% if ep.kind == 'another' %}Another {% elif ep.kind == 'extra' %}Extra {% endif %}第 {{ ep.episode_number }} 话 · {{ ep.title }}</div>
+      <div class="episode-sub">{% if ep.event_point %}解锁 {{ ep.event_point | num }} pt{% else %}直接解锁{% endif %}{% if ep.adv_id %} · #{{ ep.adv_id }}{% endif %}</div>
     </div>
   </div>
   {% endfor %}
 </div>
+<div class="reward-note">发送「{{ region_prefix }}剧情总结 {{ event.id }}」查看 AI 剧情总结（含剧透）{% if event.story_episodes[0].adv_id %}；单话可发送「{{ region_prefix }}剧情总结 #{{ event.story_episodes[0].adv_id }}」{% endif %}。</div>
 {% endif %}
 
 {% if event.missions %}

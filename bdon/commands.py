@@ -184,6 +184,54 @@ COMMAND_SPECS: tuple[CommandSpec, ...] = (
         ),
         icon="★",
     ),
+    CommandSpec(
+        id="story_summary",
+        kind="story_summary",
+        primary="剧情总结",
+        aliases=(
+            "劇情總結",
+            "AI剧情总结",
+            "活动剧情",
+            "活動劇情",
+            "活动故事",
+            "活動故事",
+            "活动总结",
+            "活動總結",
+            "主线剧情",
+            "主線劇情",
+            "主线总结",
+            "主線總結",
+            "主线故事",
+            "主線故事",
+            "story-summary",
+            "event-story",
+            "main-story",
+            "mainstory",
+        ),
+        category="资料查询",
+        label="剧情总结",
+        usage="{prefix}剧情总结 [活动ID | 当期/上期/下期 | 活动关键词 | 主线 [章节] | #ADV] [刷新]",
+        description="AI 总结活动剧情、主线章节或单话 ADV；默认当期活动，加「刷新」重新生成。",
+        examples=(
+            "{prefix}剧情总结",
+            "{prefix}剧情总结 上期",
+            "{prefix}剧情总结 主线 1",
+            "{prefix}主线剧情 1 刷新",
+            "{prefix}剧情总结 #10998",
+        ),
+        help_body=(
+            "【剧情总结】AI 剧情总结\n"
+            "用法：{prefix}剧情总结 [活动ID | 当期/上期/下期 | 活动关键词 | 主线 [章节] | #ADV] [刷新]\n"
+            "· 不填参数：总结当期活动全部剧情；也可写活动 ID、关键词或 当期/上期/下期\n"
+            "· 写「主线」：列出主线章节；「主线 1」「第1章」「主线 迷途之星」总结指定章节\n"
+            "· 写 #ADV（如 #10998）：总结单话剧情\n"
+            "加「刷新」重新生成并更新缓存（AI 生成含剧透，仅供参考）。\n"
+            "例：{prefix}剧情总结\n"
+            "例：{prefix}剧情总结 主线 1\n"
+            "例：{prefix}主线剧情 1 刷新"
+        ),
+        icon="◉",
+    ),
     # -- 原图与谱面 ------------------------------------------------------------
     CommandSpec(
         id="jacket",
@@ -1460,11 +1508,19 @@ def parse_command(
     is_help = bool(help_checker(raw_args)) if help_checker is not None else False
     if not is_help and spec.supports_multi_account:
         slot, stripped_args = extract_account_slot(raw_args)
+        if help_checker is not None and help_checker(stripped_args):
+            is_help = True
     else:
         slot, stripped_args = None, raw_args
 
+    if spec.kind == "card_box" and raw_command == "未持有" and not is_help:
+        stripped_args = "未持有" + (f" {stripped_args}" if stripped_args else "")
+
     if spec.kind == "deck":
-        shortcut, separator, remainder = stripped_args.partition(" ")
+        # Full-width spaces are common with CJK IMEs and must separate the
+        # shortcut just like an ASCII space before the command is dispatched.
+        normalized_args = unicodedata.normalize("NFKC", stripped_args).strip()
+        shortcut, separator, remainder = normalized_args.partition(" ")
         shortcut = unicodedata.normalize("NFKC", shortcut).strip().lower()
         target = {
             "结果": "组卡结果", "結果": "组卡结果",

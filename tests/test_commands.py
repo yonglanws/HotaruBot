@@ -87,6 +87,7 @@ class _FakeEvent:
         self.text = text
         self.admin = admin
         self.stopped = False
+        self.sent = []
 
     def get_message_str(self) -> str:
         return self.text
@@ -96,6 +97,9 @@ class _FakeEvent:
 
     def is_admin(self) -> bool:
         return self.admin
+
+    async def send(self, message) -> None:
+        self.sent.append(message)
 
     def plain_result(self, text: str):
         return ("plain", text)
@@ -628,6 +632,7 @@ def test_sync_lifecycle_gating_and_chart_cache_clear(tmp_path) -> None:
         res = await _collect(p_on._handle_sync(ev))
         assert calls[-1] == (True, True)
         assert not chart_file.exists()
+        assert ev.sent and "开始同步" in ev.sent[0][1]
         assert "同步完成" in res[-1][1]
 
     asyncio.run(run())
@@ -1211,3 +1216,125 @@ def test_account_slot_preparse_pipeline() -> None:
 
     parsed_help = commands_mod.parse_command("默认区服 help", help_checker=help_mod.is_help_arg)
     assert parsed_help is not None and parsed_help.is_help and parsed_help.kind == "default_region"
+
+
+@pytest.mark.parametrize(
+    "text, expected_region, expected_args, expected_raw_args, expected_slot, expected_mode, expected_support, expected_ids",
+    [
+        ("未持有", "", "未持有", "", None, "missing", False, [102]),
+        ("未持有 4星", "", "未持有 4星", "4星", None, "missing", False, [102]),
+        ("jp 未持有 4星", "jp", "未持有 4星", "4星", None, "missing", False, [102]),
+        ("未持有 u2 4星", "", "未持有 4星", "u2 4星", 2, "missing", False, [102]),
+        ("未持有 支援卡", "", "未持有 支援卡", "支援卡", None, "missing", True, [102, 101]),
+        ("查箱 支援卡", "", "支援卡", "支援卡", None, "owned", True, []),
+        ("查箱 未持有", "", "未持有", "未持有", None, "missing", False, [102]),
+        ("查箱 已持有", "", "已持有", "已持有", None, "owned", False, [101]),
+        ("查箱 全部", "", "全部", "全部", None, "all", False, [102, 101]),
+    ],
+)
+def test_card_box_parser_to_builder_preserves_filter_semantics(
+    text: str,
+    expected_region: str,
+    expected_args: str,
+    expected_raw_args: str,
+    expected_slot: int | None,
+    expected_mode: str,
+    expected_support: bool,
+    expected_ids: list[int],
+) -> None:
+    commands_mod = importlib.import_module("astrbot_plugin_bdon.bdon.commands")
+    catalog_pages = importlib.import_module("astrbot_plugin_bdon.bdon.catalog_pages")
+    help_mod = importlib.import_module("astrbot_plugin_bdon.bdon.help")
+
+    owned_card = types.SimpleNamespace(
+        id=101,
+        display_id=101,
+        rarity=4,
+        type_label="力量",
+        search_text="",
+        title="已持有测试卡",
+        character_name="测试角色一",
+        band_name="测试乐队",
+        total_power=100,
+    )
+    missing_card = types.SimpleNamespace(
+        id=102,
+        display_id=102,
+        rarity=4,
+        type_label="力量",
+        search_text="",
+        title="未持有测试卡",
+        character_name="测试角色二",
+        band_name="测试乐队",
+        total_power=90,
+    )
+    dataset = types.SimpleNamespace(
+        cards=[owned_card, missing_card],
+        supports=[owned_card, missing_card],
+    )
+    summary = types.SimpleNamespace(
+        member_cards=[types.SimpleNamespace(card_id=101)],
+        support_cards=[],
+    )
+
+    parsed = commands_mod.parse_command(text, help_checker=help_mod.is_help_arg)
+    assert parsed is not None
+
+    box = catalog_pages.build_card_box_context(dataset, summary, parsed.args)
+    assert box["mode"] == expected_mode
+    assert box["is_support"] is expected_support
+    assert box["query"] == expected_args
+    assert [item["card"].id for item in box["items"]] == expected_ids
+
+    assert parsed.kind == "card_box"
+    assert parsed.region_prefix == expected_region
+    assert parsed.args == expected_args
+    assert parsed.raw_args == expected_raw_args
+    assert parsed.account_slot == expected_slot
+    assert not parsed.is_help
+
+
+def test_card_box_standalone_missing_alias_does_not_rewrite_help_arguments() -> None:
+    commands_mod = importlib.import_module("astrbot_plugin_bdon.bdon.commands")
+    help_mod = importlib.import_module("astrbot_plugin_bdon.bdon.help")
+
+    parsed = commands_mod.parse_command("未持有 help", help_checker=help_mod.is_help_arg)
+    assert parsed is not None
+    assert parsed.kind == "card_box"
+    assert parsed.args == "help"
+    assert parsed.raw_args == "help"
+    assert parsed.account_slot is None
+    assert parsed.is_help
+
+
+def test_account_slot_with_help_is_recognized_as_help() -> None:
+    commands_mod = importlib.import_module("astrbot_plugin_bdon.bdon.commands")
+    help_mod = importlib.import_module("astrbot_plugin_bdon.bdon.help")
+
+    for text in ("查资料 u1 help", "查资料 help u1", "查箱 u1 help", "未持有 help u1"):
+        parsed = commands_mod.parse_command(text, help_checker=help_mod.is_help_arg)
+        assert parsed is not None, text
+        assert parsed.is_help, (text, parsed)
+        assert parsed.args == "help", (text, parsed)
+
+
+def test_deck_shortcuts_accept_fullwidth_spaces() -> None:
+    commands_mod = importlib.import_module("astrbot_plugin_bdon.bdon.commands")
+
+    cases = {
+        "组卡　歌曲　迷星叫": ("deck_songs", "迷星叫"),
+        "组卡　结果　job-1": ("deck_result", "job-1"),
+        "组卡　说明": ("deck_guide", ""),
+        "组卡　活动": ("deck_events", ""),
+    }
+    for raw, (expected_kind, expected_args) in cases.items():
+        parsed = commands_mod.parse_command(raw)
+        assert parsed is not None, raw
+        assert parsed.raw_command == "组卡", raw
+        assert parsed.spec.kind == expected_kind, (raw, parsed.spec.kind)
+        assert parsed.args == expected_args, (raw, parsed.args)
+
+    with_remainder = commands_mod.parse_command("组卡　活动　7")
+    assert with_remainder is not None
+    assert with_remainder.spec.kind == "deck"
+    assert "7" in with_remainder.args

@@ -196,6 +196,21 @@ def test_expired_latest_result_has_an_actionable_message(monkeypatch, tmp_path):
     assert "过期" in reply[1] and "重新组卡" in reply[1]
 
 
+def test_proof_required_from_deck_lookup_is_not_reported_as_pairing(monkeypatch, tmp_path):
+    cloud = _DeckCloud()
+    plugin = _plugin(monkeypatch, tmp_path, cloud)
+    _run(plugin, "组卡 迷星叫")
+
+    async def denied(*args, **kwargs):
+        raise plugin_main.CloudError("fixture", status=403, code="proof_required")
+
+    cloud.get_deck_job = denied
+    reply, = _run(plugin, "组卡结果")
+    assert "过期" in reply[1] and "配对" not in reply[1]
+    explicit, = _run(plugin, "组卡结果 task-1")
+    assert "没有找到" in explicit[1] and "配对" not in explicit[1]
+
+
 def test_deck_status_messages_hide_internal_job_details():
     for status in ("queued", "running", "unavailable", "failed"):
         text = deck_mod.deck_early_text({"id": "internal-job-id", "status": status, "error": "deck worker is unavailable"})
@@ -221,6 +236,28 @@ def test_recent_deck_store_bounds_and_reference_only_payload(tmp_path):
     payload = json.loads(store.path.read_text(encoding="utf-8"))
     assert len(payload["entries"]) == 2
     assert all(set(entry) == {"scope", "region", "job", "updated"} for entry in payload["entries"])
+
+
+def test_wait_rate_limit_keeps_job_for_watcher(monkeypatch, tmp_path):
+    cloud = _DeckCloud()
+    lookups = 0
+
+    async def limited(job_id, *, actor, region=None):
+        nonlocal lookups
+        lookups += 1
+        raise plugin_main.CloudError(
+            "rate", status=429, code="owner_verifier_rate_limited", retry_after=5
+        )
+
+    cloud.get_deck_job = limited
+    plugin = _plugin(monkeypatch, tmp_path, cloud)
+    plugin.config["deck_wait_seconds"] = 1
+    reply, = _run(plugin, "组卡 迷星叫")
+    assert reply[0] == "plain"
+    assert "正在组卡" in reply[1] and "自动发送结果" in reply[1]
+    assert lookups == 1
+    for task in list(plugin._deck_tasks.values()):
+        task.cancel()
 
 
 def test_transient_verifier_timeout_during_wait_keeps_job(monkeypatch, tmp_path):

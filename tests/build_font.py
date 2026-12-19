@@ -25,7 +25,10 @@ Usage (from the plugin directory):
 ``hk-tw-mo``) and writes ``noto-subset.<region>.b64.txt``, which
 ``PageRenderer.font_face_for`` prefers for pages of that region. ``--static-weight``
 instantiates a single weight (drops ``gvar``); it is smaller but makes 600-800
-headings synthetic, so the shipped default stays variable.
+headings synthetic, so the shipped default stays variable. The separate
+``noto-ai.b64.txt`` (story summary pages only) always adds the GB2312 common
+character set and defaults to static weight 400 so it fits the 2 MiB render
+request budget without fontTools on production hosts.
 
 The source is looked up in ``$NOTO_SANS_SC``, ``res/NotoSansSC-VF.ttf``, the
 Windows font directory, and the usual Linux font directories. Download it from
@@ -157,6 +160,30 @@ def collect_characters(regions: list[str] | None = None) -> set[str]:
     return characters
 
 
+def ai_common_characters() -> set[str]:
+    """Common Simplified Chinese characters not derivable from local fixtures.
+
+    Story summaries contain model-generated text. Their page uses a separate
+    ``noto-ai.b64.txt`` face that layers the full GB2312 character set over
+    the normal template/masterdata subset, so uncommon words such as 暧昧 /
+    踉跄 do not render as tofu while regular pages keep the compact subset.
+    """
+    characters: set[str] = set()
+    for first in range(0xA1, 0xF8):
+        for second in range(0xA1, 0xFF):
+            try:
+                character = bytes((first, second)).decode("gb2312")
+            except UnicodeDecodeError:
+                continue
+            if len(character) == 1:
+                characters.add(character)
+    return characters
+
+
+def collect_ai_characters() -> set[str]:
+    return collect_characters() | ai_common_characters()
+
+
 def find_source_font() -> Path | None:
     for candidate in SOURCE_CANDIDATES:
         if candidate is not None and candidate.is_file():
@@ -181,11 +208,15 @@ def build(
     out_dir: Path = DEFAULT_OUT_DIR,
     regions: list[str] | None = None,
     static_weight: int | None = None,
+    *,
+    characters: set[str] | None = None,
+    stem: str | None = None,
 ) -> tuple[int, int, Path]:
     from fontTools import subset
     from fontTools.subset import Options, Subsetter
 
-    characters = collect_characters(regions)
+    if characters is None:
+        characters = collect_characters(regions)
     text = "".join(sorted(characters))
 
     options = Options()
@@ -210,7 +241,10 @@ def build(
     # WOFF2 (Brotli) directly: it is ~2.3x smaller than the raw TTF subset.
     font.flavor = "woff2"
     out_dir.mkdir(parents=True, exist_ok=True)
-    output_font, output_b64 = _output_paths(out_dir, regions, static_weight)
+    if stem is not None:
+        output_font, output_b64 = out_dir / f"{stem}.woff2", out_dir / f"{stem}.b64.txt"
+    else:
+        output_font, output_b64 = _output_paths(out_dir, regions, static_weight)
     font.save(str(output_font))
 
     encoded = base64.b64encode(output_font.read_bytes()).decode("ascii")
@@ -255,6 +289,22 @@ def main() -> int:
     print(f"source: {source}")
     print(f"{glyphs} characters -> {output.name} ({output.stat().st_size:,} bytes)")
     print(f"base64 payload: {encoded:,} chars (~{encoded // 1024} KB per render)")
+    # The AI page uses a static 400 face so the full GB2312 common set stays
+    # under the 2 MiB render request budget; browsers synthesize heavier
+    # weights for the few heading elements while body text stays true.
+    ai_weight = args.static_weight if args.static_weight is not None else 400
+    ai_glyphs, ai_encoded, ai_output = build(
+        source,
+        out_dir=args.out_dir,
+        characters=collect_ai_characters(),
+        static_weight=ai_weight,
+        stem="noto-ai",
+    )
+    print(
+        f"{ai_glyphs} AI characters -> {ai_output.name} "
+        f"({ai_output.stat().st_size:,} bytes)"
+    )
+    print(f"AI base64 payload: {ai_encoded:,} chars (~{ai_encoded // 1024} KB per story summary render)")
     return 0
 
 

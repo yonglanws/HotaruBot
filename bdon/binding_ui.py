@@ -50,7 +50,7 @@ def format_binding_results(results: Any) -> str:
         return PAIR_UNCONFIRMED
     lines = ["MoeNotes 绑定结果"]
     outcomes = set()
-    for row in results:
+    for row in results[:20]:
         if not isinstance(row, dict):
             return PAIR_UNCONFIRMED
         region, profile, status = row.get("region"), row.get("profileId"), row.get("status")
@@ -88,6 +88,10 @@ def format_binding_results(results: Any) -> str:
         lines.append("请确认存档归属后重试。")
     if "profile_not_found" in outcomes:
         lines.append("请确认资料 ID 已公开；授权仍保留在 MoeNotes。")
+    if len(results) > 20:
+        lines.append(
+            f"…… 其余 {len(results) - 20} 条未显示（共 {len(results)} 条结果）。"
+        )
     return "\n".join(lines)
 
 # 绑定槽位的存档状态（仅私聊可探测）：对应 moebot-sekai 账号列表里的「已验证/未验证」标签。
@@ -179,24 +183,25 @@ def _format_binding_lines(
         reg_rows = grouped.get(reg)
         if not reg_rows:
             continue
-        for idx, row in enumerate(sort_region_bindings(reg_rows), start=1):
+        for idx, row in enumerate(sort_region_bindings(reg_rows[:20]), start=1):
             mark = " ★主号" if row.get("isPrimary") else ""
-            name = str(row.get("displayName") or "").strip()
+            name = str(row.get("displayName") or "").strip()[:32]
             name_part = f"（{name}）" if name else ""
             bid = row.get("id")
             state = _save_state_label(
                 save_states.get(bid) if isinstance(save_states, dict) and isinstance(bid, int) else None
             )
             time_text = (
-                str(save_times.get(bid) or "").strip()
+                str(save_times.get(bid) or "").strip()[:32]
                 if isinstance(save_times, dict) and isinstance(bid, int)
                 else ""
             )
             state_part = f" · {state}" if state else ""
             if time_text:
                 state_part = f"{state_part}（{time_text}）" if state_part else f" · {time_text}"
+            profile_text = str(row.get('profileId', '?') or '?')[:64]
             lines.append(
-                f"u{idx} [{REGIONS[reg].label}({reg})] {row.get('profileId', '?')}{name_part}{mark}{state_part}"
+                f"u{idx} [{REGIONS[reg].label}({reg})] {profile_text}{name_part}{mark}{state_part}"
             )
     return lines
 
@@ -601,8 +606,9 @@ def build_unbind_prompt(
     *,
     prefix: str = "",
     default_region: str = "",
+    button_commands: dict[int, str] | None = None,
 ) -> RichPrompt:
-    """无参数「解绑存档」且有多个槽位时，列出槽位与一键解绑按钮。"""
+    """无参数「解绑存档」且有多个槽位时，列出槽位与安全选择按钮。"""
     lines = _format_binding_lines(rows)
     grouped: dict[str, list[dict[str, Any]]] = {}
     for row in rows:
@@ -625,34 +631,120 @@ def build_unbind_prompt(
         reg_rows = sort_region_bindings(grouped.get(reg, ()))
         eprefix = region_cmd_prefix(reg, default_region=default_region)
         reg_short = REGIONS[reg].label[:2]
-        for idx, _row in enumerate(reg_rows, start=1):
+        for idx, row in enumerate(reg_rows, start=1):
+            bid = row.get("id")
+            data = (
+                button_commands.get(bid)
+                if isinstance(button_commands, dict) and isinstance(bid, int)
+                else None
+            )
+            if data:
+                buttons.append(
+                    QQButton(
+                        f"选择{reg_short} u{idx}",
+                        "command",
+                        data,
+                        enter=True,
+                        style=0,
+                        button_id=f"bdon_unbind_{reg}_{idx}",
+                    )
+                )
+            elif button_commands is None:
+                buttons.append(
+                    QQButton(
+                        f"解绑{reg_short} u{idx}",
+                        "command",
+                        f"/{eprefix}解绑存档 u{idx}",
+                        enter=True,
+                        style=0,
+                        button_id=f"bdon_unbind_{reg}_{idx}",
+                    )
+                )
+    if len(rows) > 1 or not buttons:
+        all_data = (
+            button_commands.get(0)
+            if isinstance(button_commands, dict)
+            else None
+        )
+        if all_data:
             buttons.append(
                 QQButton(
-                    f"解绑{reg_short} u{idx}",
+                    "解绑全部",
                     "command",
-                    f"/{eprefix}解绑存档 u{idx}",
+                    all_data,
                     enter=True,
                     style=0,
-                    button_id=f"bdon_unbind_{reg}_{idx}",
+                    button_id="bdon_unbind_all",
                 )
             )
-    if len(rows) > 1 or not buttons:
-        buttons.append(
-            QQButton(
-                "解绑全部",
-                "command",
-                f"/{ex_prefix}解绑存档 全部",
-                enter=False,
-                style=0,
-                button_id="bdon_unbind_all",
+        elif button_commands is None:
+            buttons.append(
+                QQButton(
+                    "解绑全部",
+                    "command",
+                    f"/{ex_prefix}解绑存档 全部",
+                    enter=False,
+                    style=0,
+                    button_id="bdon_unbind_all",
+                )
             )
-        )
     return RichPrompt(
         plain_text=plain,
         markdown_text=escape_markdown(plain),
         buttons=tuple(buttons),
         per_row=2,
     )
+
+def build_unbind_confirmation_prompt(
+    rows: dict[str, Any] | list[dict[str, Any]],
+    *,
+    confirm_data: str,
+    cancel_data: str,
+) -> RichPrompt:
+    """Explain the irreversible cloud deletion before exposing confirm/cancel."""
+    targets = [rows] if isinstance(rows, dict) else list(rows)
+    lines = ["请确认要解绑以下账号："]
+    for row in targets:
+        region = str(row.get("region") or "")
+        profile_id = str(row.get("profileId") or "")
+        display_id = (
+            profile_id
+            if region in REGIONS and validate_profile_id(region, profile_id) == profile_id
+            else "（资料 ID 已隐藏）"
+        )
+        slot = row.get("slotOrder")
+        slot_label = f" u{slot}" if type(slot) is int and slot > 0 else ""
+        display_name = " ".join(str(row.get("displayName") or "").split())[:48]
+        name_part = f"（{display_name}）" if display_name else ""
+        region_label = REGIONS[region].label if region in REGIONS else region
+        lines.append(f"{region_label}（{region}）{slot_label} · {display_id}{name_part}")
+    lines.append("确认后会删除该绑定对应的云端存档快照（如有）和组卡任务历史，且无法恢复。")
+    lines.append("此操作不会撤销 MoeNotes 平台授权。")
+    plain = "\n".join(lines)
+    return RichPrompt(
+        plain_text=plain,
+        markdown_text=escape_markdown(plain),
+        buttons=(
+            QQButton(
+                "确认解绑",
+                "command",
+                confirm_data,
+                enter=True,
+                style=1,
+                button_id="bdon_unbind_confirm",
+            ),
+            QQButton(
+                "取消",
+                "command",
+                cancel_data,
+                enter=True,
+                style=0,
+                button_id="bdon_unbind_cancel",
+            ),
+        ),
+        per_row=2,
+    )
+
 
 def build_unbound_action_prompt(
     message: str,

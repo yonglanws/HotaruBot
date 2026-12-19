@@ -1,7 +1,7 @@
 name: astrbot_plugin_bdon
 display_name: HotaruBot-Frontend
-desc: 邦多利 Our Notes 查歌 / 查曲绘 / 查谱面 / 查卡 / 查支援卡 / 查贴纸 / 查漫画 / 查活动 / 查卡池(转蛋) / 查图鉴 / 查资料(玩家资料卡) / 查歌曲进度 / 模拟抽卡 / 查榜(sk线) / 榜线历史 / 公告 / 查卡组 / 智能组卡(ournotes-deck，含挑战组卡 / 长草组卡) / 帮助，支持 card / scard 原图直发、每指令 help 与 ournotes-cloud 后端接入，支持繁中、日、韩、国际服。
-short_desc: Our Notes 全功能查询、玩家资料卡、榜线历史与 ournotes-deck 组卡
-version: v1.12.0
+desc: 邦多利 Our Notes 查歌 / 查曲绘 / 查谱面 / 查卡 / 查支援卡 / 查贴纸 / 查漫画 / 查活动 / 剧情总结(AI) / 查卡池(转蛋) / 查图鉴 / 查资料(玩家资料卡) / 查歌曲进度 / 模拟抽卡 / 查榜(sk线) / 榜线历史 / 公告 / 查卡组 / 智能组卡(ournotes-deck，含挑战组卡 / 长草组卡) / 帮助，支持 card / scard 原图直发、每指令 help 与 ournotes-cloud 后端接入，支持繁中、日、韩、国际服。
+short_desc: Our Notes 全功能查询、AI 剧情总结、玩家资料卡、榜线历史与 ournotes-deck 组卡
+version: v1.13.0
 author: 慵懒午睡
 astrbot_version: ">=4.5.0"

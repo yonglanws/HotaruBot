@@ -291,12 +291,13 @@ def test_page_renderer_escapes_generated_html_for_the_remote_jinja_pass(
     )
     source = tmp_path / "out.png"
     source.write_bytes(_screenshot_png())
-    title = "{{ missing }} {% if bad %} {# comment #} <b> &"
+    title = "{{ missing }} {% if bad %} {# comment #} {{{7*7}}} <b> &"
     received: list[str] = []
 
     async def remote(tmpl, data, return_url, options):
         assert not return_url
-        assert "&#123;{" in tmpl
+        assert "{{" not in tmpl and "{%" not in tmpl and "{#" not in tmpl
+        assert "&#123;&#123; missing" in tmpl
         # Parse and consume the escaped HTML, rather than stubbing the Jinja pass.
         received.append(
             Environment(undefined=StrictUndefined).from_string(tmpl).render(data)
@@ -308,6 +309,8 @@ def test_page_renderer_escapes_generated_html_for_the_remote_jinja_pass(
     assert asyncio.run(renderer.render("fixture.html", {"title": title})) == str(source)
     assert len(received) == 1
     assert received[0].startswith("<html><style>@font-face")
+    assert "49" not in received[0]
+    assert "{7*7}" in received[0] and "{{7*7}}" not in received[0]
     assert "<b>" not in received[0]
     assert f"<p>{title}</p>" in html_entities.unescape(received[0])
 
