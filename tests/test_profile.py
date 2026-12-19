@@ -765,7 +765,16 @@ def test_profile_template_renders() -> None:
     assert "Set1" not in html
     assert "羁绊2" in html
     assert "当前编队" in html
-    assert "PROFILE CARD" in html
+    assert "角色等级" in html
+    # Section headings are Chinese-only; decorative English kickers are gone.
+    assert "PROFILE CARD" not in html
+    assert "CHARACTER RANK" not in html
+    assert "SONG PROGRESS" not in html
+    assert ">BAND<" not in html
+    assert ">DECK<" not in html
+    assert ">RANK<" not in html
+    assert ">EXP<" not in html
+    assert ">等级<" in html and ">经验<" in html
     assert "共 9 页" in html
     assert "card-featured" in html
     assert html.count('class="card-mini"') == 4

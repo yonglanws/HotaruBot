@@ -83,7 +83,6 @@
   .panel{background:rgba(255,255,255,.92);border:1px solid rgba(215,218,222,.9);border-radius:12px;padding:6px 11px;box-shadow:0 1px 2px rgba(20,26,38,.04);min-width:0}
   .right.has-note .panel{padding:5px 11px}
   .panel-head{display:flex;align-items:center;gap:8px;margin-bottom:4px;min-width:0}
-  .panel-head .kicker{font-size:11.5px;font-weight:700;letter-spacing:.10em;color:var(--primary)}
   .panel-head h2{margin:0;font-size:15.5px;font-weight:800}
   .panel-head .spacer{flex:1}
   .panel-head .head-stats{font-size:12px;color:var(--muted);font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
@@ -210,13 +209,13 @@
     </div>
 
     <div class="level-row">
-      <div class="level-badge"><span class="k">RANK</span><span class="v">{{ level or '—' }}</span></div>
-      <div class="exp"><span class="k">EXP</span><b>{{ player.rank_exp | num }}</b></div>
+      <div class="level-badge"><span class="k">等级</span><span class="v">{{ level or '—' }}</span></div>
+      <div class="exp"><span class="k">经验</span><b>{{ player.rank_exp | num }}</b></div>
     </div>
 
     <div class="deck-wrap">
       {% if deck and deck.slots %}
-      <div class="deck-head"><span class="k">DECK</span><span class="t">当前编队</span>{% if deck.name or deck.total_power %}<span class="meta">{{ deck.name or '' }}{% if deck.name and deck.total_power %} · {% endif %}{% if deck.total_power %}{{ deck.total_power | num }}{% endif %}</span>{% endif %}</div>
+      <div class="deck-head"><span class="t">当前编队</span>{% if deck.name or deck.total_power %}<span class="meta">{{ deck.name or '' }}{% if deck.name and deck.total_power %} · {% endif %}{% if deck.total_power %}{{ deck.total_power | num }}{% endif %}</span>{% endif %}</div>
       <div class="deck">
         {% for slot in deck.slots %}
         {% set m_view = slot.member if slot.member is defined else none %}
@@ -260,7 +259,7 @@
         {% endfor %}
       </div>
       {% else %}
-      <div class="deck-head"><span class="k">DECK</span><span class="t">当前编队</span></div>
+      <div class="deck-head"><span class="t">当前编队</span></div>
       <div class="deck-empty">暂无编队数据</div>
       {% endif %}
     </div>
@@ -272,7 +271,6 @@
     {% set extra_cards = shown_cards[1:] %}
     <div class="cards-wrap">
       <div class="cards-head">
-        <span class="k">PROFILE CARD</span>
         <span class="t">名片</span>
         {% if total_card_pages > 1 %}<span class="meta">共 {{ total_card_pages }} 页</span>{% endif %}
       </div>
@@ -328,7 +326,6 @@
 
     <div class="panel">
       <div class="panel-head">
-        <span class="kicker">BAND</span>
         <h2>乐队评级</h2>
         {% if band_rows|length > 5 %}
         <span class="spacer"></span>
@@ -367,8 +364,7 @@
 
     <div class="panel">
       <div class="panel-head">
-        <span class="kicker">CHARACTER RANK</span>
-        <h2>角色 Rank</h2>
+        <h2>角色等级</h2>
         <span class="spacer"></span>
         {% if not has_save %}<span class="head-stats muted">{{ save_note or '绑定存档后显示' }}</span>{% endif %}
       </div>
@@ -393,7 +389,6 @@
 
     <div class="panel">
       <div class="panel-head">
-        <span class="kicker">SONG PROGRESS</span>
         <h2>歌曲达成</h2>
         <span class="spacer"></span>
         {% if not has_save %}<span class="head-stats muted">{{ save_note or '绑定存档后显示' }}</span>{% endif %}
