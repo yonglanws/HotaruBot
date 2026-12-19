@@ -400,15 +400,28 @@ def test_pixel_bomb_limits_and_render_payload_budget() -> None:
     )
     assert imaging.image_header_within_pixel_limit(bomb) is False
 
-    oversized = "x" * (2 * 1024 * 1024)
-    with pytest.raises(RenderError, match="2 MiB"):
-        render_mod._assert_render_payload_within_budget(
-            oversized, render_mod.screenshot_options(1080, "png", 90, "high", 120)
-        )
+    options = render_mod.screenshot_options(1080, "png", 90, "high", 120)
+    # Profile pages embed the ~1.5 MiB font plus profile-card images, so a
+    # realistic payload above the 2 MiB optimization target must still render.
+    profile_sized = "x" * (2 * 1024 * 1024 + 200 * 1024)
+    render_mod._assert_render_payload_within_budget(profile_sized, options)
+    captured: list[str] = []
+
+    async def capture(html, *_args, **_kwargs):
+        captured.append(html)
+        return "rendered-image"
+
+    service = render_mod.AstrBotRenderService(capture)
+    assert asyncio.run(service.render(profile_sized)) == "rendered-image"
+    assert captured and len(captured[0]) == len(profile_sized)
+
+    oversized = "x" * render_mod.MAX_RENDER_REQUEST_BYTES
+    with pytest.raises(RenderError, match="32 MiB"):
+        render_mod._assert_render_payload_within_budget(oversized, options)
 
     async def should_not_run(*_args, **_kwargs):
         raise AssertionError("oversized payload reached AstrBot html_render")
 
     service = render_mod.AstrBotRenderService(should_not_run)
-    with pytest.raises(RenderError, match="2 MiB"):
+    with pytest.raises(RenderError, match="32 MiB"):
         asyncio.run(service.render(oversized))

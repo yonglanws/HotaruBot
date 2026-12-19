@@ -479,7 +479,7 @@ def _clip_context_text(value: Any, limit: int) -> str:
 
 
 def bounded_story_summary_context(context: dict[str, Any]) -> dict[str, Any]:
-    """Clip stored/generated story summaries so the AI-font page fits 2 MiB.
+    """Clip stored/generated story summaries so the AI-font page stays small.
 
     Cached entries generated under older, larger limits can still exist on
     disk; bounding happens at render time as well as during validation.
@@ -612,13 +612,16 @@ def _webp_or_original(data: bytes, quality: int) -> tuple[bytes, str]:
         raise RenderError("渲染服务返回的图片无法解码") from exc
 
 
-MAX_RENDER_REQUEST_BYTES = 2 * 1024 * 1024
+# The t2i service accepts HTML up to MAX_HTML_BYTES (default 32 MiB). Keep a
+# hard cap matching that default, while ordinary list pages still target 2 MiB
+# and profile cards legitimately carry ~0.5 MiB of embedded card images.
+MAX_RENDER_REQUEST_BYTES = 32 * 1024 * 1024
 
 
 def _assert_render_payload_within_budget(html: str, options: dict[str, Any]) -> None:
     payload = json.dumps({"html": html, "options": options}).encode("utf-8")
     if len(payload) > MAX_RENDER_REQUEST_BYTES:
-        raise RenderError("页面内容超过渲染服务 2 MiB 请求上限，请减少单页条数后重试")
+        raise RenderError("页面内容超过渲染服务 32 MiB 请求上限，请减少单页条数后重试")
 
 
 # Private pages (profile with save data, song progress, deck results) are

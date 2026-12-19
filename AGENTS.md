@@ -267,7 +267,7 @@ UI/帮助里的规范名（`KIND_COMMANDS`；模拟抽卡/重置/绑定等没有
   同步的 `build_band_rows` 不再在事件循环里解析磁盘 JSON（`main.py`、`tests/test_runtime_boundaries.py`）。
 - **并发/像素/体积上限**：剧情总结与故事抓取的信号量/锁按运行中的事件循环隔离（跨
   `asyncio.run` 测试安全）；图片像素上限 `40_000_000`（`bdon/imaging.py`），渲染请求体
-  ≤2 MiB（`bdon/render.py`），存档/组卡云请求超时下限 105 秒（`bdon/cloud.py`）。
+  ≤32 MiB（与 t2i 默认 `MAX_HTML_BYTES` 一致，`bdon/render.py`；普通列表/剧情页面仍保持 ≤2 MiB 目标），存档/组卡云请求超时下限 105 秒（`bdon/cloud.py`）。
 - **剧情缓存语义**：来源指纹包含转写文本哈希；未完成/ADV 摘要使用独立 TTL，过期重取
   前先检查冷却，不先抓取剧情站点。
 
